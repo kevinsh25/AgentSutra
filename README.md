@@ -3,7 +3,7 @@
 [![AgentSutra CI](https://github.com/kevinsh25/AgentSutra/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kevinsh25/AgentSutra/actions/workflows/ci.yml)
 [![MIT licence](https://img.shields.io/badge/license-MIT-128272)](LICENSE)
 
-**Run your coding agents side by side.** AgentSutra is a local, open-source app that drives Claude Code, Codex, Gemini CLI and any agent that speaks the Agent Client Protocol from one window. Each session can work in its own Git worktree, you approve edits from a diff, and you merge the result you like.
+**A visual workspace for running and comparing coding agents.** AgentSutra is a local, open-source app that drives Claude Code, Codex, Gemini CLI and any agent that speaks the Agent Client Protocol from one window. Each session can work in its own Git worktree, you approve edits from a diff, and you merge the result you like. MCP servers are one integration inside it, shared with every agent.
 
 It runs on your machine with Node.js 22 or newer. There is nothing to install besides the agents you already use: no package dependencies, no build step, no account and no telemetry.
 
