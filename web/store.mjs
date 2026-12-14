@@ -123,9 +123,26 @@ export function connect() {
 }
 
 // ---- routing: #/new, #/s/<id>, #/g/<group>, #/mcp, #/agents, #/automations, #/settings
+// With no address, open the dashboard once there is something to look at.
 export function parseRoute() {
-  const [view = 'new', id] = location.hash.replace(/^#\/?/, '').split('/');
-  return { view: view || 'new', id };
+  const [view, id] = location.hash.replace(/^#\/?/, '').split('/');
+  if (view) return { view, id };
+  if (!state.ready) landAfterLoad();
+  return { view: state.sessions.length ? 'home' : 'new', id };
+}
+// The first route is read before the sessions have loaded, so read it again
+// once they have (useRoute listens for hashchange).
+let landing = false;
+function landAfterLoad() {
+  if (landing) return;
+  landing = true;
+  const check = () => {
+    if (!state.ready) return;
+    listeners.delete(check);
+    // The route listener may attach just after this point, so say it a few times.
+    for (const delay of [0, 200, 800]) setTimeout(() => dispatchEvent(new Event('hashchange')), delay);
+  };
+  listeners.add(check);
 }
 export const go = path => { location.hash = '#/' + path; };
 export function useRoute() {
