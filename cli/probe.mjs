@@ -16,7 +16,7 @@ export function probe(server, { timeout = 12000, discoveryWait = 3000 } = {}) {
   const launch = options(server);
   return new Promise((resolve, reject) => {
     const child = spawn(server.command, server.args, { ...launch, stdio: ['pipe', 'pipe', 'ignore'] });
-    let id = 0, method, version, pending = '', bytes = 0, done = false, fallback;
+    let id = 0, method, version, pending = '', bytes = 0, done = false, fallback, closed = false;
     const tools = new Set(), cursors = new Set();
     const deadline = setTimeout(() => finish('timed out'), timeout);
     function finish(error) {
@@ -24,12 +24,20 @@ export function probe(server, { timeout = 12000, discoveryWait = 3000 } = {}) {
       done = true;
       clearTimeout(deadline);
       clearTimeout(fallback);
+      // On Windows the child keeps its working directory locked until exit.
+      // Close stdin first, then bound shutdown even for an unresponsive child.
+      const settle = () => {
+        if (error) reject(new Error(server.name + ': ' + error));
+        else resolve({ server: server.name, version, tools: [...tools] });
+      };
+      if (closed) return settle();
+      const stop = setTimeout(() => {
+        child.stdout.destroy();
+        child.stdin.destroy();
+        child.kill('SIGKILL');
+      }, 500);
+      child.once('close', () => { clearTimeout(stop); settle(); });
       child.stdin.end();
-      const stop = setTimeout(() => child.kill('SIGKILL'), 500);
-      stop.unref();
-      child.once('close', () => clearTimeout(stop));
-      if (error) reject(new Error(server.name + ': ' + error));
-      else resolve({ server: server.name, version, tools: [...tools] });
     }
     function send(msg) {
       child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\n');
@@ -86,7 +94,7 @@ export function probe(server, { timeout = 12000, discoveryWait = 3000 } = {}) {
       request('tools/list', { cursor });
     }
     child.once('error', () => finish('could not launch command'));
-    child.once('close', () => finish('server exited before responding'));
+    child.once('close', () => { closed = true; finish('server exited before responding'); });
     child.stdin.on('error', () => finish('server closed input'));
     child.stdout.on('error', () => finish('cannot read server output'));
     child.stdout.setEncoding('utf8');
