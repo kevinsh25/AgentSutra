@@ -62,9 +62,17 @@ export async function probeAll(path, only) {
 // never enter a client's settings or command line.
 const launch = server => ({ command: process.execPath, args: [entry, 'run', server.path, server.name] });
 
+// In the desktop app process.execPath is the Electron binary, so the launcher
+// must be told to run as plain Node. Agents do not all pass their own
+// environment on to MCP servers, so each configuration says it explicitly.
+const RUN_AS_NODE = 'ELECTRON_RUN_AS_NODE';
+const inElectron = () => Boolean(process.versions.electron);
+
 export function forClaude(servers) {
   const mcpServers = {};
-  for (const server of servers.values()) mcpServers[server.name] = launch(server);
+  for (const server of servers.values()) {
+    mcpServers[server.name] = inElectron() ? { ...launch(server), env: { [RUN_AS_NODE]: '1' } } : launch(server);
+  }
   return { mcpServers };
 }
 
@@ -74,7 +82,9 @@ export function forCodex(servers) {
     const { command, args } = launch(server);
     const key = 'mcp_servers.' + server.name;
     flags.push('-c', key + '.command=' + JSON.stringify(command), '-c', key + '.args=' + JSON.stringify(args));
-    if (server.envVars.length) flags.push('-c', key + '.env_vars=' + JSON.stringify(server.envVars));
+    // Codex starts MCP servers with a reduced environment; env_vars names what to pass on.
+    const pass = inElectron() ? [...server.envVars, RUN_AS_NODE] : server.envVars;
+    if (pass.length) flags.push('-c', key + '.env_vars=' + JSON.stringify(pass));
   }
   return flags;
 }
@@ -83,6 +93,9 @@ export function forAcp(servers) {
   return [...servers.values()].map(server => ({
     name: server.name,
     ...launch(server),
-    env: server.envVars.filter(name => process.env[name]).map(name => ({ name, value: process.env[name] }))
+    env: [
+      ...server.envVars.filter(name => process.env[name]).map(name => ({ name, value: process.env[name] })),
+      ...(inElectron() ? [{ name: RUN_AS_NODE, value: '1' }] : [])
+    ]
   }));
 }

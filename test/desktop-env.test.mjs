@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { options } from '../cli/manifest.mjs';
+import { forAcp, forClaude, forCodex } from '../core/mcp.mjs';
 import { agentEnv } from '../core/proc.mjs';
 
 // Inside Electron, process.execPath is the Electron binary. These tests fake
@@ -45,4 +46,16 @@ test('the restricted MCP environment still drops unrelated variables inside Elec
   process.env.SUTRA_TEST_SECRET = 'x';
   t.after(() => { delete process.env.SUTRA_TEST_SECRET; });
   assert.equal(options(server()).env.SUTRA_TEST_SECRET, undefined);
+});
+
+test('every agent is told to run the MCP launcher as Node inside Electron', t => {
+  const servers = new Map([['text', { name: 'text', path: '/tmp/mcp.json', envVars: ['TEXT_KEY'] }]]);
+  asElectron(t, false);
+  assert.equal(forClaude(servers).mcpServers.text.env, undefined);
+  assert.ok(!forCodex(servers).join(' ').includes('ELECTRON_RUN_AS_NODE'));
+  assert.deepEqual(forAcp(servers)[0].env, []);
+  asElectron(t);
+  assert.deepEqual(forClaude(servers).mcpServers.text.env, { ELECTRON_RUN_AS_NODE: '1' });
+  assert.ok(forCodex(servers).includes('mcp_servers.text.env_vars=["TEXT_KEY","ELECTRON_RUN_AS_NODE"]'));
+  assert.deepEqual(forAcp(servers)[0].env, [{ name: 'ELECTRON_RUN_AS_NODE', value: '1' }]);
 });
