@@ -151,3 +151,41 @@ export async function branches(repo) {
 }
 
 export const isWorktreePresent = path => existsSync(join(path, '.git'));
+
+// ---- helpers for the dashboard ---------------------------------------------
+
+// A cheap summary of one checkout: uncommitted files, commits ahead of `base`
+// and the size of the change, without building any patch text.
+export async function worktreeStatus(cwd, base) {
+  const [status, ahead, numstat] = await Promise.all([
+    git(cwd, ['status', '--porcelain', '--untracked-files=all']),
+    base ? git(cwd, ['rev-list', '--count', base + '..HEAD']) : null,
+    base ? git(cwd, ['diff', '--numstat', base]) : null
+  ]);
+  let additions = 0, deletions = 0;
+  for (const line of (numstat?.stdout || '').split('\n')) {
+    const match = /^(\d+)\t(\d+)\t/.exec(line);
+    if (match) { additions += +match[1]; deletions += +match[2]; }
+  }
+  return {
+    ok: status.code === 0,
+    dirty: status.code === 0 ? status.stdout.split('\n').filter(Boolean).length : 0,
+    ahead: ahead?.code === 0 ? Number(ahead.stdout.trim()) || 0 : 0,
+    additions, deletions
+  };
+}
+
+// A linked worktree's `.git` file names the repository that owns it. Used to
+// tidy that repository after a leftover folder is deleted by hand.
+export function repoOfWorktree(path) {
+  try {
+    const text = readFileSync(join(path, '.git'), 'utf8');
+    const target = /^gitdir:\s*(.+)$/m.exec(text)?.[1]?.trim();
+    const match = target && /^(.*)[\\/]\.git[\\/]worktrees[\\/][^\\/]+$/.exec(target);
+    return match ? match[1] : null;
+  } catch { return null; }
+}
+
+export async function pruneWorktrees(repo) {
+  return (await git(repo, ['worktree', 'prune'])).code === 0;
+}
