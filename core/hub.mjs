@@ -1,0 +1,399 @@
+import { mkdirSync } from 'node:fs';
+import { basename, join, relative, resolve } from 'node:path';
+import * as git from './git.mjs';
+import { enabledServers } from './mcp.mjs';
+import { HttpError, clip, isDirectory, newId, now, slug, titleFrom } from './util.mjs';
+
+export const MODES = ['ask', 'auto-edit', 'plan', 'full'];
+
+// The hub owns projects and sessions. Each session talks to one agent through
+// a driver, and every change is broadcast to the open browser tabs.
+export function createHub({ store, providers }) {
+  const listeners = new Set();
+  const sessions = new Map();   // id -> runtime
+  const broadcast = event => { for (const listener of listeners) { try { listener(event); } catch { /* a closed tab */ } } };
+
+  for (const meta of store.listSessions()) {
+    if (meta.status === 'running' || meta.status === 'waiting') {
+      meta.status = 'idle';
+      meta.note = 'The app restarted while this session was working. Send a message to continue.';
+      store.saveMeta(meta);
+    }
+    sessions.set(meta.id, runtime(meta));
+  }
+
+  function runtime(meta) {
+    return { meta, items: null, index: new Map(), driver: null, queue: [], permissions: new Map(), dirty: new Set(), busy: false, stopping: false, seq: 0 };
+  }
+  function get(id) {
+    const session = sessions.get(id);
+    if (!session) throw new HttpError(404, 'That session no longer exists.');
+    return session;
+  }
+  function load(session) {
+    if (!session.items) {
+      // Items are written when they finish, which is not always the order they appeared in.
+      session.items = store.loadItems(session.meta.id).sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
+      session.index = new Map(session.items.map(item => [item.id, item]));
+      session.seq = session.items.reduce((max, item) => Math.max(max, item.seq ?? 0), 0);
+    }
+    return session.items;
+  }
+  function touch(session, patch = {}) {
+    Object.assign(session.meta, patch, { updatedAt: now() });
+    store.saveMeta(session.meta);
+    broadcast({ type: 'session', session: session.meta });
+  }
+  function project(id) {
+    const found = store.state.projects.find(p => p.id === id);
+    if (!found) throw new HttpError(404, 'That project no longer exists.');
+    return found;
+  }
+
+  // ---- transcript ---------------------------------------------------------
+  function upsert(session, item, { persist = true } = {}) {
+    load(session);
+    let current = session.index.get(item.id);
+    if (current) Object.assign(current, item);
+    else {
+      current = { ts: now(), seq: ++session.seq, ...item };
+      session.items.push(current);
+      session.index.set(current.id, current);
+    }
+    if (persist) store.appendItem(session.meta.id, current); else session.dirty.add(current.id);
+    broadcast({ type: 'item', sessionId: session.meta.id, item: current });
+    return current;
+  }
+  function append(session, id, type, delta, extra) {
+    load(session);
+    let current = session.index.get(id);
+    if (!current) return upsert(session, { id, type, text: delta, streaming: true, ...extra }, { persist: false });
+    current.text = (current.text || '') + delta;
+    session.dirty.add(id);
+    broadcast({ type: 'delta', sessionId: session.meta.id, id, text: delta });
+    return current;
+  }
+  function flush(session) {
+    for (const id of session.dirty) {
+      const item = session.index.get(id);
+      if (item) store.appendItem(session.meta.id, item);
+    }
+    session.dirty.clear();
+  }
+
+  function emitter(session) {
+    return {
+      text: (id, delta, extra) => append(session, id, 'assistant', delta, extra),
+      thinking: (id, delta, extra) => append(session, id, 'thinking', delta, extra),
+      done(id, text) {
+        const item = session.index.get(id);
+        if (!item) return;
+        session.dirty.delete(id);
+        upsert(session, { id, streaming: false, ...(typeof text === 'string' ? { text } : {}) });
+      },
+      message: (id, text, extra) => upsert(session, { id, type: 'assistant', text, streaming: false, ...extra }),
+      tool(tool) {
+        const previous = session.index.get(tool.id);
+        const item = { type: 'tool', status: 'running', ...tool };
+        if (item.output !== undefined) item.output = clip(item.output, 24000);
+        if (previous && previous.type !== 'tool') return;
+        const finished = item.status !== 'running' && item.status !== 'pending';
+        upsert(session, item, { persist: finished });
+        if (!finished) session.dirty.add(item.id);
+      },
+      plan: entries => upsert(session, { id: 'plan', type: 'plan', entries, ts: session.index.get('plan')?.ts ?? now() }),
+      info: text => upsert(session, { id: newId('i_'), type: 'info', text }),
+      error: text => upsert(session, { id: newId('e_'), type: 'error', text: clip(text, 4000) }),
+      usage(usage) {
+        const total = session.meta.usage || { inputTokens: 0, outputTokens: 0, costUsd: 0, turns: 0 };
+        touch(session, { usage: {
+          inputTokens: total.inputTokens + (usage.inputTokens || 0),
+          outputTokens: total.outputTokens + (usage.outputTokens || 0),
+          costUsd: +(total.costUsd + (usage.costUsd || 0)).toFixed(6),
+          turns: total.turns + 1
+        } });
+      },
+      providerSession: id => { if (id && id !== session.meta.providerSessionId) touch(session, { providerSessionId: id }); },
+      model: model => { if (model && model !== session.meta.activeModel) touch(session, { activeModel: model }); },
+      options: options => touch(session, { options: { ...session.meta.options, ...options } })
+    };
+  }
+
+  // ---- permissions --------------------------------------------------------
+  function requestPermission(session, request) {
+    return new Promise(resolvePermission => {
+      const id = newId('p_');
+      const item = upsert(session, { id, type: 'permission', status: 'pending', ...request });
+      session.permissions.set(id, { item, resolve: resolvePermission });
+      touch(session, { status: 'waiting', pending: session.permissions.size });
+    });
+  }
+  function settlePermission(session, id, decision) {
+    const pending = session.permissions.get(id);
+    if (!pending) throw new HttpError(409, 'That request was already answered.');
+    session.permissions.delete(id);
+    const allow = decision.decision === 'allow' || decision.decision === 'always';
+    upsert(session, { id, status: decision.cancelled ? 'cancelled' : allow ? 'allowed' : 'denied',
+      ...(decision.answers ? { answers: decision.answers } : {}), ...(decision.decision === 'always' ? { always: true } : {}) });
+    if (session.busy) touch(session, { status: session.permissions.size ? 'waiting' : 'running', pending: session.permissions.size });
+    pending.resolve({ allow, always: decision.decision === 'always', answers: decision.answers, message: decision.message, cancelled: !!decision.cancelled });
+  }
+  function cancelPermissions(session) {
+    for (const id of [...session.permissions.keys()]) settlePermission(session, id, { decision: 'deny', cancelled: true });
+  }
+
+  // ---- turns --------------------------------------------------------------
+  function context(session) {
+    const meta = session.meta;
+    return {
+      session: meta,
+      cwd: meta.cwd,
+      mode: meta.mode,
+      model: meta.model,
+      settings: store.state.settings,
+      dataDir: store.sessionDir(meta.id),
+      home: store.root,
+      mcpServers: store.state.settings.shareMcp ? enabledServers(store.manifestPath) : new Map(),
+      emit: emitter(session),
+      requestPermission: request => requestPermission(session, request),
+      cancelPermission(toolId) {
+        for (const [id, pending] of session.permissions) {
+          if (pending.item.toolId === toolId) settlePermission(session, id, { decision: 'deny', cancelled: true });
+        }
+      }
+    };
+  }
+
+  async function runTurn(session, text, userItemId) {
+    session.busy = true;
+    session.stopping = false;
+    touch(session, { status: 'running', note: undefined, lastError: undefined });
+    if (userItemId) upsert(session, { id: userItemId, queued: false });
+    let failed = null;
+    try {
+      if (!isDirectory(session.meta.cwd)) throw new Error('The working folder ' + session.meta.cwd + ' no longer exists.');
+      if (!session.driver) session.driver = await providers.open(session.meta.provider, context(session));
+      await session.driver.send(text);
+    } catch (error) {
+      if (!session.stopping) failed = error;
+    }
+    cancelPermissions(session);
+    for (const item of load(session)) {
+      if (item.type === 'tool' && (item.status === 'running' || item.status === 'pending')) { item.status = 'cancelled'; session.dirty.add(item.id); broadcast({ type: 'item', sessionId: session.meta.id, item }); }
+      if (item.streaming) { item.streaming = false; session.dirty.add(item.id); broadcast({ type: 'item', sessionId: session.meta.id, item }); }
+    }
+    flush(session);
+    if (failed) emitter(session).error(failed.message || String(failed));
+    else if (session.stopping) emitter(session).info('Stopped.');
+    session.busy = false;
+    const next = session.stopping ? null : session.queue.shift();
+    if (session.stopping) {
+      for (const queued of session.queue.splice(0)) upsert(session, { id: queued.id, queued: false, dropped: true });
+    }
+    touch(session, { status: failed ? 'error' : 'idle', pending: 0, lastError: failed ? clip(failed.message, 300) : undefined,
+      unread: !failed || undefined });
+    broadcast({ type: 'turn', sessionId: session.meta.id, ok: !failed });
+    if (next) runTurn(session, next.text, next.id);
+  }
+
+  function send(id, text) {
+    const session = get(id);
+    if (typeof text !== 'string' || !text.trim()) throw new HttpError(400, 'Write a message first.');
+    if (text.length > 400000) throw new HttpError(413, 'That message is too long.');
+    if (session.meta.closed) throw new HttpError(409, 'This session is closed because its worktree was removed.');
+    const itemId = newId('u_');
+    if (session.busy) {
+      upsert(session, { id: itemId, type: 'user', text, queued: true });
+      session.queue.push({ id: itemId, text });
+      return session.meta;
+    }
+    upsert(session, { id: itemId, type: 'user', text });
+    if (!session.meta.titled) touch(session, { title: titleFrom(text), titled: true });
+    runTurn(session, text);
+    return session.meta;
+  }
+
+  async function interrupt(id) {
+    const session = get(id);
+    if (!session.busy) return session.meta;
+    session.stopping = true;
+    cancelPermissions(session);
+    try { await session.driver?.interrupt(); } catch { /* the driver is already gone */ }
+    return session.meta;
+  }
+
+  function closeDriver(session) {
+    const driver = session.driver;
+    session.driver = null;
+    try { driver?.close(); } catch { /* nothing left to close */ }
+  }
+
+  // ---- projects and sessions ----------------------------------------------
+  async function addProject({ path, name }) {
+    if (typeof path !== 'string' || !path.trim()) throw new HttpError(400, 'Choose a folder.');
+    const full = resolve(path.trim());
+    if (!isDirectory(full)) throw new HttpError(400, 'That folder does not exist.');
+    const existing = store.state.projects.find(p => p.path === full);
+    if (existing) return existing;
+    const info = await git.repoInfo(full);
+    const entry = { id: newId('pr_'), name: (name || basename(full) || full).slice(0, 80), path: full, git: info.git, createdAt: now() };
+    store.state.projects.push(entry);
+    store.save();
+    broadcast({ type: 'projects', projects: store.state.projects });
+    return entry;
+  }
+  function removeProject(id) {
+    project(id);
+    if ([...sessions.values()].some(s => s.meta.projectId === id)) {
+      throw new HttpError(409, 'Delete this project\'s sessions first.');
+    }
+    store.state.projects = store.state.projects.filter(p => p.id !== id);
+    store.save();
+    broadcast({ type: 'projects', projects: store.state.projects });
+  }
+
+  async function createSessions({ projectId, agents, mode, isolate, prompt, title, automationId }) {
+    const target = project(projectId);
+    if (!Array.isArray(agents) || !agents.length || agents.length > 8) throw new HttpError(400, 'Choose between one and eight agents.');
+    if (!MODES.includes(mode)) throw new HttpError(400, 'Unknown permission mode.');
+    if (!isDirectory(target.path)) throw new HttpError(409, 'The project folder is missing.');
+    for (const agent of agents) {
+      const provider = providers.get(agent.provider);
+      if (!provider) throw new HttpError(400, 'Unknown agent ' + agent.provider + '.');
+      if (!provider.available) throw new HttpError(409, provider.label + ' is not installed or not configured on this machine.');
+    }
+    const info = await git.repoInfo(target.path);
+    const wantIsolation = !!isolate || agents.length > 1;
+    if (wantIsolation && !(info.git && info.head)) {
+      if (agents.length > 1) throw new HttpError(409, 'Running several agents side by side needs a Git repository with at least one commit, so each agent gets its own worktree.');
+      throw new HttpError(409, 'Worktree isolation needs a Git repository with at least one commit.');
+    }
+    const groupId = agents.length > 1 ? newId('g_') : undefined;
+    const label = title || (prompt ? titleFrom(prompt) : 'New session');
+    const created = [];
+    for (const agent of agents) {
+      const id = newId('s_');
+      const meta = {
+        id, projectId, title: label, titled: !!(title || prompt), provider: agent.provider, model: agent.model || '',
+        mode, status: 'idle', cwd: target.path, groupId, automationId, createdAt: now(), updatedAt: now(),
+        usage: { inputTokens: 0, outputTokens: 0, costUsd: 0, turns: 0 }
+      };
+      if (wantIsolation) {
+        const path = join(store.worktreesDir, projectId, id);
+        const branch = 'sutra/' + slug(label) + '-' + id.slice(-5);
+        mkdirSync(join(store.worktreesDir, projectId), { recursive: true });
+        await git.addWorktree(info.root, path, branch, info.head);
+        meta.worktree = { path, branch, base: info.head, baseBranch: info.branch, repo: info.root };
+        meta.cwd = join(path, relative(info.root, target.path));
+      } else if (info.git) {
+        meta.baseHead = info.head || undefined;
+      }
+      const session = runtime(meta);
+      session.items = [];
+      sessions.set(id, session);
+      store.saveMeta(meta);
+      broadcast({ type: 'session', session: meta });
+      created.push(meta);
+    }
+    if (prompt && prompt.trim()) for (const meta of created) send(meta.id, prompt);
+    return created;
+  }
+
+  function updateSession(id, patch) {
+    const session = get(id);
+    const next = {};
+    if (typeof patch.title === 'string' && patch.title.trim()) { next.title = patch.title.trim().slice(0, 120); next.titled = true; }
+    if (typeof patch.archived === 'boolean') next.archived = patch.archived;
+    if (patch.unread === false) next.unread = undefined;
+    if (typeof patch.model === 'string' && patch.model !== session.meta.model) {
+      next.model = patch.model.slice(0, 120);
+      if (session.driver?.setModel) session.driver.setModel(next.model); else if (!session.busy) closeDriver(session);
+    }
+    if (patch.mode !== undefined && patch.mode !== session.meta.mode) {
+      if (!MODES.includes(patch.mode)) throw new HttpError(400, 'Unknown permission mode.');
+      next.mode = patch.mode;
+      if (session.driver?.setMode) session.driver.setMode(next.mode); else if (!session.busy) closeDriver(session);
+    }
+    touch(session, next);
+    return session.meta;
+  }
+
+  async function deleteSession(id) {
+    const session = get(id);
+    session.stopping = true;
+    session.queue.length = 0;
+    cancelPermissions(session);
+    closeDriver(session);
+    const tree = session.meta.worktree;
+    if (tree && !tree.removed) await git.removeWorktree(tree.repo, tree.path, tree.branch);
+    sessions.delete(id);
+    store.removeSession(id);
+    broadcast({ type: 'session.deleted', sessionId: id });
+  }
+
+  async function sessionDiff(id) {
+    const { meta } = get(id);
+    if (meta.worktree?.removed || !isDirectory(meta.cwd)) return { git: false, files: [], additions: 0, deletions: 0, removed: true };
+    const result = await git.diff(meta.worktree ? meta.worktree.path : meta.cwd, meta.worktree?.base || meta.baseHead);
+    return { ...result, worktree: meta.worktree ? { branch: meta.worktree.branch, baseBranch: meta.worktree.baseBranch, merged: !!meta.worktree.merged } : null };
+  }
+
+  async function gitAction(id, { action, message }) {
+    const session = get(id);
+    const meta = session.meta;
+    if (session.busy) throw new HttpError(409, 'Wait for the agent to finish, or stop it first.');
+    const tree = meta.worktree;
+    const note = typeof message === 'string' && message.trim() ? message.trim().slice(0, 2000) : meta.title;
+    try {
+      if (action === 'commit') {
+        const result = await git.commitAll(tree ? tree.path : meta.cwd, note);
+        emitter(session).info(result.committed ? 'Committed the changes: ' + note : 'Nothing to commit.');
+        return result;
+      }
+      if (!tree || tree.removed) throw new HttpError(409, 'This session has no worktree.');
+      if (action === 'merge') {
+        // The button says where the work will land, so refuse if the project has moved to another branch since.
+        const current = (await git.repoInfo(tree.repo)).branch;
+        if (tree.baseBranch && current && current !== tree.baseBranch) {
+          throw new HttpError(409, 'The project is on ' + current + ' now. Switch it back to ' + tree.baseBranch + ' to merge this session, or merge ' + tree.branch + ' by hand.');
+        }
+        await git.commitAll(tree.path, note);
+        const result = await git.mergeBranch(tree.repo, tree.branch);
+        touch(session, { worktree: { ...tree, merged: true } });
+        emitter(session).info('Merged ' + tree.branch + ' into ' + (tree.baseBranch || 'the project') + '.');
+        return result;
+      }
+      if (action === 'discard') {
+        closeDriver(session);
+        await git.removeWorktree(tree.repo, tree.path, tree.merged ? null : tree.branch);
+        touch(session, { worktree: { ...tree, removed: true }, closed: true, archived: true });
+        emitter(session).info(tree.merged ? 'Removed the worktree. The merged branch ' + tree.branch + ' was kept.' : 'Removed the worktree and its branch.');
+        return { discarded: true };
+      }
+    } catch (error) {
+      if (error instanceof HttpError) throw error;
+      throw new HttpError(409, error.message);
+    }
+    throw new HttpError(400, 'Unknown action.');
+  }
+
+  return {
+    subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+    broadcast,
+    sessions: () => [...sessions.values()].map(s => s.meta),
+    session(id) { const s = get(id); return { session: s.meta, items: load(s) }; },
+    addProject, removeProject, createSessions, updateSession, deleteSession,
+    send, interrupt,
+    answer(id, permissionId, decision) { settlePermission(get(id), permissionId, decision); },
+    diff: sessionDiff, gitAction,
+    shutdown() {
+      for (const session of sessions.values()) {
+        session.stopping = true;
+        if (session.busy) { session.meta.status = 'idle'; store.saveMeta(session.meta); }
+        flush(session);
+        closeDriver(session);
+      }
+      store.flush();
+    }
+  };
+}

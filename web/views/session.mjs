@@ -1,0 +1,94 @@
+import { html, useEffect, useRef, useState } from '/vendor/preact-htm.mjs';
+import { ChangesPanel } from '/diff.mjs';
+import { api, attempt, go, loadSession, useStore } from '/store.mjs';
+import { Composer, Transcript } from '/transcript.mjs';
+import { Button, Confirm, Empty, Icon, ModeSelect, ProviderMark, StatusDot, tokens, useProvider } from '/ui.mjs';
+
+export function useSessionItems(id) {
+  const items = useStore(s => s.items[id]);
+  useEffect(() => { if (id && items === undefined) loadSession(id).catch(() => {}); }, [id]);
+  return items;
+}
+
+export function sendMessage(id, text) {
+  return attempt(() => api('POST', 'sessions/' + id + '/messages', { text }));
+}
+
+export function SessionMenu({ session }) {
+  const [open, setOpen] = useState(false);
+  const [dialog, setDialog] = useState(null);
+  const ref = useRef();
+  useEffect(() => {
+    if (!open) return;
+    const close = event => { if (!ref.current?.contains(event.target)) setOpen(false); };
+    addEventListener('mousedown', close);
+    return () => removeEventListener('mousedown', close);
+  }, [open]);
+  const rename = () => {
+    const title = prompt('Rename session', session.title);
+    if (title?.trim()) attempt(() => api('PATCH', 'sessions/' + session.id, { title }));
+  };
+  const tree = session.worktree && !session.worktree.removed ? session.worktree : null;
+  return html`<div class="menu-wrap" ref=${ref}>
+    <button class="icon-btn" onClick=${() => setOpen(!open)} aria-label="Session menu" aria-expanded=${open}><${Icon} name="dots" /></button>
+    ${open && html`<div class="menu" role="menu" onClick=${() => setOpen(false)}>
+      <button role="menuitem" onClick=${rename}><${Icon} name="edit" size=${14} /> Rename</button>
+      <button role="menuitem" onClick=${() => attempt(() => api('PATCH', 'sessions/' + session.id, { archived: !session.archived }))}>
+        <${Icon} name="archive" size=${14} /> ${session.archived ? 'Unarchive' : 'Archive'}</button>
+      <button role="menuitem" class="danger" onClick=${() => setDialog('delete')}><${Icon} name="trash" size=${14} /> Delete…</button>
+    </div>`}
+    ${dialog === 'delete' && html`<${Confirm} title="Delete this session?" danger action="Delete session"
+      body=${'The transcript is deleted.' + (tree ? ' Its worktree and the branch ' + tree.branch + ' are removed too' + (tree.merged ? '.' : ', including any work that was not merged.') : ' Files the agent changed in your project stay as they are.') + ' This cannot be undone.'}
+      onConfirm=${async () => { const ok = await attempt(() => api('DELETE', 'sessions/' + session.id)); if (ok) go('new'); }}
+      onClose=${() => setDialog(null)} />`}
+  </div>`;
+}
+
+export function SessionView({ id }) {
+  const session = useStore(s => s.sessions.find(entry => entry.id === id));
+  const items = useSessionItems(id);
+  const provider = useProvider(session?.provider);
+  const [changes, setChanges] = useState(() => localStorage.getItem('sutra.changes') !== '0');
+  useEffect(() => { try { localStorage.setItem('sutra.changes', changes ? '1' : '0'); } catch { /* private mode */ } }, [changes]);
+  useEffect(() => {
+    if (session?.unread && document.visibilityState === 'visible') api('PATCH', 'sessions/' + id, { unread: false }).catch(() => {});
+  }, [session?.unread, id]);
+
+  if (!session) return html`<main class="page"><${Empty} icon="search" title="Session not found">It may have been deleted. <a href="#/new">Start a new one</a>.<//></main>`;
+  const working = session.status === 'running' || session.status === 'waiting';
+  const usage = session.usage || {};
+  const models = session.options?.models || (provider.models || []).map(name => ({ id: name, name }));
+  const update = patch => attempt(() => api('PATCH', 'sessions/' + id, patch));
+
+  return html`<main class=${'session' + (changes ? ' with-changes' : '')}>
+    <section class="session-main">
+      <header class="session-head">
+        <div class="session-title">
+          <${StatusDot} status=${session.status} />
+          <h1 title=${session.title}>${session.title}</h1>
+          <span class="spacer" />
+          <${Button} size="sm" icon="diff" kind=${changes ? 'active' : 'default'} onClick=${() => setChanges(!changes)} aria-pressed=${changes}>Changes<//>
+          <${SessionMenu} session=${session} />
+        </div>
+        <div class="session-meta">
+          <span class="chip"><${ProviderMark} id=${session.provider} label=${provider.label} size=${16} /> ${provider.label}${session.activeModel ? html` <span class="muted mono">${session.activeModel}</span>` : ''}</span>
+          ${session.worktree && html`<span class="chip mono" title=${session.worktree.removed ? 'Worktree removed' : session.cwd}><${Icon} name="branch" size=${13} /> ${session.worktree.branch}${session.worktree.merged ? ' · merged' : ''}</span>`}
+          ${usage.turns > 0 && (usage.inputTokens > 0 || usage.outputTokens > 0) && html`<span class="chip muted" title="Tokens read and written across this session, including cached context">${tokens(usage.inputTokens)} in · ${tokens(usage.outputTokens)} out${usage.costUsd ? ' · $' + usage.costUsd.toFixed(usage.costUsd < 1 ? 3 : 2) : ''}</span>`}
+          ${session.groupId && html`<a class="chip link" href=${'#/g/' + session.groupId}><${Icon} name="columns" size=${13} /> Compare</a>`}
+        </div>
+      </header>
+      <${Transcript} items=${items} session=${session} />
+      <div class="composer-dock">
+        ${session.closed ? html`<div class="notice notice-info">This session is closed because its worktree was removed. The transcript is kept for reference.</div>`
+          : html`<${Composer} autofocus busy=${working} placeholder=${working ? 'Add a follow-up; it is sent when the agent finishes…' : 'Reply to ' + provider.label + '…'}
+              onSend=${text => sendMessage(id, text)} onStop=${() => attempt(() => api('POST', 'sessions/' + id + '/interrupt', {}))}>
+            <${ModeSelect} value=${session.mode} onChange=${mode => update({ mode })} />
+            <input class="input input-sm mono" list=${'models-' + id} placeholder="Model (default)" defaultValue=${session.model} key=${session.model}
+              onChange=${event => update({ model: event.target.value.trim() })} aria-label="Model" disabled=${working} />
+            <datalist id=${'models-' + id}>${models.map(model => html`<option value=${model.id}>${model.name}</option>`)}</datalist>
+          <//>`}
+      </div>
+    </section>
+    ${changes && html`<${ChangesPanel} session=${session} edits=${(items || []).filter(item => item.type === 'tool' && item.status !== 'running').length} onClose=${() => setChanges(false)} />`}
+  </main>`;
+}

@@ -3,17 +3,62 @@ import { spawn } from 'node:child_process';
 import { load, options, render } from './cli/manifest.mjs';
 import { probe } from './cli/probe.mjs';
 
-const usage = `AgentSutra • local MCP server manager
+const usage = `AgentSutra • run your coding agents side by side
+
+  node agentsutra.mjs ui     [--port N] [--host H] [--no-open] [--demo]
+
+Local MCP servers, one manifest for every agent:
 
   node agentsutra.mjs check  <manifest>
   node agentsutra.mjs probe  <manifest> [--json]
   node agentsutra.mjs export <manifest> codex|claude|vscode
   node agentsutra.mjs run    <manifest> <server>
 
+The app starts agents that can edit files and run commands with your permissions.
 Check and export only read the manifest. Probe and run execute trusted commands.`;
 
+async function ui(args) {
+  const options = { open: true };
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--no-open') options.open = false;
+    else if (arg === '--demo') options.demo = true;
+    else if (arg === '--port' && /^\d+$/.test(args[i + 1] || '')) options.port = Number(args[++i]);
+    else if (arg === '--host' && args[i + 1]) options.host = args[++i];
+    else throw new Error(usage);
+  }
+  const { startServer } = await import('./core/server.mjs');
+  let app;
+  try {
+    app = await startServer(options);
+  } catch (error) {
+    if (error.code !== 'EADDRINUSE' || options.port) throw error.code === 'EADDRINUSE' ? new Error('Port ' + options.port + ' is in use. Choose another with --port.') : error;
+    app = await startServer({ ...options, port: 0 });
+  }
+  console.log('AgentSutra is running.\n\n  ' + app.url + '\n\nThis link is private to this run. Press Ctrl+C to stop.');
+  if (options.host && !['127.0.0.1', 'localhost', '::1'].includes(options.host)) {
+    console.log('\nWarning: --host ' + options.host + ' lets other machines reach this app. Anyone with the link can run commands as you.');
+  }
+  if (options.open && !process.env.CI) {
+    const [command, commandArgs] = process.platform === 'darwin' ? ['open', [app.url]]
+      : process.platform === 'win32' ? ['cmd', ['/c', 'start', '', app.url.replace(/&/g, '^&')]] : ['xdg-open', [app.url]];
+    try { spawn(command, commandArgs, { stdio: 'ignore', detached: true }).on('error', () => {}).unref(); } catch { /* no browser to open */ }
+  }
+  let stopping = false;
+  const stop = async () => {
+    if (stopping) process.exit(1);
+    stopping = true;
+    await app.close();
+    process.exit(0);
+  };
+  process.on('SIGINT', stop);
+  process.on('SIGTERM', stop);
+}
+
 async function main([action, file, arg, ...extras]) {
-  if (!action || action === '--help') return console.log(usage);
+  if (!action || action === '--help' || action === '-h') return console.log(usage);
+  if (action === '--version' || action === '-v') return console.log((await import('./core/util.mjs')).VERSION);
+  if (action === 'ui' || action === 'serve') return ui([file, arg, ...extras].filter(value => value !== undefined));
   if (!file || extras.length || !['check', 'export', 'probe', 'run'].includes(action)) throw new Error(usage);
   const servers = load(file);
   if (action === 'export') return console.log(render(servers, arg));

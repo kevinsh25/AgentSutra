@@ -7,6 +7,19 @@ const record = value => value !== null && typeof value === 'object' && !Array.is
 const text = value => typeof value === 'string' && !/[\x00-\x1f\x7f]/.test(value);
 const only = (object, keys) => record(object) && Object.keys(object).every(k => keys.includes(k));
 
+// One entry's rules, shared by the CLI and the app so both reject the same input.
+export function validate(name, spec) {
+  if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(name)) throw new Error('Invalid server name.');
+  if (!only(spec, ['command', 'args', 'envVars', 'enabled'])) throw new Error(name + ': unknown setting.');
+  const { command, args = [], envVars = [], enabled = true } = spec;
+  if (!text(command) || !command.trim() || command.trim() !== command ||
+      !Array.isArray(args) || !args.every(text) || typeof enabled !== 'boolean' ||
+      !Array.isArray(envVars) || !envVars.every(v => text(v) && /^[A-Za-z_][A-Za-z_0-9]*$/.test(v))) {
+    throw new Error(name + ': invalid command, args, envVars or enabled flag.');
+  }
+  return { command, args, envVars, enabled };
+}
+
 export function load(file) {
   const path = resolve(file);
   let doc;
@@ -20,14 +33,7 @@ export function load(file) {
   }
   const servers = new Map();
   for (const [name, spec] of Object.entries(doc.servers)) {
-    if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(name)) throw new Error('Invalid server name.');
-    if (!only(spec, ['command', 'args', 'envVars', 'enabled'])) throw new Error(name + ': unknown setting.');
-    const { command, args = [], envVars = [], enabled = true } = spec;
-    if (!text(command) || !command.trim() || command.trim() !== command ||
-        !Array.isArray(args) || !args.every(text) || typeof enabled !== 'boolean' ||
-        !Array.isArray(envVars) || !envVars.every(v => text(v) && /^[A-Za-z_][A-Za-z_0-9]*$/.test(v))) {
-      throw new Error(name + ': invalid command, args, envVars or enabled flag.');
-    }
+    const { command, args, envVars, enabled } = validate(name, spec);
     if (!enabled) continue;
     const cwd = dirname(path);
     const binary = command === 'node' ? process.execPath :
