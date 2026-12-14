@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, lstatSync, mkdirSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { bucketOf } from '../core/dashboard.mjs';
 import { git, idle, startApp, tempDir, tempRepo, waiting } from './helpers.mjs';
@@ -12,6 +12,8 @@ function treeSize(path) {
   return readdirSync(path).reduce((sum, name) => sum + treeSize(join(path, name)), 0);
 }
 const bytes = (path, count) => writeFileSync(path, 'x'.repeat(count));
+// Folders younger than two minutes are never listed as leftovers, so tests age theirs.
+const age = path => { const old = new Date(Date.now() - 3600e3); utimesSync(path, old, old); };
 
 // One project with a session in every state the board knows about.
 async function fixture(t) {
@@ -75,7 +77,9 @@ test('bucketOf follows the rules in order', () => {
   assert.equal(bucketOf({ status: 'waiting' }, null), 'needs-you');
   assert.equal(bucketOf({ status: 'idle', worktree: tree }, { dirty: 0, ahead: 2 }), 'review');
   assert.equal(bucketOf({ status: 'idle', worktree: tree }, { dirty: 0, ahead: 0 }), 'done');
-  assert.equal(bucketOf({ status: 'idle', worktree: { ...tree, merged: true } }, { dirty: 1, ahead: 1 }), 'done');
+  assert.equal(bucketOf({ status: 'idle', worktree: { ...tree, merged: true } }, { dirty: 0, ahead: 0 }), 'done');
+  assert.equal(bucketOf({ status: 'idle', worktree: { ...tree, merged: true } }, { dirty: 1, ahead: 0 }), 'review', 'work after a merge is still unsaved');
+  assert.equal(bucketOf({ status: 'idle', worktree: { ...tree, merged: true } }, { dirty: 0, ahead: 1 }), 'review');
   assert.equal(bucketOf({ status: 'idle', worktree: { ...tree, removed: true } }, { dirty: 1, ahead: 1 }), 'done');
   assert.equal(bucketOf({ status: 'idle' }, null), 'done', 'no worktree, nothing to review');
   assert.equal(bucketOf({ status: 'error', worktree: tree }, { dirty: 0, ahead: 0 }), 'failed');
@@ -124,17 +128,23 @@ test('folders nobody refers to are listed as orphans, and symlinks are ignored',
   bytes(join(stray, 'sub', 'a.txt'), 1000);
   const other = join(root, 'pr_deleted', 'x');
   mkdirSync(other, { recursive: true });
+  const fresh = join(root, f.project.id, 's_justnow00000');   // too young to judge
+  mkdirSync(fresh);
   bytes(join(other, 'b.txt'), 50);
   const outside = tempDir(t);
   bytes(join(outside, 'precious.txt'), 10);
   symlinkSync(outside, join(root, f.project.id, 'sneaky'));
 
+  age(stray); age(other);
   const data = await f.call('GET', 'dashboard?fresh=1');
   assert.deepEqual(data.orphans.map(entry => entry.path).sort(), [other, stray].sort());
   assert.equal(data.orphans.find(entry => entry.path === stray).bytes, 1000);
   assert.equal(data.totals.orphans, 2);
   assert.equal(data.totals.orphanBytes, 1050);
   assert.equal(data.worktrees.length, 5, 'sessions\' own folders are not orphans');
+  assert.ok(!data.orphans.some(entry => entry.path === fresh), 'a folder changed in the last two minutes is not a leftover');
+  age(fresh);
+  assert.ok((await f.call('GET', 'dashboard?fresh=1')).orphans.some(entry => entry.path === fresh));
 });
 
 test('cleanup removes orphans and nothing else', async t => {
@@ -143,6 +153,7 @@ test('cleanup removes orphans and nothing else', async t => {
   const stray = join(root, f.project.id, 's_gone00000000');
   mkdirSync(stray, { recursive: true });
   bytes(join(stray, 'a.txt'), 2048);
+  age(stray);
   const outside = tempDir(t);
   bytes(join(outside, 'precious.txt'), 10);
   symlinkSync(outside, join(root, f.project.id, 'sneaky'));
@@ -207,4 +218,129 @@ test('a session whose recorded path leads outside the worktrees folder is never 
     assert.ok(result.skipped.some(entry => entry.id === victim.id && /outside/.test(entry.reason)));
     assert.ok(existsSync(join(outside, 'precious.txt')));
   }
+});
+
+test('a worktree that is still being created is not a leftover, and the session then works', async t => {
+  const repo = tempRepo(t);
+  // A slow post-checkout hook stands in for a big checkout.
+  writeFileSync(join(repo, '.git/hooks/post-checkout'), '#!/bin/sh\nsleep 2\n');
+  chmodSync(join(repo, '.git/hooks/post-checkout'), 0o755);
+  const env = await startApp(t);
+  const project = await env.call('POST', 'projects', { path: repo });
+  const creating = env.call('POST', 'sessions', { projectId: project.id, agents: [{ provider: 'demo' }], mode: 'ask', isolate: true });
+  const folder = () => readdirSync(join(env.home, 'worktrees', project.id)).map(name => join(env.home, 'worktrees', project.id, name));
+  for (let i = 0; i < 100 && !existsSync(join(env.home, 'worktrees', project.id)) || !folder().length; i++) await new Promise(resolve => setTimeout(resolve, 20));
+  const [path] = folder();
+  age(path);   // old enough to be judged, so only the pending record protects it
+  assert.deepEqual(env.app.hub.pendingWorktrees(), [path]);
+  assert.deepEqual((await env.call('GET', 'dashboard?fresh=1')).orphans, []);
+  const result = await env.call('POST', 'dashboard/cleanup', { target: 'orphans' });
+  assert.deepEqual(result.orphans, []);
+  assert.ok(existsSync(path), 'cleanup left the folder alone');
+
+  const { sessions } = await creating;
+  assert.equal(sessions[0].worktree.path, path);
+  assert.deepEqual(env.app.hub.pendingWorktrees(), [], 'nothing is pending once the session exists');
+  await env.call('POST', 'sessions/' + sessions[0].id + '/messages', { text: 'Add a note' });
+  const view = await env.until(sessions[0].id, v => idle(v) || waiting(v));
+  assert.notEqual(view.session.status, 'error');
+  assert.ok(existsSync(path));
+});
+
+test('a failed worktree creation does not stay pending', async t => {
+  const repo = tempRepo(t);
+  writeFileSync(join(repo, '.git', 'worktrees'), 'in the way');   // git cannot register a worktree
+  const env = await startApp(t);
+  const project = await env.call('POST', 'projects', { path: repo });
+  await assert.rejects(env.start(project.id, 'hello'));
+  assert.deepEqual(env.app.hub.pendingWorktrees(), []);
+});
+
+test('cleanup can be limited to one project', async t => {
+  const a = tempRepo(t), b = tempRepo(t);
+  const env = await startApp(t);
+  const pa = await env.call('POST', 'projects', { path: a });
+  const pb = await env.call('POST', 'projects', { path: b });
+  const made = [];
+  for (const p of [pa, pb]) {
+    const [s] = await env.start(p.id, 'Add a note to merge', { mode: 'auto-edit' });
+    await env.until(s.id, idle);
+    await env.call('POST', 'sessions/' + s.id + '/git', { action: 'merge' });
+    made.push(s);
+  }
+  const strays = [pa, pb].map(p => { const dir = join(env.home, 'worktrees', p.id, 's_gone00000000'); mkdirSync(dir); age(dir); return dir; });
+
+  await assert.rejects(env.call('POST', 'dashboard/cleanup', { target: 'merged', projectId: 'pr_nope' }), error => error.status === 404);
+  await assert.rejects(env.call('POST', 'dashboard/cleanup', { target: 'orphans', projectId: 'pr_nope' }), error => error.status === 404);
+  assert.ok(existsSync(strays[0]) && existsSync(strays[1]), 'a refused request removes nothing');
+
+  const orphans = await env.call('POST', 'dashboard/cleanup', { target: 'orphans', projectId: pb.id });
+  assert.deepEqual(orphans.orphans.map(entry => entry.path), [strays[1]]);
+  assert.ok(existsSync(strays[0]), 'the other project\'s leftover stays');
+  const merged = await env.call('POST', 'dashboard/cleanup', { target: 'merged', projectId: pb.id });
+  assert.deepEqual(merged.removed.map(entry => entry.id), [made[1].id]);
+  assert.ok(existsSync(made[0].worktree.path), 'the other project\'s merged worktree stays');
+  const rest = await env.call('POST', 'dashboard/cleanup', { target: 'merged' });
+  assert.deepEqual(rest.removed.map(entry => entry.id), [made[0].id], 'without a project it still covers everything');
+});
+
+test('folder sizes are exact however often they are measured', async t => {
+  const env = await startApp(t);
+  const big = join(env.home, 'worktrees', 'pr_x', 'big');
+  for (let d = 0; d < 20; d++) {
+    mkdirSync(join(big, 'd' + d, 'sub'), { recursive: true });
+    for (let f = 0; f < 200; f++) bytes(join(big, 'd' + d, f % 2 ? 'sub' : '', 'f' + f), 10 + (f % 7));
+  }
+  age(big);
+  const expected = treeSize(big);
+  for (let run = 0; run < 4; run++) {
+    let data = await env.call('GET', 'dashboard?fresh=1');
+    while (data.totals.pending) data = await env.call('GET', 'dashboard');
+    assert.equal(data.orphans[0].bytes, expected, 'run ' + run);
+  }
+});
+
+test('work done after a merge stays under Ready to review and is not swept away', async t => {
+  const repo = tempRepo(t);
+  const env = await startApp(t);
+  const project = await env.call('POST', 'projects', { path: repo });
+  const [s] = await env.start(project.id, 'Add a note to merge', { mode: 'auto-edit' });
+  await env.until(s.id, idle);
+  await env.call('POST', 'sessions/' + s.id + '/git', { action: 'merge' });
+  assert.deepEqual(idsOf((await env.call('GET', 'dashboard?fresh=1')).buckets.done), [s.id], 'merged and untouched is done');
+
+  await env.call('POST', 'sessions/' + s.id + '/messages', { text: 'Add a second note after merging' });
+  await env.until(s.id, view => idle(view) && view.items.filter(item => item.type === 'user').length === 2);
+  assert.ok(git(s.worktree.path, 'status', '--porcelain'), 'the second prompt left uncommitted work');
+
+  const data = await env.call('GET', 'dashboard?fresh=1');
+  assert.deepEqual(idsOf(data.buckets.review), [s.id]);
+  assert.equal(data.counts.done, 0);
+  const result = await env.call('POST', 'dashboard/cleanup', { target: 'merged' });
+  assert.deepEqual(result.removed, []);
+  assert.equal(result.skipped.length, 1);
+  assert.equal(result.skipped[0].id, s.id);
+  assert.match(result.skipped[0].reason, /after the merge/);
+  assert.ok(existsSync(s.worktree.path), 'the uncommitted edit survives');
+
+  // Committed work after the merge counts too; a per-row discard still works.
+  git(s.worktree.path, 'add', '-A'); git(s.worktree.path, 'commit', '-qm', 'after merge');
+  assert.deepEqual(idsOf((await env.call('GET', 'dashboard?fresh=1')).buckets.review), [s.id]);
+  assert.equal((await env.call('POST', 'dashboard/cleanup', { target: 'merged' })).removed.length, 0);
+  const gone = await env.call('POST', 'dashboard/cleanup', { target: 'sessions', ids: [s.id] });
+  assert.deepEqual(idsOf(gone.removed), [s.id]);
+  assert.ok(!existsSync(s.worktree.path));
+});
+
+test('actions on a session whose worktree was removed say so plainly', async t => {
+  const repo = tempRepo(t);
+  const env = await startApp(t);
+  const project = await env.call('POST', 'projects', { path: repo });
+  const [s] = await env.start(project.id, 'Add a note for review', { mode: 'auto-edit' });
+  await env.until(s.id, idle);
+  await env.call('POST', 'sessions/' + s.id + '/git', { action: 'discard' });
+  for (const action of ['commit', 'merge', 'discard']) {
+    await assert.rejects(env.call('POST', 'sessions/' + s.id + '/git', { action }), error => error.status === 409 && /worktree was removed|no worktree/.test(error.data.error) && !/ENOENT/.test(error.data.error), action);
+  }
+  assert.equal((await env.call('GET', 'sessions/' + s.id + '/diff')).removed, true);
 });

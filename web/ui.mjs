@@ -83,16 +83,31 @@ export function ModeSelect({ value, onChange, disabled }) {
     </select></label>`;
 }
 
+const FOCUSABLE = 'a[href], button, input, select, textarea, [tabindex]';
+const tabbable = root => [...root.querySelectorAll(FOCUSABLE)].filter(el => !el.disabled && el.tabIndex >= 0 && el.getClientRects().length);
+
 export function Modal({ title, onClose, children, wide }) {
   const ref = useRef();
   useEffect(() => {
-    const key = event => { if (event.key === 'Escape') onClose(); };
+    const opener = document.activeElement;
+    const key = event => {
+      if (event.key === 'Escape') return onClose();
+      if (event.key !== 'Tab' || !ref.current) return;
+      // Keep Tab inside the dialog: wrap at the ends, and pull focus back if it ever sits outside.
+      const list = tabbable(ref.current);
+      if (!list.length) { event.preventDefault(); ref.current.focus(); return; }
+      const first = list[0], last = list[list.length - 1], at = document.activeElement;
+      if (!ref.current.contains(at) || (event.shiftKey && at === first) || (!event.shiftKey && at === last)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      }
+    };
     addEventListener('keydown', key);
-    ref.current?.querySelector('input, textarea, select, button.btn-primary')?.focus();
-    return () => removeEventListener('keydown', key);
+    (ref.current?.querySelector('input, textarea, select, button.btn-primary') || ref.current)?.focus();
+    return () => { removeEventListener('keydown', key); if (opener?.isConnected) opener.focus?.(); };
   }, []);
   return html`<div class="overlay" onMouseDown=${event => { if (event.target === event.currentTarget) onClose(); }}>
-    <div class=${'modal' + (wide ? ' modal-wide' : '')} role="dialog" aria-modal="true" aria-label=${title} ref=${ref}>
+    <div class=${'modal' + (wide ? ' modal-wide' : '')} role="dialog" aria-modal="true" aria-label=${title} tabindex="-1" ref=${ref}>
       <header><h2>${title}</h2><button class="icon-btn" onClick=${onClose} aria-label="Close"><${Icon} name="x" /></button></header>
       ${children}
     </div></div>`;

@@ -11,6 +11,7 @@ export const MODES = ['ask', 'auto-edit', 'plan', 'full'];
 export function createHub({ store, providers }) {
   const listeners = new Set();
   const sessions = new Map();   // id -> runtime
+  const creating = new Set();   // worktree folders being made right now, before their session exists
   const broadcast = event => { for (const listener of listeners) { try { listener(event); } catch { /* a closed tab */ } } };
 
   for (const meta of store.listSessions()) {
@@ -282,7 +283,8 @@ export function createHub({ store, providers }) {
         const path = join(store.worktreesDir, projectId, id);
         const branch = 'sutra/' + slug(label) + '-' + id.slice(-5);
         mkdirSync(join(store.worktreesDir, projectId), { recursive: true });
-        await git.addWorktree(info.root, path, branch, info.head);
+        creating.add(path);   // so a cleanup does not take the half-built folder for a leftover
+        try { await git.addWorktree(info.root, path, branch, info.head); } catch (error) { creating.delete(path); throw error; }
         meta.worktree = { path, branch, base: info.head, baseBranch: info.branch, repo: info.root };
         meta.cwd = join(path, relative(info.root, target.path));
       } else if (info.git) {
@@ -291,6 +293,7 @@ export function createHub({ store, providers }) {
       const session = runtime(meta);
       session.items = [];
       sessions.set(id, session);
+      if (meta.worktree) creating.delete(meta.worktree.path);
       store.saveMeta(meta);
       broadcast({ type: 'session', session: meta });
       created.push(meta);
@@ -344,6 +347,7 @@ export function createHub({ store, providers }) {
     if (session.busy) throw new HttpError(409, 'Wait for the agent to finish, or stop it first.');
     const tree = meta.worktree;
     const note = typeof message === 'string' && message.trim() ? message.trim().slice(0, 2000) : meta.title;
+    if (tree?.removed) throw new HttpError(409, 'This session is closed because its worktree was removed.');
     try {
       if (action === 'commit') {
         const result = await git.commitAll(tree ? tree.path : meta.cwd, note);
@@ -359,7 +363,9 @@ export function createHub({ store, providers }) {
         }
         await git.commitAll(tree.path, note);
         const result = await git.mergeBranch(tree.repo, tree.branch);
-        touch(session, { worktree: { ...tree, merged: true } });
+        // Remember where the branch stood, so work done after the merge can be told apart from what was merged.
+        const mergedAt = (await git.repoInfo(tree.path)).head || undefined;
+        touch(session, { worktree: { ...tree, merged: true, mergedAt } });
         emitter(session).info('Merged ' + tree.branch + ' into ' + (tree.baseBranch || 'the project') + '.');
         return result;
       }
@@ -381,6 +387,7 @@ export function createHub({ store, providers }) {
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     broadcast,
     sessions: () => [...sessions.values()].map(s => s.meta),
+    pendingWorktrees: () => [...creating],
     session(id) { const s = get(id); return { session: s.meta, items: load(s) }; },
     addProject, removeProject, createSessions, updateSession, deleteSession,
     send, interrupt,
