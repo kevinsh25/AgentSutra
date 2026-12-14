@@ -35,7 +35,7 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 22
-      - run: node --test test/cli.test.mjs
+      - run: node --test test/cli.test.mjs test/studio.test.mjs
   portable:
     strategy:
       fail-fast: false
@@ -50,15 +50,40 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 22
-      - run: node --test test/cli.test.mjs
+      - run: node --test test/cli.test.mjs test/studio.test.mjs
       - run: node agentsutra.mjs probe examples/demo.json
       - name: Parse the Codex export
         if: runner.os == 'Linux'
         run: |
           node agentsutra.mjs export examples/demo.json codex | python3 -c 'import tomllib,sys; assert sorted(tomllib.loads(sys.stdin.read())["mcp_servers"]) == ["digest", "text"]'
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Install test-only dependencies
+        run: |
+          npm install --no-save --ignore-scripts --no-package-lock --no-audit --no-fund playwright-core@1.56.1
+          python3 -m venv "$RUNNER_TEMP/schema"
+          "$RUNNER_TEMP/schema/bin/pip" install jsonschema==4.25.1
+      - run: '"$RUNNER_TEMP/schema/bin/python" .github/check-schema.py'
+      - run: node .github/check-studio.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: studio-preview
+          path: |
+            studio.png
+            mobile.png
+          retention-days: 7
+          if-no-files-found: error
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'kevinsh25/AgentSutra'
-    needs: [backend, portable, mac]
+    needs: [backend, portable, mac, browser]
     runs-on: ubuntu-latest
     timeout-minutes: 8
     permissions:
@@ -68,19 +93,24 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
+      - uses: actions/download-artifact@v4
+        with:
+          name: studio-preview
+          path: preview
       - name: Publish the beta only when its notes first land on main
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag=v1.1.0-beta.1
+          tag=v1.2.0-beta.1
           notes="releases/$tag.md"
           if git cat-file -e "HEAD^:$notes" 2>/dev/null || ! test -f "$notes"; then exit 0; fi
           if gh release view "$tag" >/dev/null 2>&1; then exit 0; fi
-          archive="agentsutra-cli-$tag.zip"
+          archive="agentsutra-studio-$tag.zip"
           git archive --format=zip --prefix="AgentSutra-$tag/" -o "$archive" HEAD \
-            agentsutra.mjs cli examples test docs LICENSE README.md CLIENT_INSTALLATION_GUIDE.md \
-            CHANGELOG.md SECURITY.md CONTRIBUTING.md ROADMAP.md "$notes"
-          sha256sum "$archive" > SHA256SUMS
-          gh release create "$tag" "$archive" SHA256SUMS --target "$GITHUB_SHA" \
-            --prerelease --title "AgentSutra $tag · Portable MCP manager" --notes-file "$notes"
+            agentsutra.mjs cli studio examples test docs LICENSE README.md CLIENT_INSTALLATION_GUIDE.md \
+            CHANGELOG.md SECURITY.md CONTRIBUTING.md ROADMAP.md releases
+          cp preview/studio.png preview/mobile.png .
+          sha256sum "$archive" studio.png mobile.png > SHA256SUMS
+          gh release create "$tag" "$archive" studio.png mobile.png SHA256SUMS --target "$GITHUB_SHA" \
+            --prerelease --title "AgentSutra $tag · Studio · Compare coding agents" --notes-file "$notes"
