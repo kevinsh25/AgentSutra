@@ -1,0 +1,86 @@
+name: AgentSutra CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache-dependency-path: mcp_orchestrator/go.sum
+      - run: ./build.sh
+      - run: go test -race ./...
+        working-directory: mcp_orchestrator
+  mac:
+    runs-on: macos-15-intel
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: swift build --package-path mcp_orchestrator_ui
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - run: node --test test/cli.test.mjs
+  portable:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - run: node --test test/cli.test.mjs
+      - run: node agentsutra.mjs probe examples/demo.json
+      - name: Parse the Codex export
+        if: runner.os == 'Linux'
+        run: |
+          node agentsutra.mjs export examples/demo.json codex | python3 -c 'import tomllib,sys; assert sorted(tomllib.loads(sys.stdin.read())["mcp_servers"]) == ["digest", "text"]'
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'kevinsh25/AgentSutra'
+    needs: [backend, portable, mac]
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Publish the beta only when its notes first land on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=v1.1.0-beta.1
+          notes="releases/$tag.md"
+          if git cat-file -e "HEAD^:$notes" 2>/dev/null || ! test -f "$notes"; then exit 0; fi
+          if gh release view "$tag" >/dev/null 2>&1; then exit 0; fi
+          archive="agentsutra-cli-$tag.zip"
+          git archive --format=zip --prefix="AgentSutra-$tag/" -o "$archive" HEAD \
+            agentsutra.mjs cli examples test docs LICENSE README.md CLIENT_INSTALLATION_GUIDE.md \
+            CHANGELOG.md SECURITY.md CONTRIBUTING.md ROADMAP.md "$notes"
+          sha256sum "$archive" > SHA256SUMS
+          gh release create "$tag" "$archive" SHA256SUMS --target "$GITHUB_SHA" \
+            --prerelease --title "AgentSutra $tag · Portable MCP manager" --notes-file "$notes"

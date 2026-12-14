@@ -17,9 +17,13 @@ node_modules/
 # Editor
 .idea/
 .vscode/
-.github/
 **/.build/
 # Logs
-*.log 
+*.log
 
 mcp_orchestrator_ui/.build/
+
+.env
+.env.*
+!.env.example
+*.local.json

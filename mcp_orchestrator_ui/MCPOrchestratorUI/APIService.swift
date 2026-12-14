@@ -2,7 +2,7 @@ import Foundation
 import Combine
 
 class APIService: ObservableObject {
-    private let baseURL = "http://localhost:8080"
+    private let baseURL = "http://127.0.0.1:8080"
     private let session = URLSession.shared
     
     @Published var servers: [MCPServer] = []
@@ -192,4 +192,4 @@ class APIService: ObservableObject {
             self.isConnected = connected
         }
     }
-} 
+}

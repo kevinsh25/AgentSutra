@@ -1,0 +1,6 @@
+{
+  "servers": {
+    "text": { "command": "node", "args": ["demo-server.mjs", "text"] },
+    "digest": { "command": "node", "args": ["demo-server.mjs", "digest"] }
+  }
+}

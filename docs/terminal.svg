@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 875 356" role="img">
+  <title>AgentSutra demo manifest and MCP discovery in a terminal</title>
+  <rect width="100%" height="100%" fill="#0e1826" rx="15"/>
+  <g fill="#60738c"><circle cx="35" cy="29" r="5"/><circle cx="53" cy="29" r="5"/><circle cx="71" cy="29" r="5"/></g>
+  <path d="M0 54H875" stroke="#283547"/>
+  <g font-family="DejaVu Sans Mono, monospace" font-size="20" xml:space="preserve">
+    <text x="840" y="35" fill="#9db5d0" text-anchor="end" font-size="16">AgentSutra  /  terminal</text>
+    <text x="34" y="89" fill="#73e8ca">$ node agentsutra.mjs check examples/demo.json</text>
+    <text x="34" y="121" fill="#b3c6dc">Manifest OK • enabled servers: text, digest</text>
+    <text x="34" y="165" fill="#73e8ca">$ node agentsutra.mjs probe examples/demo.json</text>
+    <text x="34" y="197" fill="#b3c6dc">AgentSutra   /   Local MCP discovery</text>
+    <text x="34" y="241" fill="#f2f6ff">OK    text            2026-07-28    word_count, uppercase</text>
+    <text x="34" y="273" fill="#f2f6ff">OK    digest          2025-11-25    sha256</text>
+    <text x="34" y="317" fill="#b3c6dc">2/2 servers ready • no tools called</text>
+  </g>
+</svg>

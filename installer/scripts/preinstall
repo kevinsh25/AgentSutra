@@ -14,9 +14,9 @@ MACOS_MINOR=$(echo "$MACOS_VERSION" | cut -d. -f2)
 
 echo "macOS Version: $MACOS_VERSION"
 
-# Require macOS 11.0 or later (Big Sur+)
-if [ "$MACOS_MAJOR" -lt 11 ]; then
-    echo "❌ Error: MCP Orchestrator requires macOS 11.0 (Big Sur) or later"
+# Require macOS 14.5 or later
+if (( MACOS_MAJOR < 14 || (MACOS_MAJOR == 14 && MACOS_MINOR < 5) )); then
+    echo "❌ Error: MCP Orchestrator requires macOS 14.5 or later"
     echo "   Current version: $MACOS_VERSION"
     exit 1
 fi
@@ -46,4 +46,4 @@ fi
 echo "✅ System requirements check completed"
 echo ""
 
-exit 0 
+exit 0
