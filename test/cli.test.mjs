@@ -119,3 +119,38 @@ test('silent legacy discovery falls back with fresh request IDs', async t => {
   const server = mock(t, 'process.stdin.on("data",b=>{if(b.toString().includes("initialize")) console.log(JSON.stringify({jsonrpc:"2.0",id:2,result:{protocolVersion:"2025-03-26",capabilities:{}}}))})');
   assert.deepEqual((await probe(server, { discoveryWait: 150, timeout: 4000 })).tools, []);
 });
+
+test('notifications and stale IDs between pages cannot change a fragmented tools/list result', async t => {
+  const server = mock(t, String.raw`
+    const lines = require('node:readline').createInterface({input:process.stdin});
+    const send = obj => console.log(JSON.stringify({jsonrpc:'2.0', ...obj}));
+    lines.on('line', line => {
+      const { id, method, params } = JSON.parse(line);
+      if (method === 'server/discover') {
+        send({id, result:{supportedVersions:['2026-07-28'], capabilities:{tools:{}}}});
+      } else if (method === 'tools/list' && params.cursor === undefined) {
+        send({id, result:{tools:[{name:'first'}],nextCursor:'continue'}});
+      } else if (method === 'tools/list' && params.cursor === 'continue') {
+        send({method:'notifications/tools/list_changed',params:{tools:[{name:'extra'}]}});
+        send({id:id-1, result:{tools:[{name:'stale'}]}});
+        const data = JSON.stringify({jsonrpc:'2.0',id,result:{tools:[{name:'second'}]}});
+        process.stdout.write(data.slice(0,18), () => process.stdout.write(data.slice(18)+'\n'));
+      } else process.exit(2);
+    });
+  `.replaceAll('\n', ' '));
+  assert.deepEqual(await probe(server), { server: 'mock', version: '2026-07-28', tools: ['first', 'second'] });
+});
+
+test('ten client exports preserve the launch arguments in their respective formats', () => {
+  const servers = load(demo);
+  const { command, args } = JSON.parse(render(servers, 'claude')).mcpServers.text;
+  for (const target of ['claude','claude-code','gemini','antigravity','kiro','vscode','hermes','zed']) {
+    const key = { vscode: 'servers', hermes: 'mcp_servers', zed: 'context_servers' }[target] || 'mcpServers';
+    const actual = JSON.parse(render(servers, target))[key].text;
+    assert.equal(actual.command, command);
+    assert.deepEqual(actual.args, args);
+    if (['claude-code','vscode'].includes(target)) assert.equal(actual.type, 'stdio');
+  }
+  assert.deepEqual(JSON.parse(render(servers, 'opencode')).mcp.text, { type: 'local', command: [command, ...args], enabled: true });
+  assert.match(render(servers, 'codex'), /\[mcp_servers\.text\]/);
+});

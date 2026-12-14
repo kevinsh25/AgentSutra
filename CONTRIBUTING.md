@@ -7,10 +7,11 @@ From a clone with Node.js 22 or later, run the following.
 ```sh
 node agentsutra.mjs check examples/demo.json
 node agentsutra.mjs probe examples/demo.json
-node --test test/cli.test.mjs
+node --test test/cli.test.mjs test/studio.test.mjs
+node agentsutra.mjs studio --demo
 ```
 
-No credentials, package install or network access are needed for the CLI test suite. The examples implement different MCP versions so you can exercise both discovery paths locally. On Linux, `node docs/capture.mjs` regenerates the terminal capture with util-linux `script`.
+Studio also needs Git. The Node tests use temporary worktrees and local programs. No credentials, package install or network access are needed. The browser and schema checks install test-only packages in CI. The examples implement different MCP versions so you can exercise both discovery paths locally. On Linux, `node docs/capture.mjs` regenerates the terminal capture with util-linux `script`.
 
 ## Find a task
 

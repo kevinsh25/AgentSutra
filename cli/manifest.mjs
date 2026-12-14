@@ -54,8 +54,14 @@ export function options(server) {
 
 // The host runs the same entry point used by the probe. No configuration file
 // or secret is copied into a client. Each server has an independent stream.
+export const clients = Object.freeze({
+  codex: 'Codex', claude: 'Claude Desktop', 'claude-code': 'Claude Code',
+  vscode: 'VS Code', gemini: 'Gemini CLI', antigravity: 'Antigravity',
+  opencode: 'OpenCode', hermes: 'Hermes', kiro: 'Kiro', zed: 'Zed'
+});
+
 export function render(servers, client) {
-  if (!['codex', 'claude', 'vscode'].includes(client)) throw new Error('Use codex, claude or vscode.');
+  if (!Object.hasOwn(clients, client)) throw new Error('Choose a target: ' + Object.keys(clients).join(', '));
   const hosts = Object.create(null);
   const sections = [];
   for (const server of servers.values()) {
@@ -69,9 +75,13 @@ export function render(servers, client) {
       if (server.envVars.length) lines.push('env_vars = ' + JSON.stringify(server.envVars));
       sections.push(lines.join('\n'));
     } else {
-      hosts[server.name] = client === 'vscode' ? { type: 'stdio', command, args } : { command, args };
+      if (client === 'opencode') hosts[server.name] = { type: 'local', command: [command, ...args], enabled: true };
+      else if (client === 'vscode' || client === 'claude-code') hosts[server.name] = { type: 'stdio', command, args };
+      else hosts[server.name] = { command, args };
     }
   }
   if (client === 'codex') return sections.join('\n\n');
-  return JSON.stringify(client === 'claude' ? { mcpServers: hosts } : { servers: hosts }, null, 2);
+  // JSON objects are also YAML 1.2 flow mappings for Hermes config.yaml.
+  const key = { vscode: 'servers', opencode: 'mcp', hermes: 'mcp_servers', zed: 'context_servers' }[client] || 'mcpServers';
+  return JSON.stringify({ [key]: hosts }, null, 2);
 }
