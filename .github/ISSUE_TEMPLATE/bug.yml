@@ -1,0 +1,26 @@
+name: Bug report
+description: Report a reproducible functional problem without private data.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: For security concerns use SECURITY.md. Do not share secrets, paths or account details here.
+  - type: input
+    id: versions
+    attributes:
+      label: Version, OS and component
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce this?
+      description: Use the local demo or dummy data where possible.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Expected and observed results
+    validations:
+      required: true

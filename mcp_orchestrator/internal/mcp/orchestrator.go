@@ -41,7 +41,7 @@ func NewOrchestrator() *Orchestrator {
 		servers: make(map[string]*MCPServer),
 		upgrader: websocket.Upgrader{
 			CheckOrigin: func(r *http.Request) bool {
-				return true // Allow all origins for local development
+				return r.Header.Get("Origin") == "" || r.Header.Get("Origin") == "http://localhost:3001"
 			},
 		},
 	}
@@ -84,7 +84,7 @@ func (o *Orchestrator) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 
-		log.Printf("Received message: %+v", msg)
+		log.Printf("Received MCP method %q", msg.Method)
 
 		// Route the message to appropriate server or handle internally
 		response := o.routeMessage(msg)

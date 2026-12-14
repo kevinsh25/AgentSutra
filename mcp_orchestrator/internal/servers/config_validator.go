@@ -1,7 +1,6 @@
 package servers
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -99,9 +98,6 @@ func (cv *ConfigValidator) ValidateServer(serverID string, server *ServerConfig)
 	default:
 		cv.validateNodeJSServer(server, &result)
 	}
-
-	// Check Claude Desktop configuration
-	cv.validateClaudeDesktopConfig(&result)
 
 	return result
 }
@@ -366,109 +362,6 @@ func (cv *ConfigValidator) checkRequiredEnvVars(installPath string, requiredVars
 	}
 }
 
-// validateClaudeDesktopConfig checks Claude Desktop configuration
-func (cv *ConfigValidator) validateClaudeDesktopConfig(result *ValidationResult) {
-	homeDir, err := os.UserHomeDir()
-	if err != nil {
-		result.Issues = append(result.Issues, ValidationIssue{
-			Type:        "env_error",
-			Severity:    "error",
-			Description: "Could not determine user home directory",
-		})
-		return
-	}
-
-	claudeConfigFile := filepath.Join(homeDir, "Library", "Application Support", "Claude", "claude_desktop_config.json")
-
-	if _, err := os.Stat(claudeConfigFile); os.IsNotExist(err) {
-		result.Issues = append(result.Issues, ValidationIssue{
-			Type:        "missing_claude_config",
-			Severity:    "error",
-			Description: "Claude Desktop configuration file not found",
-		})
-
-		result.Suggestions = append(result.Suggestions, ValidationSuggestion{
-			Action:      "create_claude_config",
-			Description: "Create Claude Desktop configuration file",
-			AutoFix:     true,
-		})
-		result.IsValid = false
-		return
-	}
-
-	// Read and validate Claude config
-	data, err := os.ReadFile(claudeConfigFile)
-	if err != nil {
-		result.Issues = append(result.Issues, ValidationIssue{
-			Type:        "claude_config_read_error",
-			Severity:    "error",
-			Description: fmt.Sprintf("Could not read Claude Desktop config: %v", err),
-		})
-		return
-	}
-
-	var config ClaudeDesktopConfig
-	if err := json.Unmarshal(data, &config); err != nil {
-		result.Issues = append(result.Issues, ValidationIssue{
-			Type:        "claude_config_invalid_json",
-			Severity:    "error",
-			Description: "Claude Desktop config contains invalid JSON",
-		})
-		result.IsValid = false
-		return
-	}
-
-	// Check if MCP orchestrator is configured
-	if config.MCPServers == nil {
-		config.MCPServers = make(map[string]MCPServerConfig)
-	}
-
-	orchestratorConfig, exists := config.MCPServers["mcp-orchestrator"]
-	if !exists {
-		result.Issues = append(result.Issues, ValidationIssue{
-			Type:        "missing_orchestrator_config",
-			Severity:    "error",
-			Description: "MCP Orchestrator not configured in Claude Desktop",
-		})
-
-		result.Suggestions = append(result.Suggestions, ValidationSuggestion{
-			Action:      "add_orchestrator_config",
-			Description: "Add MCP Orchestrator to Claude Desktop configuration",
-			AutoFix:     true,
-		})
-		result.IsValid = false
-		return
-	}
-
-	// Validate orchestrator configuration
-	if orchestratorConfig.Command == "" {
-		result.Issues = append(result.Issues, ValidationIssue{
-			Type:        "invalid_orchestrator_config",
-			Severity:    "error",
-			Description: "MCP Orchestrator command not specified in Claude Desktop config",
-		})
-		result.IsValid = false
-	}
-
-	// Check if the command path exists
-	if orchestratorConfig.Command != "" {
-		if _, err := os.Stat(orchestratorConfig.Command); os.IsNotExist(err) {
-			result.Issues = append(result.Issues, ValidationIssue{
-				Type:        "orchestrator_binary_missing",
-				Severity:    "error",
-				Description: fmt.Sprintf("MCP Orchestrator binary not found at: %s", orchestratorConfig.Command),
-			})
-
-			result.Suggestions = append(result.Suggestions, ValidationSuggestion{
-				Action:      "fix_orchestrator_path",
-				Description: "Update the path to the MCP Orchestrator binary",
-				AutoFix:     true,
-			})
-			result.IsValid = false
-		}
-	}
-}
-
 // AutoFixIssues attempts to automatically fix validation issues
 func (cv *ConfigValidator) AutoFixIssues(result ValidationResult) error {
 	for _, suggestion := range result.Suggestions {
@@ -483,12 +376,6 @@ func (cv *ConfigValidator) AutoFixIssues(result ValidationResult) error {
 			return cv.runCommand(suggestion.Command)
 		case "create_venv":
 			return cv.runCommand(suggestion.Command)
-		case "create_claude_config":
-			return cv.createClaudeConfig()
-		case "add_orchestrator_config":
-			return cv.addOrchestratorConfig()
-		case "fix_orchestrator_path":
-			return cv.fixOrchestratorPath()
 		}
 	}
 
@@ -525,128 +412,4 @@ func (cv *ConfigValidator) runCommand(command string) error {
 	}
 
 	return cmd.Run()
-}
-
-// createClaudeConfig creates a basic Claude Desktop configuration
-func (cv *ConfigValidator) createClaudeConfig() error {
-	homeDir, err := os.UserHomeDir()
-	if err != nil {
-		return err
-	}
-
-	claudeConfigDir := filepath.Join(homeDir, "Library", "Application Support", "Claude")
-	claudeConfigFile := filepath.Join(claudeConfigDir, "claude_desktop_config.json")
-
-	// Create directory if it doesn't exist
-	if err := os.MkdirAll(claudeConfigDir, 0755); err != nil {
-		return err
-	}
-
-	config := ClaudeDesktopConfig{
-		MCPServers: make(map[string]MCPServerConfig),
-	}
-
-	data, err := json.MarshalIndent(config, "", "  ")
-	if err != nil {
-		return err
-	}
-
-	return os.WriteFile(claudeConfigFile, data, 0644)
-}
-
-// addOrchestratorConfig adds MCP Orchestrator to Claude Desktop config
-func (cv *ConfigValidator) addOrchestratorConfig() error {
-	homeDir, err := os.UserHomeDir()
-	if err != nil {
-		return err
-	}
-
-	claudeConfigFile := filepath.Join(homeDir, "Library", "Application Support", "Claude", "claude_desktop_config.json")
-
-	// Read existing config
-	data, err := os.ReadFile(claudeConfigFile)
-	if err != nil {
-		return err
-	}
-
-	var config ClaudeDesktopConfig
-	if err := json.Unmarshal(data, &config); err != nil {
-		return err
-	}
-
-	if config.MCPServers == nil {
-		config.MCPServers = make(map[string]MCPServerConfig)
-	}
-
-	// Add orchestrator configuration
-	stdioBinaryPath := "/usr/local/bin/mcp-orchestrator-stdio"
-	config.MCPServers["mcp-orchestrator"] = MCPServerConfig{
-		Command: stdioBinaryPath,
-		Args:    []string{},
-	}
-
-	// Write updated config
-	data, err = json.MarshalIndent(config, "", "  ")
-	if err != nil {
-		return err
-	}
-
-	return os.WriteFile(claudeConfigFile, data, 0644)
-}
-
-// fixOrchestratorPath updates the orchestrator binary path
-func (cv *ConfigValidator) fixOrchestratorPath() error {
-	// Try common paths
-	possiblePaths := []string{
-		"/usr/local/bin/mcp-orchestrator-stdio",
-		"/opt/homebrew/bin/mcp-orchestrator-stdio",
-		filepath.Join(os.Getenv("HOME"), "Downloads", "n8", "mcp_orchestrator", "bin", "mcp-orchestrator-stdio"),
-	}
-
-	var validPath string
-	for _, path := range possiblePaths {
-		if _, err := os.Stat(path); err == nil {
-			validPath = path
-			break
-		}
-	}
-
-	if validPath == "" {
-		return fmt.Errorf("could not find mcp-orchestrator-stdio binary in common locations")
-	}
-
-	homeDir, err := os.UserHomeDir()
-	if err != nil {
-		return err
-	}
-
-	claudeConfigFile := filepath.Join(homeDir, "Library", "Application Support", "Claude", "claude_desktop_config.json")
-
-	// Read and update config
-	data, err := os.ReadFile(claudeConfigFile)
-	if err != nil {
-		return err
-	}
-
-	var config ClaudeDesktopConfig
-	if err := json.Unmarshal(data, &config); err != nil {
-		return err
-	}
-
-	if config.MCPServers == nil {
-		config.MCPServers = make(map[string]MCPServerConfig)
-	}
-
-	// Update orchestrator path
-	orchestratorConfig := config.MCPServers["mcp-orchestrator"]
-	orchestratorConfig.Command = validPath
-	config.MCPServers["mcp-orchestrator"] = orchestratorConfig
-
-	// Write updated config
-	data, err = json.MarshalIndent(config, "", "  ")
-	if err != nil {
-		return err
-	}
-
-	return os.WriteFile(claudeConfigFile, data, 0644)
 }

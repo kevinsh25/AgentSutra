@@ -1,146 +1,104 @@
-# MCP Orchestrator - Client Installation Guide
+# Install and connect AgentSutra
 
-## 🚀 **Professional AI Tool Integration for Your Business**
+## Portable CLI
 
-MCP Orchestrator provides seamless integration between Claude Desktop and powerful business tools including GoHighLevel CRM, Meta Ads, Google Ads, and more.
+Use [Node.js 22 or later](https://nodejs.org/) on Windows, Linux or macOS. Extract the CLI zip to a permanent directory. If you are using the source tree, start from its root. No dependency installation step is needed.
 
----
-
-## 📋 **What You're Installing**
-
-- **MCP Orchestrator UI** - Modern macOS application for managing MCP servers
-- **Backend Services** - High-performance Go-based orchestration engine  
-- **Claude Desktop Integration** - Automatic configuration for instant tool access
-- **253+ GoHighLevel Tools** - Complete CRM automation and marketing suite
-
----
-
-## 🔧 **System Requirements**
-
-- **macOS 11.0 (Big Sur) or later**
-- **100MB available disk space**
-- **Claude Desktop** (download from [claude.ai](https://claude.ai/download))
-
----
-
-## 📦 **Installation Instructions**
-
-### **Step 1: Download Claude Desktop** (if not already installed)
-1. Visit [claude.ai/download](https://claude.ai/download)
-2. Download and install Claude Desktop
-3. Create an account or sign in
-
-### **Step 2: Install MCP Orchestrator**
-1. **Double-click** `MCPOrchestrator-Installer.pkg`
-2. **Follow the installer prompts**
-3. **Enter your admin password** when prompted
-4. **Wait for installation to complete**
-
-### **Step 3: Restart Claude Desktop**
-1. **Quit Claude Desktop** completely (Cmd+Q)
-2. **Wait 3-5 seconds**
-3. **Reopen Claude Desktop**
-
-### **Step 4: Verify Installation**
-1. **Look for the 🔌 plug icon** in the bottom-left corner of Claude Desktop
-2. **Click on it** to see connected MCP servers
-3. **You should see "mcp-orchestrator"** listed with 253+ tools
-
----
-
-## ✅ **Testing Your Installation**
-
-Once installed, you can immediately test the integration:
-
-**Try these commands in Claude Desktop:**
-
-```
-Create a new contact in GoHighLevel with:
-- Name: John Smith  
-- Email: john@example.com
-- Phone: (555) 123-4567
+```sh
+node --version
+node agentsutra.mjs check examples/demo.json
+node agentsutra.mjs probe examples/demo.json --json
 ```
 
+The example starts two offline processes. The text service lists `word_count` and `uppercase` across two pages. The digest service implements `sha256` and uses the older initialization handshake. To try a real tool after connecting a client, ask it to use `word_count` on “Red green blue”. The expected result is 3.
+
+## Make your own manifest
+
+Keep the file in a directory you control. Treat it like a script. A change to a command or argument can change what runs the next time a client starts. A file named `servers.local.json` is ignored by this repository.
+
+```json
+{
+  "servers": {
+    "text": {
+      "command": "node",
+      "args": ["examples/demo-server.mjs", "text"]
+    },
+    "catalogue": {
+      "enabled": false,
+      "command": "./mcp_orchestrator/bin/mcp-orchestrator-stdio",
+      "args": []
+    }
+  }
+}
 ```
-Search for contacts in GoHighLevel with the email "john@example.com"
+
+Save the example above in the repository root. The optional catalogue entry requires the full source, a built proxy and the running Go service. Enable it only when those are ready.
+
+- Server names start with a letter and contain up to 64 ASCII letters, digits, underscores or hyphens. Use unique names.
+- Each command is one executable. Pass arguments as separate strings. A command with a path separator resolves relative to the manifest. A bare command uses PATH. The special command `node` uses the same Node executable as AgentSutra. On Windows, point at a real executable or a Node entry point, not a batch file.
+- The working directory is the manifest's directory. Shell syntax, pipes, wildcards and tilde expansion are not interpreted. Use an absolute path if necessary.
+- Use `"envVars": ["MY_SERVICE_TOKEN"]` for additional environment variables. Supply the actual value to the client outside the manifest. The launcher forwards a small base environment, including PATH, HOME, platform directories and temporary paths, plus the names you select. See [the exact list](cli/manifest.mjs). This limits accidental disclosure and does not sandbox a server.
+- Inline `env` values are rejected. Never put credentials in arguments or check them in. The demo needs no credentials.
+
+## Connect a client
+
+Back up your existing settings before editing. Run **one** export and merge the relevant entries into the existing configuration. Do not redirect the output over your settings file. AgentSutra prints the absolute Node, launcher and manifest paths on this machine. Regenerate settings when you move files, rename servers, change the environment variable list or change Node installations.
+
+### Codex
+
+```sh
+node agentsutra.mjs export examples/demo.json codex
 ```
 
+Merge the generated `[mcp_servers.text]` and `[mcp_servers.digest]` blocks into `~/.codex/config.toml`. Replace conflicting blocks instead of duplicating them. Reload the client and inspect `codex mcp list` or `/mcp` in the CLI. [Codex MCP documentation](https://developers.openai.com/codex/mcp/)
+
+### Claude Desktop
+
+```sh
+node agentsutra.mjs export examples/demo.json claude
 ```
-What GoHighLevel tools are available for task management?
+
+Use Settings → Developer → Edit Config. Merge the entries into the existing `mcpServers` object in `claude_desktop_config.json`, preserve other preferences and fully restart Claude Desktop. GUI applications may not inherit variables set only in a terminal. [Local server setup](https://modelcontextprotocol.io/docs/develop/connect-local-servers)
+
+### VS Code
+
+```sh
+node agentsutra.mjs export examples/demo.json vscode
 ```
 
----
+Use the command palette to open your user MCP configuration or use a trusted workspace's `.vscode/mcp.json`. Merge the entries under `servers`. Review trust prompts and start the servers using **MCP: List Servers**. Keep machine-specific paths out of shared workspace settings. [VS Code MCP documentation](https://code.visualstudio.com/docs/agent-customization/mcp-servers)
 
-## 🎯 **Key Features Available**
+## Optional Go and SwiftUI components
 
-### **GoHighLevel CRM (253 Tools)**
-- Contact management and lead tracking
-- Task and appointment scheduling  
-- Pipeline and opportunity management
-- Marketing automation and campaigns
-- SMS and email communication
-- Custom field and tag management
+From the complete source checkout on macOS 14.5 or newer with Go and Xcode installed, build and start the services.
 
-### **Additional Integrations** (Optional)
-- Meta Ads (Facebook/Instagram) - 22 tools
-- Google Ads - 30+ tools  
-- More integrations available on request
+```sh
+./build.sh
+./mcp_orchestrator/bin/mcp-orchestrator
+```
 
----
+Leave the backend running. In a second terminal at the project root, verify the API and start the UI.
 
-## 🛠️ **Management Interface**
+```sh
+curl --fail http://127.0.0.1:8080/health
+swift run --package-path mcp_orchestrator_ui MCPOrchestratorUI
+```
 
-The **MCP Orchestrator UI** app is installed in your Applications folder:
+The API uses loopback port 8080 and the original WebSocket service uses loopback port 3000. Do not expose them through a tunnel or reverse proxy. Use the stdio binary for client setup. Third-party catalogue integrations can clone code and install dependencies. Their compatibility and credentials must be checked separately. The CLI demo skips all of that.
 
-1. **Open Finder** → **Applications**
-2. **Double-click "MCP Orchestrator"**
-3. **Monitor server status** and performance
-4. **Install additional MCP servers** as needed
+### Migration and rollback
 
----
+Earlier builds could edit Claude Desktop settings and reference the developer's local install path. This release leaves existing entries in place. Back up your settings and remove an obsolete `mcp-orchestrator` entry only if you intend to replace it. To use the original proxy, set its command to the absolute path of the newly built `mcp-orchestrator-stdio` executable, with an empty argument list. Avoid registering the same servers twice. Existing installs live in `~/.mcp_orchestrator`. Back up these directories before manually moving them for reinstallation.
 
-## 🔧 **Troubleshooting**
+To disconnect, remove only the generated client entries, restart the client and stop any manually started backend. Your manifest and other settings stay intact.
 
-### **If Claude Desktop doesn't show MCP tools:**
-1. **Completely quit Claude Desktop** (Cmd+Q)
-2. **Wait 5-10 seconds**
-3. **Reopen Claude Desktop**
-4. **Check for the 🔌 icon** in bottom-left
+## Troubleshooting
 
-### **If tools aren't working:**
-1. **Open MCP Orchestrator** from Applications
-2. **Check server status** (should show "Running")
-3. **Contact support** if issues persist
-
-### **For GoHighLevel API setup:**
-- Tools will prompt for API keys when first used
-- Contact your GoHighLevel admin for API credentials
-- Keys are stored securely on your local machine
-
----
-
-## 📞 **Support**
-
-This professional-grade integration provides enterprise-level AI tool access for your business automation needs.
-
-**What's Included:**
-- Zero-configuration setup
-- Automatic Claude Desktop integration  
-- Professional UI with performance monitoring
-- Secure local processing
-- Complete GoHighLevel CRM automation suite
-
-**Ready to supercharge your AI workflow!**
-
----
-
-## 🔒 **Security & Privacy**
-
-- All processing happens locally on your machine
-- API keys stored securely in macOS Keychain
-- No data transmitted to third parties
-- Enterprise-grade security implementation
-
----
-
-*Installation complete! Start automating your business processes with AI-powered CRM tools.* 
+| Symptom | Check |
+| --- | --- |
+| Command cannot launch | Run the executable from the manifest directory and verify its path and permissions. |
+| Missing environment variable | Supply it to the parent client. Run `check` in the same environment. |
+| Non-JSON output | Move the server's startup messages to stderr. Stdout carries MCP messages only. |
+| Discovery times out | Check startup time. Each probe allows 12 seconds total and waits up to 3 seconds for modern discovery before trying initialization. |
+| Missing tools | Inspect the JSON probe result. A server can advertise no tools. The probe caps each server at 100 pages and 8 MiB of output. |
+| Existing installation | Preserve local files and move the old server directory aside before reinstalling. |
