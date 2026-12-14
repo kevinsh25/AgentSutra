@@ -74,12 +74,16 @@ function lookingAt(session) {
   return (route.view === 's' && route.id === session.id) || (route.view === 'g' && !!session.groupId && route.id === session.groupId);
 }
 
-function describeRequest(item) {
+// Notification centres keep their text, so a command line (which may hold a secret) is never put in one.
+export function describeRequest(item) {
   if (!item) return 'Waiting for your approval';
   if (item.kind === 'question') return 'Has a question for you';
   if (item.kind === 'plan') return 'Plan ready for your review';
-  return 'Approval needed: ' + String(item.title || item.toolName || 'an action').split('\n')[0].slice(0, 120);
+  if (item.kind === 'bash' || item.kind === 'execute') return 'Approval needed to run a command';
+  if (item.kind === 'edit' && item.title) return 'Approval needed to change a file: ' + String(item.title).split('\n')[0].slice(0, 100);
+  return 'Approval needed';
 }
+export const noteTitle = title => { const text = String(title || 'AgentSutra'); return text.length > 60 ? text.slice(0, 59) + '…' : text; };
 
 function onEvent(event) {
   if (event.type === 'session.deleted') { known.delete(event.sessionId); asking.delete(event.sessionId); return; }
@@ -91,14 +95,14 @@ function onEvent(event) {
     const meta = event.session, before = known.get(meta.id);
     known.set(meta.id, meta);
     const newlyWaiting = meta.status === 'waiting' && (before?.status !== 'waiting' || (meta.pending || 0) > (before.pending || 0));
-    if (newlyWaiting && !lookingAt(meta)) show(meta.title, describeRequest(asking.get(meta.id)), meta.id, meta.id + '-approval');
+    if (newlyWaiting && !lookingAt(meta)) show(noteTitle(meta.title), describeRequest(asking.get(meta.id)), meta.id, meta.id + '-approval');
     return;
   }
   if (event.type === 'turn') {
     const meta = known.get(event.sessionId);
     // Finished work is only news when you are not already watching the app.
     if (!meta || visibleAndFocused()) return;
-    show(meta.title, event.ok ? 'Finished' : 'Failed' + (meta.lastError ? ': ' + meta.lastError.split('\n')[0].slice(0, 140) : ''), meta.id, meta.id + '-done');
+    show(noteTitle(meta.title), event.ok ? 'Finished' : 'Failed' + (meta.lastError ? ': ' + meta.lastError.split('\n')[0].slice(0, 140) : ''), meta.id, meta.id + '-done');
   }
 }
 

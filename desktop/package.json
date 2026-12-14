@@ -13,7 +13,7 @@
   },
   "scripts": {
     "start": "electron .",
-    "smoke": "node smoke.mjs",
+    "smoke": "node smoke.mjs && node signal-smoke.mjs",
     "dist": "electron-builder"
   },
   "devDependencies": {

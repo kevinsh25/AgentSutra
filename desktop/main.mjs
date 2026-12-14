@@ -1,11 +1,12 @@
 // AgentSutra desktop shell. It runs the same server as `node agentsutra.mjs ui`,
 // in this process, and shows it in a window. The core stays dependency-free;
 // only this folder knows about Electron.
-import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { delimiter, join } from 'node:path';
+import { createServer } from 'node:net';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BrowserWindow, Menu, Tray, app, dialog, ipcMain, nativeImage, screen, session, shell } from 'electron';
+import { loginShellPath } from './login-path.mjs';
 
 const RELEASES = 'https://github.com/kevinsh25/AgentSutra/releases';
 const assets = fileURLToPath(new URL('./assets/', import.meta.url));
@@ -18,34 +19,7 @@ app.commandLine.appendSwitch('disable-background-networking');
 app.setAppUserModelId('io.github.kevinsh25.agentsutra');
 
 let win = null, tray = null, backend = null, origin = '';
-let quitting = false, closed = false, counts = { working: 0, waiting: 0 }, refreshTimer = null;
-
-// A launcher gives GUI apps a bare PATH, so `claude` and `codex` would not be found.
-// Ask the user's login shell for its PATH once. Any failure just keeps the current one.
-function loginShellPath(timeout = 4000) {
-  if (process.platform === 'win32') return Promise.resolve();
-  const shellPath = process.env.SHELL || (isMac ? '/bin/zsh' : '/bin/sh');
-  return new Promise(resolve => {
-    let out = '', child;
-    const done = () => { clearTimeout(timer); resolve(); };
-    const timer = setTimeout(() => { try { child?.kill('SIGKILL'); } catch { /* gone */ } resolve(); }, timeout);
-    try {
-      child = spawn(shellPath, ['-l', '-i', '-c', 'echo __AGENTSUTRA_PATH_START__; printenv PATH; echo __AGENTSUTRA_PATH_END__'],
-        { stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, TERM: 'dumb' } });
-    } catch { return done(); }
-    child.stdout.setEncoding('utf8');
-    child.stdout.on('data', chunk => { out = (out + chunk).slice(-65536); });
-    child.once('error', done);
-    child.once('close', () => {
-      const found = out.match(/__AGENTSUTRA_PATH_START__\r?\n([^\r\n]*)\r?\n__AGENTSUTRA_PATH_END__/);
-      if (found?.[1]) {
-        const merged = [...found[1].split(delimiter), ...(process.env.PATH || '').split(delimiter)].filter(Boolean);
-        process.env.PATH = [...new Set(merged)].join(delimiter);
-      }
-      done();
-    });
-  });
-}
+let quitting = false, closed = false, exiting = false, counts = { working: 0, waiting: 0 }, refreshTimer = null;
 
 // ---- remembered window size and position
 const statePath = () => join(app.getPath('userData'), 'window-state.json');
@@ -142,7 +116,7 @@ async function askBeforeClosing() {
     detail: (waiting ? waiting + ' waiting for your approval. ' : '') + 'Keep AgentSutra running in the tray to let them continue, or quit and stop them now.'
   });
   if (response === 0) win?.hide();
-  else if (response === 1) { quitting = true; app.quit(); }
+  else if (response === 1) shutdown();
 }
 
 // ---- tray, badge and counts
@@ -171,7 +145,7 @@ function refreshStatus() {
     { label: summary(), enabled: false }, { type: 'separator' },
     { label: 'Show AgentSutra', click: showWindow },
     { label: 'New session', click: newSession }, { type: 'separator' },
-    { label: 'Quit', click: () => { quitting = true; app.quit(); } }
+    { label: 'Quit', click: () => shutdown() }
   ]));
 }
 const refreshSoon = () => { clearTimeout(refreshTimer); refreshTimer = setTimeout(refreshStatus, 120); };
@@ -190,7 +164,7 @@ function buildMenu() {
     { label: 'File', submenu: [
       { label: 'New session', accelerator: 'CmdOrCtrl+N', click: newSession },
       { type: 'separator' },
-      isMac ? { role: 'close' } : { label: 'Quit', accelerator: 'CmdOrCtrl+Q', click: () => app.quit() }
+      isMac ? { role: 'close' } : { label: 'Quit', accelerator: 'CmdOrCtrl+Q', click: shutdown }
     ] },
     { role: 'editMenu' },
     { label: 'View', submenu: [
@@ -209,29 +183,68 @@ function buildMenu() {
 
 function lockDownSession() {
   const trusted = contents => { try { return new URL(contents.getURL()).origin === origin; } catch { return false; } };
-  // Only this app's own page may use notifications; everything else is refused.
-  session.defaultSession.setPermissionRequestHandler((contents, permission, callback) => callback(permission === 'notifications' && trusted(contents)));
-  session.defaultSession.setPermissionCheckHandler((contents, permission) => permission === 'notifications' && !!contents && trusted(contents));
+  // Only this app's own page gets notifications and the copy buttons' clipboard writes; everything else is refused.
+  const allowed = new Set(['notifications', 'clipboard-sanitized-write']);
+  session.defaultSession.setPermissionRequestHandler((contents, permission, callback) => callback(allowed.has(permission) && trusted(contents)));
+  session.defaultSession.setPermissionCheckHandler((contents, permission) => allowed.has(permission) && !!contents && trusted(contents));
 }
 
 async function stopBackend() {
   if (closed) return;
   closed = true;
   clearTimeout(refreshTimer);
-  await Promise.race([backend?.close().catch(() => {}), new Promise(done => setTimeout(done, 8000))]);
+  await Promise.race([backend?.close().catch(() => {}), new Promise(done => setTimeout(done, 3500))]);
+}
+
+// Every way of quitting ends here: stop agents and flush state, then leave. app.quit() is
+// not used because on a signal it can stall, and the process would keep the instance lock.
+function shutdown() {
+  quitting = true;
+  if (exiting) return;
+  exiting = true;
+  saveBounds();
+  try { session.defaultSession.flushStorageData(); } catch { /* nothing to flush */ }
+  setTimeout(() => app.exit(0), 5000).unref();   // a stuck backend must not keep us alive
+  stopBackend().finally(() => app.exit(0));
+}
+
+// The page keeps its settings in localStorage, which belongs to one origin, so the port
+// must not change between launches. Reuse the last one unless something else has it.
+const portPath = () => join(app.getPath('userData'), 'port.json');
+const freePort = port => new Promise(resolve => {
+  const probe = createServer();
+  probe.once('error', () => resolve(false));
+  probe.listen(port, '127.0.0.1', () => probe.close(() => resolve(true)));
+});
+async function choosePort() {
+  try {
+    const saved = JSON.parse(readFileSync(portPath(), 'utf8')).port;
+    if (Number.isInteger(saved) && saved > 1023 && saved < 65536 && await freePort(saved)) return saved;
+  } catch { /* first launch, or an unreadable file */ }
+  return 0;
+}
+function rememberPort(port) {
+  try {
+    mkdirSync(app.getPath('userData'), { recursive: true });
+    writeFileSync(portPath(), JSON.stringify({ port }));
+  } catch { /* the next launch just picks a new port */ }
 }
 
 async function start() {
   await loginShellPath();
+  // No spellchecker means no dictionary download from a Google host.
+  session.defaultSession.setSpellCheckerEnabled(false);
+  session.defaultSession.setSpellCheckerDictionaryDownloadURL('http://127.0.0.1:9/');
   let startServer;
   try {
     ({ startServer } = await import('../core/server.mjs'));
-    backend = await startServer({ port: 0, host: '127.0.0.1', home: process.env.AGENTSUTRA_HOME || undefined, demo: process.env.AGENTSUTRA_DEMO === '1' });
+    backend = await startServer({ port: await choosePort(), host: '127.0.0.1', home: process.env.AGENTSUTRA_HOME || undefined, demo: process.env.AGENTSUTRA_DEMO === '1' });
   } catch (error) {
     dialog.showErrorBox('AgentSutra could not start', String(error?.message || error));
     closed = true;
     return app.exit(1);
   }
+  rememberPort(backend.port);
   origin = new URL(backend.url).origin;
   backend.hub.subscribe(event => { if (['session', 'session.deleted', 'state'].includes(event.type)) refreshSoon(); });
   lockDownSession();
@@ -247,14 +260,8 @@ if (!app.requestSingleInstanceLock()) {
   app.on('second-instance', () => { if (backend) showWindow(); });
   ipcMain.on('agentsutra:show', event => { if (sameOrigin(event.senderFrame?.url || '')) showWindow(); });
   app.on('activate', () => { if (backend) showWindow(); });
-  app.on('window-all-closed', () => { if (!isMac && !quitting) app.quit(); });
-  app.on('before-quit', event => {
-    quitting = true;
-    if (closed) return;
-    // Stop agents and flush state before the process goes away.
-    event.preventDefault();
-    stopBackend().then(() => app.quit());
-  });
-  for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => app.quit());
+  app.on('window-all-closed', () => { if (!isMac && !quitting) shutdown(); });
+  app.on('before-quit', event => { if (!exiting) event.preventDefault(); shutdown(); });
+  for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, shutdown);
   app.whenReady().then(start);
 }

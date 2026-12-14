@@ -15,7 +15,11 @@ function Notifications() {
   return html`<section class="block form">
     <h2>Notifications</h2>
     <label class="check"><input type="checkbox" checked=${state === 'on'} disabled=${state === 'blocked' || state === 'unsupported'} aria-describedby="notify-note"
-      onChange=${event => setNotificationsEnabled(event.target.checked)} />
+      onChange=${async event => {
+        const box = event.target;
+        // The state may not change (prompt dismissed), so no re-render would undo the click.
+        box.checked = (await setNotificationsEnabled(box.checked)) === 'on';
+      }} />
       <span>Show a system notification when a session needs you</span></label>
     <p class="muted small" id="notify-note">${NOTE[state]}</p>
     ${state === 'on' && html`<div><${Button} size="sm" onClick=${sendTestNotification}>Send a test notification<//></div>`}

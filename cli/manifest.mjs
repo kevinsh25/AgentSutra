@@ -69,15 +69,18 @@ export function render(servers, client) {
   for (const server of servers.values()) {
     const args = [entry, 'run', server.path, server.name];
     const command = process.execPath;
+    // The desktop app's executable is Electron, which must be told to run as Node.
+    const env = process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : null;
     if (client === 'codex') {
       // JSON string escaping is TOML-compatible for these validated paths and names.
       if ([command, ...args].some(v => !text(v))) throw new Error('Unsupported control character in path.');
       const lines = ['[mcp_servers.' + server.name + ']',
         'command = ' + JSON.stringify(command), 'args = ' + JSON.stringify(args)];
       if (server.envVars.length) lines.push('env_vars = ' + JSON.stringify(server.envVars));
+      if (env) lines.push('env = { ELECTRON_RUN_AS_NODE = "1" }');
       sections.push(lines.join('\n'));
     } else {
-      hosts[server.name] = client === 'vscode' ? { type: 'stdio', command, args } : { command, args };
+      hosts[server.name] = { ...(client === 'vscode' ? { type: 'stdio' } : {}), command, args, ...(env ? { env } : {}) };
     }
   }
   if (client === 'codex') return sections.join('\n\n');

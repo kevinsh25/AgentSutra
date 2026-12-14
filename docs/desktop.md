@@ -1,6 +1,6 @@
 # AgentSutra desktop app
 
-The desktop app is the same AgentSutra you get from `node agentsutra.mjs ui`, in its own window. It runs the same server inside the app, with the same private link, the same cookie and the same checks on every request, then shows it in a window. Nothing about the access model changes, and nothing is sent anywhere: the app makes no network requests of its own.
+The desktop app is the same AgentSutra you get from `node agentsutra.mjs ui`, in its own window. It runs the same server inside the app, with the same private link, the same cookie and the same checks on every request, then shows it in a window. Nothing about the access model changes. The app makes no network requests of its own; the spellchecker (which would download dictionaries) is turned off, and in six launches with a full network log, only loopback addresses were seen.
 
 It adds a few things a browser tab cannot do: a tray or menu-bar item with a live count, a badge for sessions that need approval, one window per machine, and system notifications that keep working while the window is closed to the tray.
 
@@ -28,7 +28,10 @@ The agent command line tools (`claude`, `codex`, `gemini` and the others) are no
 
 - Both use `~/.agentsutra`, so sessions, settings and projects are shared. Do not run the app and `node agentsutra.mjs ui` against the same folder at the same time; two servers writing one folder is not supported. Use `AGENTSUTRA_HOME` to keep them apart.
 - The MCP commands (`check`, `probe`, `export`, `run`) stay in `agentsutra.mjs`. Agents started by the desktop app launch MCP servers through the same `agentsutra.mjs`, bundled inside the app.
-- Inside Electron, `process.execPath` is the Electron binary, not Node. Children that are meant to be Node (the demo agent, the MCP launcher, MCP servers started with the command `node`) are started with `ELECTRON_RUN_AS_NODE=1`; this is done in `core/proc.mjs` and `cli/manifest.mjs` and only when `process.versions.electron` is set.
+- Inside Electron, `process.execPath` is the Electron binary, not Node. Children that are meant to be Node (the demo agent, the MCP launcher, MCP servers started with the command `node`) are started with `ELECTRON_RUN_AS_NODE=1`; this is set for the one child whose command is `process.execPath` (in `core/proc.mjs` and `cli/manifest.mjs`), only when `process.versions.electron` is set. Agents themselves do not get it. MCP exports (`/api/mcp/export`) and each agent's MCP configuration state it explicitly for the launcher.
+- The app keeps the same local port between launches (saved as `port.json` in its data folder; a new random one is used if it is taken), so the page's own saved settings, such as the notification choice, are kept.
+- Copy buttons work: the app's own page may write to the clipboard. Every other browser permission except notifications is refused.
+- Quitting by any route (menu, tray, SIGTERM, SIGINT) stops the agents, saves state and exits within a few seconds.
 
 ## Using it
 
@@ -72,7 +75,7 @@ npm run smoke                 # on Linux without a display: xvfb-run -a npm run 
 SMOKE_PACKAGED=dist/linux-unpacked/agentsutra npm run smoke   # test a built app instead
 ```
 
-It starts the app with Playwright's Electron support, a throwaway data folder and the demo agent, waits for the interface, runs a demo session to the end, checks that an MCP server started with `node` answers a probe, checks the menu, blocked navigation and the close prompt, and fails on any console error. Playwright must be installed (`npm install --global playwright`; the browsers are not needed). Set `SMOKE_SCREENSHOT=file.png` to keep a picture of the window.
+It starts the app with Playwright's Electron support, a throwaway data folder and the demo agent, waits for the interface, runs a demo session to the end, checks that an MCP server started with `node` answers a probe, checks the menu, blocked navigation, the close prompt, clipboard writes, that a second launch keeps the same origin and saved settings, and (in `signal-smoke.mjs`) that SIGTERM, SIGINT and File > Quit end the app and a later launch starts normally, and fails on any console error. Playwright must be installed (`npm install --global playwright`; the browsers are not needed). Set `SMOKE_SCREENSHOT=file.png` to keep a picture of the window.
 
 ## The builds are not signed
 
@@ -91,5 +94,4 @@ If you would rather not trust an unsigned installer, run from source as describe
 - Tray behaviour differs by system. Some Linux desktops (GNOME without an extension) have no tray; the app still works, but "keep running in the tray" then leaves a window you can only bring back by starting AgentSutra again, which focuses the running instance.
 - The Dock badge works on macOS and on Linux desktops that support it. Windows shows the count in the tray tooltip only.
 - Notifications come from the operating system through the web Notification API. On macOS the first notification may need to be allowed in System Settings, Notifications.
-- Agents started from the desktop app inherit `ELECTRON_RUN_AS_NODE=1` in their environment. That is harmless for the agent command line tools, but a program an agent starts that is itself an Electron app would run as plain Node.
 - Only macOS and Linux read the login shell's PATH. On Windows the app uses the PATH Windows gives it.

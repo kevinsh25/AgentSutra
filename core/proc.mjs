@@ -7,16 +7,22 @@ export function agentEnv(extra = {}) {
   const env = { ...process.env, ...extra };
   for (const key of ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SSE_PORT', 'NODE_OPTIONS']) delete env[key];
   for (const [key, value] of Object.entries(env)) if (value === undefined || value === null) delete env[key];
-  // Inside Electron, process.execPath is the Electron binary. Children that start it
-  // (the demo agent, the MCP launcher) must run it as plain Node, not open a window.
-  if (process.versions.electron) env.ELECTRON_RUN_AS_NODE = '1';
   return env;
+}
+
+// Inside Electron, process.execPath is the Electron binary. A child that starts it
+// (the demo agent, the MCP launcher) must run as plain Node, not open a window.
+// Only that child gets the flag, so an agent's own Electron projects are untouched.
+function forChild(file, env) {
+  if (!process.versions.electron || file !== process.execPath) return env;
+  return { ...(env || process.env), ELECTRON_RUN_AS_NODE: '1' };
 }
 
 // Start a child that speaks newline-delimited JSON on stdio. `onMessage`
 // receives each parsed line, `onClose` fires exactly once.
 export function spawnJsonLines(command, args, { cwd, env, onMessage, onClose, onStderr, maxLine = 32 * 1024 * 1024 }) {
   const file = which(command, env) || command;
+  env = forChild(file, env);
   const windowsShim = process.platform === 'win32' && /\.(cmd|bat)$/i.test(file);
   const child = windowsShim
     ? spawn('"' + file + '"', args.map(quoteForCmd), { cwd, env, shell: true, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
@@ -80,7 +86,7 @@ export function run(command, args, { cwd, env, timeout = 15000, input, maxBuffer
   return new Promise(resolve => {
     let child;
     try {
-      child = spawn(command, args, { cwd, env, shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+      child = spawn(command, args, { cwd, env: forChild(command, env), shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     } catch (error) {
       return resolve({ code: null, stdout: '', stderr: String(error.message), error });
     }
