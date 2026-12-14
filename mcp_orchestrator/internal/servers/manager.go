@@ -33,27 +33,6 @@ type ServerConfig struct {
 	SubPath     string            `json:"sub_path"`    // Subdirectory within the repository
 }
 
-// ClaudeDesktopConfig represents the Claude Desktop configuration structure
-type ClaudeDesktopConfig struct {
-	MCPServers map[string]MCPServerConfig `json:"mcpServers"`
-}
-
-// MCPServerConfig represents individual MCP server configuration for Claude Desktop
-type MCPServerConfig struct {
-	// For stdio transport
-	Command string   `json:"command,omitempty"`
-	Args    []string `json:"args,omitempty"`
-
-	// For websocket transport
-	Transport *TransportConfig `json:"transport,omitempty"`
-}
-
-// TransportConfig represents the transport configuration
-type TransportConfig struct {
-	Type string `json:"type"`
-	URL  string `json:"url"`
-}
-
 // Manager handles MCP server lifecycle
 type Manager struct {
 	orchestrator *mcp.Orchestrator
@@ -71,7 +50,7 @@ func NewManager(orchestrator *mcp.Orchestrator) *Manager {
 	basePath := filepath.Join(homeDir, ".mcp_orchestrator")
 
 	// Create base directory if it doesn't exist
-	os.MkdirAll(basePath, 0755)
+	os.MkdirAll(basePath, 0700)
 
 	manager := &Manager{
 		orchestrator: orchestrator,
@@ -339,10 +318,15 @@ func (m *Manager) InstallServer(serverID string, config map[string]string) error
 	server.InstallPath = filepath.Join(m.basePath, serverID)
 	server.Status = "installing"
 
-	// Add to servers map
-	m.servers[serverID] = &server
-
-	// Start installation in a goroutine
+	if existing := m.servers[serverID]; existing != nil && (existing.Process != nil || existing.Status == "installing") {
+		return fmt.Errorf("server %s is busy", serverID)
+	}
+	if _, err := os.Lstat(server.InstallPath); !os.IsNotExist(err) {
+		return fmt.Errorf("move the existing installation aside before reinstalling: %s", server.InstallPath)
+	}
+	// Publish a snapshot while building outside the manager lock.
+	pending := server
+	m.servers[serverID] = &pending
 	go m.performInstallation(&server, config)
 
 	return nil
@@ -350,6 +334,16 @@ func (m *Manager) InstallServer(serverID string, config map[string]string) error
 
 // performInstallation handles the actual installation process
 func (m *Manager) performInstallation(server *ServerConfig, config map[string]string) {
+	defer func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		m.servers[server.ID] = server
+		if server.Status == "installed" {
+			if err := m.saveServerState(); err != nil {
+				log.Printf("Failed to save server state: %v", err)
+			}
+		}
+	}()
 	log.Printf("Starting installation of %s", server.Name)
 
 	// Clear previous errors for this server
@@ -393,6 +387,8 @@ func (m *Manager) performInstallation(server *ServerConfig, config map[string]st
 		return
 	}
 
+	server.Env = config
+
 	// Validate installation and attempt auto-fix if needed
 	log.Printf("Validating installation of %s", server.Name)
 	validationResult := m.validator.ValidateServer(server.ID, server)
@@ -423,27 +419,13 @@ func (m *Manager) performInstallation(server *ServerConfig, config map[string]st
 
 	server.Status = "installed"
 	log.Printf("Successfully installed and validated %s", server.Name)
-
-	// Save server state after successful installation
-	if err := m.saveServerState(); err != nil {
-		log.Printf("Warning: Failed to save server state after installation: %v", err)
-	}
-
-	// Configure Claude Desktop after successful installation
-	if err := m.configureClaudeDesktop(); err != nil {
-		log.Printf("Failed to configure Claude Desktop: %v", err)
-		// Don't fail the installation if Claude Desktop configuration fails
-	}
 }
 
 // cloneRepo clones a Git repository
 func (m *Manager) cloneRepo(repoURL, installPath string) error {
-	// Remove existing directory if it exists
-	if _, err := os.Stat(installPath); err == nil {
-		log.Printf("Removing existing directory: %s", installPath)
-		if err := os.RemoveAll(installPath); err != nil {
-			return fmt.Errorf("failed to remove existing directory: %v", err)
-		}
+	// Never remove a previous checkout or a user's environment on reinstall.
+	if _, err := os.Lstat(installPath); !os.IsNotExist(err) {
+		return fmt.Errorf("move the existing installation aside before reinstalling: %s", installPath)
 	}
 
 	cmd := exec.Command("git", "clone", repoURL, installPath)
@@ -565,16 +547,23 @@ func (m *Manager) buildPythonWithPip(installPath string) error {
 
 // createEnvFile creates the environment configuration file
 func (m *Manager) createEnvFile(installPath string, config map[string]string) error {
+	for key, value := range config {
+		if key == "" || strings.ContainsAny(key, "=\r\n") || strings.ContainsAny(value, "\r\n") {
+			return fmt.Errorf("expected single-line environment entries")
+		}
+	}
 	envFile := filepath.Join(installPath, ".env")
 
-	file, err := os.Create(envFile)
+	file, err := os.OpenFile(envFile, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return err
 	}
 	defer file.Close()
 
 	for key, value := range config {
-		file.WriteString(fmt.Sprintf("%s=%s\n", key, value))
+		if _, err := fmt.Fprintf(file, "%s=%s\n", key, value); err != nil {
+			return err
+		}
 	}
 
 	return nil
@@ -742,7 +731,8 @@ func (m *Manager) GetServer(serverID string) (*ServerConfig, error) {
 		return nil, fmt.Errorf("server %s not found", serverID)
 	}
 
-	return server, nil
+	snapshot := *server
+	return &snapshot, nil
 }
 
 // ListServers returns all available servers with their current status
@@ -758,7 +748,8 @@ func (m *Manager) ListServers() []*ServerConfig {
 		// Check if this server is installed
 		if installed, exists := m.servers[available.ID]; exists {
 			// Return the installed server with its current status
-			servers = append(servers, installed)
+			snapshot := *installed
+			servers = append(servers, &snapshot)
 		} else {
 			// Return the available server with "not_installed" status
 			serverCopy := *available
@@ -768,74 +759,6 @@ func (m *Manager) ListServers() []*ServerConfig {
 	}
 
 	return servers
-}
-
-// configureClaudeDesktop automatically configures Claude Desktop to connect to the MCP orchestrator
-func (m *Manager) configureClaudeDesktop() error {
-	homeDir, err := os.UserHomeDir()
-	if err != nil {
-		return fmt.Errorf("failed to get user home directory: %v", err)
-	}
-
-	claudeConfigDir := filepath.Join(homeDir, "Library", "Application Support", "Claude")
-	claudeConfigFile := filepath.Join(claudeConfigDir, "claude_desktop_config.json")
-
-	// Create Claude config directory if it doesn't exist
-	if err := os.MkdirAll(claudeConfigDir, 0755); err != nil {
-		return fmt.Errorf("failed to create Claude config directory: %v", err)
-	}
-
-	// Read existing configuration if it exists
-	var config ClaudeDesktopConfig
-	if data, err := os.ReadFile(claudeConfigFile); err == nil {
-		if err := json.Unmarshal(data, &config); err != nil {
-			log.Printf("Failed to parse existing Claude config, creating new: %v", err)
-			config = ClaudeDesktopConfig{MCPServers: make(map[string]MCPServerConfig)}
-		}
-	} else {
-		// File doesn't exist, create new config
-		config = ClaudeDesktopConfig{MCPServers: make(map[string]MCPServerConfig)}
-	}
-
-	// Clean up any invalid entries
-	if config.MCPServers == nil {
-		config.MCPServers = make(map[string]MCPServerConfig)
-	}
-
-	// Remove any invalid entries that might cause validation errors
-	validServers := make(map[string]MCPServerConfig)
-	for name, server := range config.MCPServers {
-		// Only keep servers that have command and args properly configured
-		// Claude Desktop requires command/args format for all MCP servers
-		if server.Command != "" && len(server.Args) > 0 {
-			validServers[name] = server
-		} else {
-			log.Printf("Removing invalid MCP server config: %s (missing command/args)", name)
-		}
-	}
-	config.MCPServers = validServers
-
-	// Add or update the MCP orchestrator configuration
-	// Use our custom stdio proxy instead of mcp-remote
-	stdioBinaryPath := filepath.Join(homeDir, "Downloads", "n8", "mcp_orchestrator", "bin", "mcp-orchestrator-stdio")
-	config.MCPServers["mcp-orchestrator"] = MCPServerConfig{
-		Command: stdioBinaryPath,
-		Args:    []string{},
-	}
-
-	// Write the updated configuration
-	data, err := json.MarshalIndent(config, "", "  ")
-	if err != nil {
-		return fmt.Errorf("failed to marshal Claude config: %v", err)
-	}
-
-	if err := os.WriteFile(claudeConfigFile, data, 0644); err != nil {
-		return fmt.Errorf("failed to write Claude config file: %v", err)
-	}
-
-	log.Printf("Successfully configured Claude Desktop at %s", claudeConfigFile)
-	log.Printf("Please restart Claude Desktop to apply the new configuration")
-	return nil
 }
 
 // AddError adds an enhanced error for a server
@@ -901,7 +824,8 @@ func (m *Manager) saveServerState() error {
 	for id, server := range m.servers {
 		// Create a copy without the Process field
 		serverCopy := *server
-		serverCopy.Process = nil // Don't serialize the process
+		serverCopy.Process = nil
+		serverCopy.Env = nil // Reload credentials from the private .env file.
 		serializableServers[id] = &serverCopy
 	}
 
@@ -910,7 +834,7 @@ func (m *Manager) saveServerState() error {
 		return fmt.Errorf("failed to marshal server state: %v", err)
 	}
 
-	if err := os.WriteFile(stateFile, data, 0644); err != nil {
+	if err := os.WriteFile(stateFile, data, 0600); err != nil {
 		return fmt.Errorf("failed to write server state file: %v", err)
 	}
 

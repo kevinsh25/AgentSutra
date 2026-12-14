@@ -30,6 +30,16 @@ type InstallRequest struct {
 	Config   map[string]string `json:"config"`
 }
 
+// publicServer keeps process credentials out of HTTP responses.
+func publicServer(server *servers.ServerConfig) *servers.ServerConfig {
+	view := *server
+	view.Env = map[string]string{}
+	if view.Args == nil {
+		view.Args = []string{}
+	}
+	return &view
+}
+
 // ListServers returns all available and configured servers
 func (a *API) ListServers(c *gin.Context) {
 	// Get available servers (templates)
@@ -49,10 +59,10 @@ func (a *API) ListServers(c *gin.Context) {
 	for _, server := range available {
 		if configured, exists := configuredMap[server.ID]; exists {
 			// Use the configured version
-			result = append(result, configured)
+			result = append(result, publicServer(configured))
 		} else {
 			// Use the template version
-			result = append(result, server)
+			result = append(result, publicServer(server))
 		}
 	}
 
@@ -560,7 +570,7 @@ func (a *API) GetServerDetails(c *gin.Context) {
 	validationResult := validator.ValidateServer(serverID, server)
 
 	c.JSON(http.StatusOK, gin.H{
-		"server":            server,
+		"server":            publicServer(server),
 		"errors":            errors,
 		"error_count":       len(errors),
 		"validation_result": validationResult,

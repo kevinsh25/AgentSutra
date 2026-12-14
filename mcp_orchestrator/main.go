@@ -26,8 +26,8 @@ func main() {
 
 	// Start the MCP server (for Claude Desktop)
 	go func() {
-		log.Println("Starting MCP server on :3000")
-		if err := orchestrator.Start(":3000"); err != nil {
+		log.Println("Starting MCP server on 127.0.0.1:3000")
+		if err := orchestrator.Start("127.0.0.1:3000"); err != nil {
 			log.Fatal("Failed to start MCP server:", err)
 		}
 	}()
@@ -35,6 +35,14 @@ func main() {
 	// Start the UI API server
 	go func() {
 		r := gin.Default()
+		r.Use(func(c *gin.Context) {
+			switch c.Request.Host {
+			case "localhost:8080", "127.0.0.1:8080":
+				c.Next()
+			default:
+				c.AbortWithStatus(403)
+			}
+		})
 
 		// Enable CORS for local development
 		config := cors.DefaultConfig()
@@ -74,8 +82,8 @@ func main() {
 			c.JSON(200, gin.H{"status": "ok"})
 		})
 
-		log.Println("Starting UI API server on :8080")
-		if err := r.Run(":8080"); err != nil {
+		log.Println("Starting UI API server on 127.0.0.1:8080")
+		if err := r.Run("127.0.0.1:8080"); err != nil {
 			log.Fatal("Failed to start UI API server:", err)
 		}
 	}()

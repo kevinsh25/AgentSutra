@@ -9,9 +9,11 @@ class BackendManager: ObservableObject {
     private let backendPath: String
     
     init() {
-        // Get the path to the backend executable
-        let currentPath = FileManager.default.currentDirectoryPath
-        self.backendPath = currentPath.replacingOccurrences(of: "/mcp_orchestrator_ui", with: "/mcp_orchestrator/mcp-orchestrator")
+        let environment = ProcessInfo.processInfo.environment
+        let sourceRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        self.backendPath = environment["AGENTSUTRA_BACKEND"]
+            ?? sourceRoot.appendingPathComponent("mcp_orchestrator/bin/mcp-orchestrator").path
     }
     
     func startBackend() {
@@ -19,15 +21,10 @@ class BackendManager: ObservableObject {
         
         backendProcess = Process()
         backendProcess?.executableURL = URL(fileURLWithPath: backendPath)
-        backendProcess?.currentDirectoryURL = URL(fileURLWithPath: backendPath.replacingOccurrences(of: "/mcp-orchestrator", with: ""))
+        backendProcess?.currentDirectoryURL = URL(fileURLWithPath: backendPath).deletingLastPathComponent()
         
         // Set up environment
         backendProcess?.environment = ProcessInfo.processInfo.environment
-        
-        // Redirect output to avoid blocking
-        let pipe = Pipe()
-        backendProcess?.standardOutput = pipe
-        backendProcess?.standardError = pipe
         
         do {
             try backendProcess?.run()
@@ -56,7 +53,7 @@ class BackendManager: ObservableObject {
     }
     
     private func checkBackendHealth() {
-        guard let url = URL(string: "http://localhost:8080/health") else { return }
+        guard let url = URL(string: "http://127.0.0.1:8080/health") else { return }
         
         URLSession.shared.dataTask(with: url) { [weak self] data, response, error in
             DispatchQueue.main.async {
@@ -74,4 +71,4 @@ class BackendManager: ObservableObject {
     deinit {
         stopBackend()
     }
-} 
+}

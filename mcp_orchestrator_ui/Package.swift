@@ -4,7 +4,7 @@ import PackageDescription
 let package = Package(
     name: "MCPOrchestratorUI",
     platforms: [
-        .macOS(.v14)
+        .macOS("14.5")
     ],
     products: [
         .executable(
@@ -17,6 +17,7 @@ let package = Package(
         .executableTarget(
             name: "MCPOrchestratorUI",
             path: "MCPOrchestratorUI",
+            exclude: ["Assets.xcassets", "Preview Content", "MCPOrchestratorUI.entitlements", "MCPOrchestratorUI-minimal.entitlements"],
             sources: [
                 "MCPOrchestratorUIApp.swift",
                 "ModernContentView.swift",
@@ -42,4 +43,4 @@ let package = Package(
             ]
         )
     ]
-) 
+)
