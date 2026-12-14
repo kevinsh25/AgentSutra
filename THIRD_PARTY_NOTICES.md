@@ -9,4 +9,6 @@ AgentSutra has no package dependencies. The web interface bundles one file, `web
 
 The file is unmodified. To update it, replace it with `preact/standalone.module.js` from a newer htm release and run the tests.
 
+The desktop app in `desktop/` is the exception to "no dependencies". It is built with [Electron](https://github.com/electron/electron) (MIT) and packaged with [electron-builder](https://github.com/electron-userland/electron-builder) (MIT), installed from npm when you build it and pinned in `desktop/package-lock.json`. A built installer contains Electron, which includes Chromium and Node.js; their licence texts ship inside the installer as `LICENSE.electron.txt` and `LICENSES.chromium.html`. Nothing from Electron is committed to this repository.
+
 The agents AgentSutra can drive, such as Claude Code, Codex and Gemini CLI, are separate programs under their own terms. AgentSutra starts the copies you installed and does not include or redistribute them. Product names are used only to say what the app works with.
