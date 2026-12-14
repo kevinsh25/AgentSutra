@@ -1,0 +1,34 @@
+name: AgentSutra CI
+on:
+  push:
+    branches: [main, 'agentsutra/**']
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache-dependency-path: mcp_orchestrator/go.sum
+      - run: ./build.sh
+      - run: go test -race ./...
+        working-directory: mcp_orchestrator
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: swift build --package-path mcp_orchestrator_ui
