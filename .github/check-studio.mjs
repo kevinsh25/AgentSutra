@@ -1,4 +1,6 @@
 // CI-only. Exercise the real offline UI on loopback using the runner's Chrome.
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
 import { serve } from '../studio/server.mjs';
@@ -33,7 +35,15 @@ try {
   await page.getByText(/large discount/).first().waitFor();
   const download = page.waitForEvent('download');
   await click('[data-act="patch"]');
-  assert.match((await download).suggestedFilename(), /^agentsutra-\w+\.patch$/);
+  const patch = await download;
+  assert.match(patch.suggestedFilename(), /^agentsutra-\w+\.patch$/);
+  await click('[data-act="brief"]');
+  await page.locator('#handoff').waitFor();
+  const brief = await page.inputValue('#briefText');
+  assert.ok(brief.includes(patch.suggestedFilename()));
+  assert.ok(brief.includes(createHash('sha256').update(await readFile(await patch.path())).digest('hex')));
+  assert.doesNotMatch(brief, /checkout total|storefront|Math.max|Project check/);
+  await click('#closeBrief');
   await click('[data-act="choose"]');
   await page.locator('[data-act="undo"]').waitFor();
   await click('#all');

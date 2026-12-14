@@ -3,45 +3,63 @@
 [![AgentSutra CI](https://github.com/kevinsh25/AgentSutra/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kevinsh25/AgentSutra/actions/workflows/ci.yml)
 [![MIT licence](https://img.shields.io/badge/license-MIT-128272)](LICENSE)
 
-Keep your local Model Context Protocol (MCP) servers in one file. **AgentSutra** checks settings, discovers the tools each server offers and prints client configuration for **Codex, Claude Desktop and VS Code**.
+**Give several coding agents the same task, compare the patches and keep the one you trust.** AgentSutra Studio runs on your computer. Each candidate starts from the same Git commit in a separate worktree. You can run the same check on every result, select a patch and hand it to another agent without applying it to your original checkout.
 
-If you switch between coding tools, you can change a server's launch command in one place. Each client starts the same local launcher, with one independent stdio connection per server. The portable CLI needs Node.js 22 or newer. It has no package dependencies, account, API key or background service of its own.
+[Download the Studio beta](https://github.com/kevinsh25/AgentSutra/releases/tag/v1.2.0-beta.1) · [Studio guide](docs/studio.md) · [MCP setup](CLIENT_INSTALLATION_GUIDE.md) · [Design decisions](docs/field-notes.md)
 
-![Terminal capture of the offline demo. The text and digest servers expose word_count, uppercase and sha256.](docs/terminal.svg)
+![Two different fixes for a checkout bug, compared with the same tests in AgentSutra Studio](https://github.com/kevinsh25/AgentSutra/releases/download/v1.2.0-beta.1/studio.png)
 
 ## Try it offline
 
-Download the [portable beta](https://github.com/kevinsh25/AgentSutra/releases/tag/v1.1.0-beta.1) and open the extracted directory, or clone the project.
+Use **Node.js 22+ and Git** on macOS, Linux or Windows. No npm install, account or API key is needed for the demo. Open the extracted release folder or clone the repository.
 
 ```sh
 git clone https://github.com/kevinsh25/AgentSutra.git
 cd AgentSutra
+node agentsutra.mjs studio --demo
+```
+
+Open the private link from the terminal. Two fixed scripts repair a checkout discount bug in a temporary repository. Inspect both diffs, compare the test logs and pick a patch. Open **All tasks** to see the saved choice on the board. Press Ctrl+C to end the demo.
+
+## Run your own task
+
+```sh
+node agentsutra.mjs studio /path/to/your/git-project --parallel 2
+```
+
+- Start with one or more installed CLIs. Built-in launch profiles cover **Codex, Claude Code, Gemini CLI, OpenCode and Hermes**. You can add your own executable.
+- Track active tasks, failures and decisions. Inspect changes and logs. Continue from a candidate in a fresh worktree or copy a review brief for a separate account.
+- Add project notes, a fixed test command, trusted MCP servers or opt-in Ollama review. See the [configuration examples](docs/studio.md).
+- Studio binds to loopback and stores real worktrees and history locally. There is no automatic merge. **Use trusted projects and commands.** Worktrees share your OS permissions. Agents can send code to their providers and incur charges. [Read the trust model](SECURITY.md).
+
+## Share MCP servers across ten clients
+
+Keep local Model Context Protocol servers in one manifest. Each client launches an independent stdio connection per server. The portable commands only need Node.js.
+
+![The text and digest servers expose word_count, uppercase and sha256.](docs/terminal.svg)
+
+```sh
 node agentsutra.mjs check examples/demo.json
 node agentsutra.mjs probe examples/demo.json
 node agentsutra.mjs export examples/demo.json codex
 ```
 
-The [demo](examples/demo.json) starts two small local servers. Expect three tools and `2/2 servers ready`. The probe lists tools without invoking them. Replace `codex` with `claude` or `vscode` to print JSON. Inspect the output and merge just the entries you want into your client.
-
-**Trust boundary** — `check` and `export` only read the manifest. `probe` and `run` execute the commands in it with your operating system permissions. Read the manifest and server code before starting an unfamiliar server.
-
-## Commands
+The [demo manifest](examples/demo.json) starts two small local servers. Expect three tools and `2/2 servers ready`. Inspect the output and merge only the entries you need. `check` and `export` read the manifest. `probe` and `run` execute its commands. Inspect unfamiliar programs first.
 
 | Command | Result |
 | --- | --- |
-| `check FILE` | Validate the manifest and required environment variable names and values without printing secrets |
-| `probe FILE [--json]` | Start each enabled server, negotiate MCP, read tool pages and shut it down |
-| `export FILE codex` | Print TOML blocks for Codex |
-| `export FILE claude` | Print the Claude Desktop `mcpServers` object |
-| `export FILE vscode` | Print a VS Code `servers` object with stdio entries |
-| `run FILE NAME` | Launch one enabled server for the host with the original stdio streams |
+| `check FILE` | Validate a manifest and required environment variables |
+| `probe FILE [--json]` | Start each enabled server, negotiate MCP, read tool pages and stop the server |
+| `export FILE TARGET` | Print settings for `codex`, `claude`, `claude-code`, `vscode`, `gemini`, `antigravity`, `opencode`, `hermes`, `kiro` or `zed` |
+| `run FILE NAME` | Launch one enabled server with the original stdio streams |
 
-The probe supports per-request discovery from MCP 2026-07-28 and older `initialize` handshakes. It can reveal a server that works in one terminal but fails to start elsewhere. A successful probe covers discovery only. It cannot certify every tool or desktop client.
+The probe supports per-request discovery from MCP 2026-07-28 and older `initialize` handshakes. [Client setup](CLIENT_INSTALLATION_GUIDE.md) explains where to merge settings. Export formats and offline examples are tested separately from live installation, sign-in and tool execution in third-party clients.
 
 ## Which component do I need?
 
 | Component | Purpose | Requirements |
 | --- | --- | --- |
+| [Studio](docs/studio.md) | Run and compare coding agents in Git worktrees | Node.js 22+, Git and a browser |
 | Portable CLI | Manage local server definitions for multiple clients | Node.js 22+, Linux, Windows or macOS |
 | [Go backend and proxy](mcp_orchestrator) | Run the original catalogue and combined stdio proxy | Go 1.21+ to build, plus the selected server's runtime |
 | [Native UI](mcp_orchestrator_ui) | Manage the Go catalogue on a Mac | macOS 14.5+, Swift toolchain and running backend |
