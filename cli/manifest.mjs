@@ -55,6 +55,8 @@ export function options(server) {
     }
     env[key] = process.env[key];
   }
+  // `node` maps to process.execPath, which inside Electron is the Electron binary.
+  if (process.versions.electron && server.command === process.execPath) env.ELECTRON_RUN_AS_NODE = '1';
   return { cwd: server.cwd, env, shell: false, windowsHide: true };
 }
 
