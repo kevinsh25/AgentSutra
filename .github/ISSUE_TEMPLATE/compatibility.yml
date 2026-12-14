@@ -1,0 +1,33 @@
+name: Client compatibility report
+description: Share a redacted result from the offline demo, successful or otherwise.
+title: "[Compatibility] "
+body:
+  - type: markdown
+    attributes:
+      value: Please leave out keys, full paths, client configuration, account details and customer data.
+  - type: input
+    id: versions
+    attributes:
+      label: OS, client, Node.js and AgentSutra versions
+      placeholder: Windows 11, Codex CLI version, Node.js version, release tag or commit
+    validations:
+      required: true
+  - type: dropdown
+    id: stage
+    attributes:
+      label: How far did you get with the offline demo?
+      options:
+        - Manifest validation failed
+        - Probe failed
+        - Probe worked but the client could not connect
+        - Client listed the tools
+        - Client made a successful tool call
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: What worked or failed?
+      description: Include the exact step, expected result and redacted error if relevant.
+    validations:
+      required: true
