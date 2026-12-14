@@ -9,13 +9,15 @@ import { branches, repoInfo } from './git.mjs';
 import { createHub } from './hub.mjs';
 import { enabledServers, probeAll, readManifest, writeManifest } from './mcp.mjs';
 import { createProviders } from './providers/index.mjs';
+import { dashboardRoutes } from './routes/dashboard.mjs';
+import { modelRoutes } from './routes/models.mjs';
 import { createScheduler } from './scheduler.mjs';
 import { createStore } from './store.mjs';
 import { HttpError, VERSION, isDirectory, record } from './util.mjs';
 
 const webRoot = fileURLToPath(new URL('../web/', import.meta.url));
 const TYPES = { '.html': 'text/html; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json', '.png': 'image/png', '.ico': 'image/x-icon' };
+  '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json', '.png': 'image/png', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json' };
 const COOKIE = 'agentsutra_session';
 
 // The app can run commands as the user, so every request must prove it comes
@@ -149,6 +151,12 @@ export async function startServer({ port = 4517, host = '127.0.0.1', home, demo 
     const body = method === 'GET' || method === 'DELETE' ? {} : await readBody(request);
     const route = method + ' ' + parts.map((part, index) => index % 2 === 1 && parts[0] !== 'mcp' && parts[0] !== 'providers' ? ':id' : part).join('/');
     const id = parts[1], sub = parts[3];
+
+    // Feature areas keep their routes in their own modules.
+    for (const handle of [dashboardRoutes, modelRoutes]) {
+      const answer = await handle({ route, method, parts, id, sub, body, url, store, hub, providers, scheduler });
+      if (answer !== undefined) return json(response, answer.status || 200, answer.body);
+    }
 
     switch (route) {
       case 'GET state': return json(response, 200, state());

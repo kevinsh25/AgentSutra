@@ -15,7 +15,8 @@ const defaults = () => ({
     shareMcp: true,
     agents: {},        // per provider overrides: { command, args, enabled, model }
     customAgents: [],  // extra ACP agents: { id, label, command, args }
-    sutra: { api: 'anthropic', model: '', baseUrl: '', keyVar: '' }
+    sutra: { api: 'anthropic', model: '', baseUrl: '', keyVar: '' },
+    models: []         // extra model connections for the built-in agent, see core/sutra/catalog.mjs
   }
 });
 
