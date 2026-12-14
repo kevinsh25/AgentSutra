@@ -25,7 +25,7 @@ jobs:
       - run: go test -race ./...
         working-directory: mcp_orchestrator
   mac:
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v6

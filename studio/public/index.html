@@ -6,7 +6,7 @@
 </head><body>
 <aside>
   <div class="brand"><img alt="" width="34" height="34" src="/mark.svg">AgentSutra</div>
-  <button id="new" class="primary"><span aria-hidden="true">＋</span> New task</button>
+  <button id="new" class="primary"><span aria-hidden="true">+</span> New task</button>
   <nav aria-label="Workspace">
     <button data-page="runs"><span data-icon="grid"></span>Tasks <b id="count"></b></button>
     <button data-page="tools"><span data-icon="plug"></span>Integrations</button>
@@ -73,5 +73,11 @@
   </div>
 </section>
 </div></main>
+<dialog id="handoff">
+  <h2>Share a review brief</h2>
+  <p class="muted">Edit the task goal before copying. The brief excludes prompts, notes, logs and code. Inspect the patch separately before sharing it with a trusted reviewer.</p>
+  <textarea id="briefText" aria-label="Review brief" rows="13"></textarea>
+  <div class="actions"><button id="closeBrief">Close</button><button id="copyBrief" class="primary">Copy brief</button></div>
+</dialog>
 <dialog id="review"><h2>Ollama review</h2><pre id="answer"></pre><button id="dismiss">Close</button></dialog>
 </body></html>
