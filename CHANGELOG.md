@@ -13,6 +13,9 @@ AgentSutra becomes an app for running coding agents, not only a manager for thei
 - MCP servers from one manifest, shared with every agent session through the existing launcher.
 - Automations that start a session on an interval or at a daily time.
 - Sutra, a built-in agent for the Claude API or any OpenAI-compatible endpoint, with file, search and shell tools, MCP tools, memory and skills.
+- A project dashboard: sessions grouped by what is running, what needs approval and what is ready to review, with the disk space each worktree uses and cleanup for merged worktrees and leftover folders.
+- A desktop app (`desktop/`, Electron) with a tray item, an approval badge, single-instance handling and unsigned installers for macOS, Windows and Linux built by a manual workflow.
+- An installable web app manifest, and opt-in notifications when a session needs approval or finishes in the background.
 - An offline demo agent (`--demo`) and an offline test suite covering the server, the agent drivers and the built-in agent.
 
 ### Changed
@@ -22,7 +25,7 @@ AgentSutra becomes an app for running coding agents, not only a manager for thei
 
 ### Known limitations
 
-Only Claude Code has been run end to end against the real tool. Codex and the built-in agent are tested against stand-ins, and the other presets are untested. See the README for the full list.
+The desktop installers are unsigned, and only the Linux builds have been run. Only Claude Code has been run end to end against the real tool. Codex and the built-in agent are tested against stand-ins, and the other presets are untested. See the README for the full list.
 
 ## [1.1.0-beta.1](releases/v1.1.0-beta.1.md) — 2026-12-14
 

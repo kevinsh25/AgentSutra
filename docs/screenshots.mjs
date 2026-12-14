@@ -53,7 +53,20 @@ await page.waitForFunction(() => document.querySelectorAll('.dot-idle').length >
 await page.waitForTimeout(800);
 await page.screenshot({ path: join(here, 'compare.png') });
 
+// One more session left waiting for approval, so the dashboard has something in every section.
+await api('POST', 'sessions', { projectId: project.id, agents: [{ provider: 'demo' }], mode: 'ask', isolate: true, prompt: 'Update the shipping notes' });
+for (let tries = 0; tries < 100; tries++) {
+  const { counts } = await api('GET', 'dashboard');
+  if (!counts.working && counts['needs-you']) break;
+  await new Promise(resolve => setTimeout(resolve, 300));
+}
+await page.goto(root + '#/home');
+await page.waitForSelector('.dash');
+await page.waitForFunction(() => !/measuring/i.test(document.querySelector('.dash')?.textContent || ''), null, { timeout: 30000 }).catch(() => {});
+await page.waitForTimeout(600);
+await page.screenshot({ path: join(here, 'dashboard.png') });
+
 await browser.close();
 await app.close();
 rmSync(scratch, { recursive: true, force: true });
-console.log('Wrote docs/session.png and docs/compare.png');
+console.log('Wrote docs/session.png, docs/compare.png and docs/dashboard.png');

@@ -23,19 +23,31 @@ The command prints a private link and opens it in your browser. Add a project fo
 
 No agent installed yet? `node agentsutra.mjs ui --demo` adds a scripted offline agent that streams, plans, asks for approval and edits a notes file, so you can see everything work first.
 
+Prefer a window of its own? The same app runs as a [desktop app](#desktop-app) with a tray icon and system notifications.
+
 ## What it does
 
+- **A project dashboard.** One page shows what is running, what is waiting for your approval, what is ready to review, and how much disk space each worktree uses, with cleanup for the ones you no longer need.
 - **One window for every agent.** Claude Code, Codex, Gemini CLI, opencode, Goose and Hermes are detected on your `PATH`. Any other ACP agent can be added with its command. Each uses its own login and its own subscription or key.
 - **Compare agents on the same task.** Pick several agents and send one prompt. Each works in a separate worktree and branch. Read the results in columns and merge the one you prefer.
 - **Worktrees by default.** A session gets a private branch and folder, so parallel agents never share files and your checkout stays untouched until you merge. Commit, merge and discard from the app.
 - **Approvals with diffs.** In *Ask first* mode an edit or command waits for you, with the proposed change shown as a diff. *Auto-edit*, *Plan only* and *Full access* are one click away, and you can change mode mid-session.
 - **A live transcript.** Streaming replies, collapsed thinking, plans that tick off, tool calls with their output, a Stop button, and follow-ups that queue while the agent works.
 - **Shared MCP servers.** Define your Model Context Protocol servers once. Every agent session gets them through a launcher that reads secrets from your environment, so keys never enter a settings file.
+- **Notifications.** Opt in under Settings to be told when a session needs approval, or finishes while you are looking elsewhere. Nothing asks for permission until you turn it on.
 - **Automations.** Run a prompt on a schedule, every few minutes or daily at a set time, while the app is open. Each run is a normal session you can read and continue.
 - **A built-in agent.** *Sutra* needs no other CLI. It calls the Claude API, or any OpenAI-compatible endpoint such as a local Ollama server, with file, search and shell tools, MCP tools, saved memory and skills.
 - **Yours to inspect.** Sessions are plain JSON files in `~/.agentsutra`. The server listens on loopback only and requires the launch token.
 
 ![A session with a plan, tool calls and the approved edit on the left, and the changes panel with a diff and merge button on the right.](docs/session.png)
+
+## Dashboard
+
+![The dashboard: one session waiting for approval, a board of sessions by state, and the disk space used by worktrees.](docs/dashboard.png)
+
+The dashboard opens first once you have sessions. Sessions are sorted into *Working*, *Needs you*, *Ready to review*, *Failed* and *Done*. A comparison run is one card. Below the board, each worktree is listed with its branch, its unsaved changes and its size, and can be discarded from there.
+
+Two cleanup buttons remove merged worktrees and leftover folders. They only ever delete inside AgentSutra's own worktrees folder, never touch a session that is running or waiting, and skip a merged worktree that has changes made after the merge. See [the dashboard guide](docs/dashboard.md).
 
 ## Agents
 
@@ -72,6 +84,21 @@ With the Claude API it uses `claude-opus-5-5` by default, with adaptive thinking
 
 Notes saved with its `remember` tool go to `~/.agentsutra/memory.md`. Skills are folders with a `SKILL.md`, read from `~/.agentsutra/skills`, `.agentsutra/skills` and `.claude/skills` in the project. A project's `AGENTS.md` or `CLAUDE.md` is included in its instructions.
 
+## Desktop app
+
+The desktop app is the same interface in its own window, built with Electron. It adds a tray or menu-bar item with live counts, a badge for sessions that need approval, and notifications that keep arriving while the window is closed to the tray.
+
+```sh
+cd desktop
+npm install
+npm start          # run it
+npm run dist       # build an installer for the system you are on
+```
+
+Installers are built for macOS (`.dmg`), Windows (`.exe`) and Linux (`.AppImage`, `.deb`). They are **not code signed**, so macOS and Windows warn before the first launch. [The desktop guide](docs/desktop.md) explains what you will see and how to run from source instead. Only the Linux builds have been run so far.
+
+The web app can also be installed from the browser as a standalone window (Chrome and Edge: *Install AgentSutra* in the address bar). It still needs `agentsutra ui` running.
+
 ## Trust and safety
 
 - The app serves `127.0.0.1` only. The link printed at startup carries a random token, which becomes an `HttpOnly` cookie. Requests without it, from another site, or addressed to another host name are refused.
@@ -104,11 +131,14 @@ See the [client guide](CLIENT_INSTALLATION_GUIDE.md) for manifest details. The a
 - Automations run only while the app is running. A run that was due while it was closed is skipped.
 - A worktree starts from the last commit, so uncommitted changes in your project are not visible to the session. The app tells you when that applies.
 - Codex cannot ask for approval when driven this way, so *Ask first* and *Auto-edit* both mean "write inside the workspace".
-- There is no desktop installer. The earlier [Go backend](mcp_orchestrator) and [macOS app](mcp_orchestrator_ui) for the MCP catalogue remain in the repository as separate, experimental components.
+- The desktop installers are unsigned and do not update themselves. The macOS and Windows builds have not been run yet. There is no phone app.
+- Run either the desktop app or `agentsutra ui` on one data folder, not both at once.
+- The earlier [Go backend](mcp_orchestrator) and [macOS app](mcp_orchestrator_ui) for the MCP catalogue remain in the repository as separate, experimental components.
 
 ## Project
 
 - [Roadmap](ROADMAP.md) and [release notes](CHANGELOG.md)
+- Guides: [dashboard](docs/dashboard.md) and [desktop app](docs/desktop.md)
 - [Contributing](CONTRIBUTING.md): the whole test suite runs offline with `npm test`
 - [Third-party notices](THIRD_PARTY_NOTICES.md) for the two small libraries bundled with the web interface
 

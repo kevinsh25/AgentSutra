@@ -9,7 +9,7 @@ node agentsutra.mjs ui --demo     # the app, with the offline demo agent
 npm test                          # every test, about fifteen seconds
 ```
 
-Nothing needs installing: there are no package dependencies and no build step. No test needs credentials or network access. Agents are replaced by `examples/demo-agent.mjs`, which speaks the Claude Code, Codex and Agent Client Protocol wire formats from a script, and model APIs are replaced by small local servers.
+Nothing needs installing: there are no package dependencies and no build step. The desktop app is the one exception and is separate: `cd desktop && npm install && npm run smoke` starts it with the demo agent and checks the window, the menu, quitting and the MCP launcher (on Linux without a display, prefix `xvfb-run -a`; it needs Playwright). No test needs credentials or network access. Agents are replaced by `examples/demo-agent.mjs`, which speaks the Claude Code, Codex and Agent Client Protocol wire formats from a script, and model APIs are replaced by small local servers.
 
 ## How the code is laid out
 
@@ -18,10 +18,12 @@ Nothing needs installing: there are no package dependencies and no build step. N
 | `agentsutra.mjs`, `cli/` | The command line: `ui`, and the MCP manifest commands |
 | `core/server.mjs` | The local HTTP API, access checks and static files |
 | `core/hub.mjs` | Sessions, transcripts, approvals, worktrees and the event stream |
+| `core/routes/`, `core/dashboard.mjs` | API routes kept out of `server.mjs`, and the dashboard's session buckets, folder sizes and cleanup |
 | `core/providers/` | One driver per kind of agent: `claude`, `codex`, `acp`, `sutra` |
 | `core/sutra/` | The built-in agent's model backends and tools |
 | `web/` | The interface: plain ES modules with Preact and htm, served as they are |
-| `test/` | `server`, `drivers`, `sutra`, `units` and `cli` suites |
+| `desktop/` | The Electron app. It has its own `package.json`; nothing outside it depends on Electron |
+| `test/` | `server`, `drivers`, `sutra`, `units`, `dashboard`, `desktop-env` and `cli` suites |
 
 A driver receives a context and returns `send`, `interrupt` and `close`. It reports what happens through `emit` (text, thinking, tool calls, plans, usage) and asks the user through `requestPermission`. Adding an agent that speaks ACP needs no code: add its command under **Agents**, or a preset in `core/providers/index.mjs`.
 
