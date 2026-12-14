@@ -46,7 +46,7 @@ function Sidebar({ route }) {
     }).filter(group => group.rows.length || projects.length <= 6);
   }, [projects, sessions, showArchived]);
   const archived = sessions.filter(session => session.archived).length;
-  const waiting = sessions.filter(session => session.status === 'waiting').length;
+  const waiting = sessions.filter(session => session.status === 'waiting' && !session.archived).length;
   const link = (view, icon, label, badge) => html`<a class=${'nav-link' + (route.view === view ? ' active' : '')} href=${'#/' + view} aria-current=${route.view === view ? 'page' : undefined}>
     <${Icon} name=${icon} /> <span>${label}</span>${badge ? html`<span class="count">${badge}</span>` : null}</a>`;
 
@@ -86,7 +86,7 @@ function App() {
   const error = useStore(s => s.error);
   const connection = useStore(s => s.connection);
   const theme = useStore(s => s.settings.theme);
-  const waiting = useStore(s => s.sessions.filter(session => session.status === 'waiting').length);
+  const waiting = useStore(s => s.sessions.filter(session => session.status === 'waiting' && !session.archived).length);
   const route = useRoute();
   const [menu, setMenu] = useState(false);
   useEffect(() => { setMenu(false); }, [route.view, route.id]);

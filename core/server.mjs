@@ -244,7 +244,9 @@ export async function startServer({ port = 4517, host = '127.0.0.1', home, demo 
       }
       if (!authed) throw new HttpError(401, 'Not signed in. Open the link AgentSutra printed at startup.');
       const origin = request.headers.origin;
-      if (origin && new URL(origin).host !== request.headers.host) throw new HttpError(403, 'Cross-site requests are not allowed.');
+      // "null" (sandboxed pages) or garbage cannot be parsed: treat as foreign instead of crashing.
+      const originHost = origin ? (() => { try { return new URL(origin).host; } catch { return null; } })() : undefined;
+      if (origin && originHost !== request.headers.host) throw new HttpError(403, 'Cross-site requests are not allowed.');
       if (request.method !== 'GET' && !(request.headers['content-type'] || '').startsWith('application/json') && request.method !== 'DELETE') {
         throw new HttpError(415, 'Send JSON.');
       }
