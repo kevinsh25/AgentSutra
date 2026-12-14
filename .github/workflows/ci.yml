@@ -1,7 +1,7 @@
 name: AgentSutra CI
 on:
   push:
-    branches: [main, 'agentsutra/**']
+    branches: [main]
   pull_request:
     branches: [main]
 permissions:
@@ -56,3 +56,31 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           node agentsutra.mjs export examples/demo.json codex | python3 -c 'import tomllib,sys; assert sorted(tomllib.loads(sys.stdin.read())["mcp_servers"]) == ["digest", "text"]'
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'kevinsh25/AgentSutra'
+    needs: [backend, portable, mac]
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Publish the beta only when its notes first land on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=v1.1.0-beta.1
+          notes="releases/$tag.md"
+          if git cat-file -e "HEAD^:$notes" 2>/dev/null || ! test -f "$notes"; then exit 0; fi
+          if gh release view "$tag" >/dev/null 2>&1; then exit 0; fi
+          archive="agentsutra-cli-$tag.zip"
+          git archive --format=zip --prefix="AgentSutra-$tag/" -o "$archive" HEAD \
+            agentsutra.mjs cli examples test docs LICENSE README.md CLIENT_INSTALLATION_GUIDE.md \
+            CHANGELOG.md SECURITY.md CONTRIBUTING.md ROADMAP.md "$notes"
+          sha256sum "$archive" > SHA256SUMS
+          gh release create "$tag" "$archive" SHA256SUMS --target "$GITHUB_SHA" \
+            --prerelease --title "AgentSutra $tag · Portable MCP manager" --notes-file "$notes"
