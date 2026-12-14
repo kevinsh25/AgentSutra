@@ -1,5 +1,29 @@
 # Changelog
 
+## 2.0.0-alpha.1 — unreleased
+
+AgentSutra becomes an app for running coding agents, not only a manager for their MCP servers.
+
+### Added
+
+- `agentsutra ui`: a local web app that runs Claude Code, Codex, Gemini CLI, opencode, Goose, Hermes and any Agent Client Protocol agent from one window, with streaming transcripts, plans, tool output, Stop and queued follow-ups.
+- Comparison runs: one prompt to several agents, each in its own Git worktree, shown side by side.
+- Worktree isolation per session, with a changes panel to review diffs, commit, merge and discard.
+- Four permission modes mapped onto each agent, with approvals that show the proposed edit as a diff.
+- MCP servers from one manifest, shared with every agent session through the existing launcher.
+- Automations that start a session on an interval or at a daily time.
+- Sutra, a built-in agent for the Claude API or any OpenAI-compatible endpoint, with file, search and shell tools, MCP tools, memory and skills.
+- An offline demo agent (`--demo`) and an offline test suite covering the server, the agent drivers and the built-in agent.
+
+### Changed
+
+- `package.json` names the project and its `start`, `demo` and `test` scripts. There are still no dependencies.
+- The MCP manifest commands are unchanged.
+
+### Known limitations
+
+Only Claude Code has been run end to end against the real tool. Codex and the built-in agent are tested against stand-ins, and the other presets are untested. See the README for the full list.
+
 ## [1.1.0-beta.1](releases/v1.1.0-beta.1.md) — 2026-12-14
 
 ### Added

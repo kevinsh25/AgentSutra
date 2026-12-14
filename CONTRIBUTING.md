@@ -1,16 +1,31 @@
 # Contributing to AgentSutra
 
-## Try the smallest working example
+## Run it
 
-From a clone with Node.js 22 or later, run the following.
+From a clone with Node.js 22 or later and Git:
 
 ```sh
-node agentsutra.mjs check examples/demo.json
-node agentsutra.mjs probe examples/demo.json
-node --test test/cli.test.mjs
+node agentsutra.mjs ui --demo     # the app, with the offline demo agent
+npm test                          # every test, about fifteen seconds
 ```
 
-No credentials, package install or network access are needed for the CLI test suite. The examples implement different MCP versions so you can exercise both discovery paths locally. On Linux, `node docs/capture.mjs` regenerates the terminal capture with util-linux `script`.
+Nothing needs installing: there are no package dependencies and no build step. No test needs credentials or network access. Agents are replaced by `examples/demo-agent.mjs`, which speaks the Claude Code, Codex and Agent Client Protocol wire formats from a script, and model APIs are replaced by small local servers.
+
+## How the code is laid out
+
+| Path | What it holds |
+| --- | --- |
+| `agentsutra.mjs`, `cli/` | The command line: `ui`, and the MCP manifest commands |
+| `core/server.mjs` | The local HTTP API, access checks and static files |
+| `core/hub.mjs` | Sessions, transcripts, approvals, worktrees and the event stream |
+| `core/providers/` | One driver per kind of agent: `claude`, `codex`, `acp`, `sutra` |
+| `core/sutra/` | The built-in agent's model backends and tools |
+| `web/` | The interface: plain ES modules with Preact and htm, served as they are |
+| `test/` | `server`, `drivers`, `sutra`, `units` and `cli` suites |
+
+A driver receives a context and returns `send`, `interrupt` and `close`. It reports what happens through `emit` (text, thinking, tool calls, plans, usage) and asks the user through `requestPermission`. Adding an agent that speaks ACP needs no code: add its command under **Agents**, or a preset in `core/providers/index.mjs`.
+
+The MCP examples implement different protocol versions so both discovery paths can be exercised locally. `node docs/screenshots.mjs` regenerates the README screenshots if Playwright is installed. On Linux, `node docs/capture.mjs` regenerates the terminal capture with util-linux `script`.
 
 ## Find a task
 
@@ -36,6 +51,8 @@ On macOS 14.5 or newer with Xcode installed, run `swift build --package-path mcp
 
 ## Review checklist
 
+- Keep the core free of package dependencies, and the interface free of a build step.
+- Text from an agent or a model is untrusted. Render it as text, validate tool input before running it, and keep approvals on the server side.
 - Keep JSON-RPC data on stdout and human diagnostics on stderr in server mode.
 - Avoid implicit client edits, shell expansion, credential logging or automatic installation.
 - Include tests for malformed input, deadlines and cleanup when changing discovery.

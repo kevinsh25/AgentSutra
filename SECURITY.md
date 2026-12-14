@@ -8,7 +8,20 @@ Include the revision or release, operating system, component, observed impact an
 
 ## Scope
 
-The current beta and the main branch are the focus for fixes. Earlier snapshots are development builds. There is no guaranteed response time.
+The main branch and the latest release are the focus for fixes. Earlier snapshots are development builds. There is no guaranteed response time.
+
+## The app
+
+`agentsutra ui` starts a web server on your machine and the agents you choose. Its design assumes one person on a machine they trust.
+
+- **Network.** The server listens on `127.0.0.1` unless you pass `--host`. Do not expose it to a network or put a proxy in front of it. Anyone who can reach the API with the token can run commands as you.
+- **Access.** Each launch creates a random token. The printed link exchanges it for an `HttpOnly`, `SameSite=Strict` cookie. API requests without it get `401`. Requests whose `Host` header is not the local address, or whose `Origin` is another site, get `403`, which blocks DNS rebinding and cross-site requests from pages you visit. Other programs running as your user can read the token from the process output and are not defended against.
+- **Agents.** An agent runs with your operating system permissions, like in a terminal. A worktree keeps unfinished edits away from your checkout. It is not a sandbox, and an agent can read and write outside it. The permission modes rely on each agent honouring its own approval protocol.
+- **Approvals.** In *Ask first* mode the built-in agent asks before every edit and command. In every mode except *Full access* it also asks before touching a path outside the session folder, with symlinks resolved. *Full access* approves everything. Codex cannot ask for approval when driven this way and relies on its own sandbox.
+- **Model output.** Transcripts are rendered by building elements, never by inserting HTML. Links open only for `http` and `https`. The page is served with a content security policy that allows no inline or third-party scripts.
+- **Secrets.** API keys and MCP secrets are read from environment variables when a process starts. Settings and manifests store variable names only. Agents that speak the Agent Client Protocol have no way to name a variable, so the values an MCP server needs are passed to that local agent process over its pipe.
+- **Stored data.** Transcripts, including file contents and command output the agent saw, are plain files under `~/.agentsutra`. Protect your user account and backups, and delete sessions you do not want kept.
+- **Updates.** The app makes no network requests of its own. The built-in agent contacts only the model API you configure.
 
 - A local MCP server runs with your OS permissions. Review its code, source and arguments. A manifest can launch arbitrary programs. Only use manifests and installation directories you control.
 - The portable launcher forwards selected environment variables and a base environment. It is not an isolation boundary. Upstream programs may make network calls. Treat their responses and logs as untrusted.
