@@ -7,6 +7,9 @@ export function agentEnv(extra = {}) {
   const env = { ...process.env, ...extra };
   for (const key of ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SSE_PORT', 'NODE_OPTIONS']) delete env[key];
   for (const [key, value] of Object.entries(env)) if (value === undefined || value === null) delete env[key];
+  // Inside Electron, process.execPath is the Electron binary. Children that start it
+  // (the demo agent, the MCP launcher) must run it as plain Node, not open a window.
+  if (process.versions.electron) env.ELECTRON_RUN_AS_NODE = '1';
   return env;
 }
 

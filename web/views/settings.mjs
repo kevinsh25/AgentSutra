@@ -1,6 +1,26 @@
 import { html, useState } from '/vendor/preact-htm.mjs';
 import { api, attempt, useStore } from '/store.mjs';
-import { Confirm, Icon, MODES } from '/ui.mjs';
+import { sendTestNotification, setNotificationsEnabled, useNotificationState } from '/notify.mjs';
+import { Button, Confirm, Icon, MODES } from '/ui.mjs';
+
+const NOTE = {
+  on: 'On. You will be notified when a session needs your approval, and when one finishes or fails while this window is in the background.',
+  off: 'Off. Your browser is only asked for permission when you turn this on.',
+  blocked: 'Blocked by the browser. Allow notifications for this site in the browser\'s site settings, then turn this on again.',
+  unsupported: 'This browser does not support notifications.'
+};
+
+function Notifications() {
+  const state = useNotificationState();
+  return html`<section class="block form">
+    <h2>Notifications</h2>
+    <label class="check"><input type="checkbox" checked=${state === 'on'} disabled=${state === 'blocked' || state === 'unsupported'} aria-describedby="notify-note"
+      onChange=${event => setNotificationsEnabled(event.target.checked)} />
+      <span>Show a system notification when a session needs you</span></label>
+    <p class="muted small" id="notify-note">${NOTE[state]}</p>
+    ${state === 'on' && html`<div><${Button} size="sm" onClick=${sendTestNotification}>Send a test notification<//></div>`}
+  </section>`;
+}
 
 export function SettingsView() {
   const settings = useStore(s => s.settings);
@@ -18,6 +38,7 @@ export function SettingsView() {
         <div class="segmented" role="radiogroup" aria-label="Theme">${[['system', 'Match system'], ['light', 'Light'], ['dark', 'Dark']].map(([id, label]) =>
           html`<button role="radio" aria-checked=${(settings.theme || 'system') === id} class=${(settings.theme || 'system') === id ? 'on' : ''} onClick=${() => save({ theme: id })}>${label}</button>`)}</div>
       </section>
+      <${Notifications} />
       <section class="block form">
         <h2>New sessions</h2>
         <label>Default permission mode<select class="input" value=${settings.defaultMode || 'ask'} onChange=${event => save({ defaultMode: event.target.value })}>
