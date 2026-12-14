@@ -37,7 +37,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y xvfb
-          npm install --global playwright
+          npm install --global playwright@1.63.0
           xvfb-run -a npm run smoke
       - run: npm run dist
         env:
