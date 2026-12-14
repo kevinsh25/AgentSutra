@@ -4,6 +4,9 @@ import { Icon, ProviderMark, StatusDot, Toasts, ago } from '/ui.mjs';
 import { AgentsView } from '/views/agents.mjs';
 import { AutomationsView } from '/views/automations.mjs';
 import { CompareView } from '/views/compare.mjs';
+import { DashboardView } from '/views/dashboard.mjs';
+import { ModelsView } from '/views/models.mjs';
+import { initNotifications } from '/notify.mjs';
 import { McpView } from '/views/mcp.mjs';
 import { NewSession } from '/views/new.mjs';
 import { SessionView } from '/views/session.mjs';
@@ -68,8 +71,10 @@ function Sidebar({ route }) {
       ${archived > 0 && html`<button class="nav-toggle" onClick=${() => setShowArchived(!showArchived)}>${showArchived ? 'Hide' : 'Show'} ${archived} archived</button>`}
     </div>
     <div class="nav-foot">
+      ${link('home', 'grid', 'Dashboard', waiting || null)}
       ${link('mcp', 'plug', 'MCP servers')}
       ${link('agents', 'bot', 'Agents', providers.filter(provider => provider.available).length)}
+      ${link('models', 'sparkle', 'Models')}
       ${link('automations', 'clock', 'Automations')}
       ${link('settings', 'gear', 'Settings')}
     </div>
@@ -95,6 +100,7 @@ function App() {
   if (error) return html`<div class="boot"><h1>AgentSutra could not load</h1><p>${error}</p><button class="btn btn-primary" onClick=${() => location.reload()}>Try again</button></div>`;
   if (!ready) return html`<div class="boot">Starting AgentSutra…</div>`;
   const view = { new: html`<${NewSession} />`, s: html`<${SessionView} key=${route.id} id=${route.id} />`, g: html`<${CompareView} key=${route.id} id=${route.id} />`,
+    home: html`<${DashboardView} />`, models: html`<${ModelsView} />`,
     mcp: html`<${McpView} />`, agents: html`<${AgentsView} />`, automations: html`<${AutomationsView} />`, settings: html`<${SettingsView} />` }[route.view] || html`<${NewSession} />`;
   return html`<div class=${'shell' + (menu ? ' menu-open' : '')}>
     <${Sidebar} route=${route} />
@@ -112,7 +118,7 @@ function App() {
   </div>`;
 }
 
-refresh().then(connect, error => set({ error: error.message }));
+refresh().then(() => { connect(); initNotifications(); }, error => set({ error: error.message }));
 const root = document.getElementById('app');
 root.textContent = '';
 render(html`<${App} />`, root);
