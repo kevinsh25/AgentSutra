@@ -267,3 +267,20 @@ test('settings are validated and agents can be turned off', async t => {
   await assert.rejects(call('PUT', 'settings', { sutra: { baseUrl: 'file:///etc/passwd' } }), /400/);
   await assert.rejects(call('PUT', 'settings', { customAgents: [{ label: 'No command' }] }), /400/);
 });
+
+test('an Origin that is not a real address is refused, not a server error', async t => {
+  const { app, cookie } = await startApp(t);
+  const send = origin => new Promise((resolve, reject) => {
+    const req = request({ host: '127.0.0.1', port: app.port, path: '/api/state', headers: { cookie, origin } }, res => {
+      let text = ''; res.on('data', chunk => { text += chunk; }); res.on('end', () => resolve({ status: res.statusCode, text }));
+    });
+    req.on('error', reject); req.end();
+  });
+  const foreign = await send('http://evil.example');
+  for (const origin of ['null', 'not a url']) {
+    const result = await send(origin);
+    assert.equal(result.status, 403, origin);
+    assert.equal(result.text, foreign.text, 'same message as any other foreign origin');
+  }
+  assert.equal((await send('http://127.0.0.1:' + app.port)).status, 200);
+});

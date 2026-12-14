@@ -5,7 +5,7 @@ import { Button, Confirm, Empty, Icon, ProviderMark, StatusDot, ago } from '/ui.
 const BUCKETS = [
   { id: 'working', label: 'Working', empty: 'Nothing is running.' },
   { id: 'needs-you', label: 'Needs you', empty: 'Nothing is waiting for approval.' },
-  { id: 'review', label: 'Ready to review', empty: 'No unmerged work to look at.' },
+  { id: 'review', label: 'Ready to review', empty: 'No unsaved work to look at.' },
   { id: 'failed', label: 'Failed', empty: 'No session stopped on an error.' },
   { id: 'done', label: 'Done', empty: 'Nothing finished yet.' }
 ];
@@ -247,7 +247,9 @@ export function DashboardView() {
     return list.sort((a, b) => (key(a) === null) - (key(b) === null) || ((key(a) ?? 0) - (key(b) ?? 0)) * direction);
   }, [data, active, sort, sessions]);
   const orphans = (data?.orphans || []).filter(row => !active || row.projectId === active);
-  const merged = rows.filter(row => row.merged && row.canDiscard);
+  const merged = rows.filter(row => row.merged && row.canDiscard && !row.dirty && !row.ahead);
+  const changedAfter = rows.filter(row => row.merged && row.canDiscard && (row.dirty || row.ahead)).length;   // the server leaves these alone
+  const scope = active ? { projectId: active } : {};   // the buttons count only what the filter shows, so only that is cleaned
   const sum = list => list.reduce((total, row) => total + (row.bytes || 0), 0);
   const unknown = [...rows, ...orphans].some(row => row.bytes === null);
   const total = sum(rows) + sum(orphans);
@@ -260,8 +262,9 @@ export function DashboardView() {
     if (result && result !== true) {
       const removed = result.removed.length + result.orphans.length;
       const skipped = result.skipped.length;
+      const kept = result.skipped.filter(entry => entry.title).length;   // merged worktrees with later work
       toast('Removed ' + plural(removed, result.orphans.length ? 'folder' : 'worktree') + ', freed ' + formatBytes(result.freedBytes) + '.' +
-        (skipped ? ' ' + plural(skipped, 'item') + ' skipped: ' + result.skipped[0].reason : ''), skipped ? 'info' : 'ok');
+        (skipped ? ' ' + plural(skipped, 'item') + ' skipped' + (kept === skipped ? ' because ' + (kept === 1 ? 'it has' : 'they have') + ' changes made after the merge, so ' + (kept === 1 ? 'it is' : 'they are') + ' still under Ready to review.' : ': ' + result.skipped[0].reason) : ''), skipped ? 'info' : 'ok');
     }
     await reload(true);
   }
@@ -303,7 +306,7 @@ export function DashboardView() {
     <div class="dash-tiles">
       <${Tile} label="Working" value=${counts.working} hint=${counts.working === 1 ? 'session running' : 'sessions running'} onClick=${() => go('working')} />
       <${Tile} label="Needs you" kind=${counts['needs-you'] ? 'warn' : ''} value=${counts['needs-you']} hint="waiting for approval" onClick=${() => go(waiting.length ? 'dash-needs' : 'needs-you')} />
-      <${Tile} label="Ready to review" value=${counts.review} hint="unmerged changes" onClick=${() => go('review')} />
+      <${Tile} label="Ready to review" value=${counts.review} hint="unsaved changes" onClick=${() => go('review')} />
       <${Tile} label="Worktree disk use" value=${(unknown && !total ? '…' : (unknown ? '≥ ' : '') + formatBytes(total))}
         hint=${plural(rows.length, 'worktree') + (orphans.length ? ' + ' + plural(orphans.length, 'leftover folder') : '')} onClick=${() => go('dash-worktrees')} />
     </div>
@@ -316,13 +319,14 @@ export function DashboardView() {
         <div class="row wrap">
           ${merged.length > 0 && html`<${Button} size="sm" icon="trash" onClick=${() => ask('Remove ' + plural(merged.length, 'merged worktree') + '?',
             'This deletes ' + plural(merged.length, 'folder') + ' and frees ' + (merged.some(row => row.bytes === null) ? 'some space' : formatBytes(sum(merged))) +
-              '. The branches are already merged and are kept.' + (merged.some(row => row.dirty) ? ' Files changed since the merge are lost.' : '') +
+              '. The branches are already merged and are kept.' +
+              (changedAfter ? ' ' + plural(changedAfter, 'merged worktree') + ' with changes made after the merge will be skipped. Discard ' + (changedAfter === 1 ? 'it' : 'them') + ' one by one if you do not need that work.' : '') +
               ' Sessions that are running or waiting are skipped.',
-            'Remove ' + merged.length, () => clean({ target: 'merged' }))}>Remove ${plural(merged.length, 'merged worktree')} (${merged.some(row => row.bytes === null) ? '…' : formatBytes(sum(merged))})<//>`}
+            'Remove ' + merged.length, () => clean({ target: 'merged', ...scope }))}>Remove ${plural(merged.length, 'merged worktree')} (${merged.some(row => row.bytes === null) ? '…' : formatBytes(sum(merged))})<//>`}
           ${orphans.length > 0 && html`<${Button} size="sm" icon="trash" onClick=${() => ask('Delete ' + plural(orphans.length, 'leftover folder') + '?',
             'No session uses ' + (orphans.length === 1 ? 'this folder' : 'these folders') + ' any more. They are deleted for good from ' + dataDir + '/worktrees, freeing ' +
               (orphans.some(row => row.bytes === null) ? 'some space' : formatBytes(sum(orphans))) + '.',
-            'Delete ' + orphans.length, () => clean({ target: 'orphans' }))}>Delete ${plural(orphans.length, 'leftover folder')} (${orphans.some(row => row.bytes === null) ? '…' : formatBytes(sum(orphans))})<//>`}
+            'Delete ' + orphans.length, () => clean({ target: 'orphans', ...scope }))}>Delete ${plural(orphans.length, 'leftover folder')} (${orphans.some(row => row.bytes === null) ? '…' : formatBytes(sum(orphans))})<//>`}
         </div></div>
       ${rows.length ? html`<${WorktreeTable} rows=${rows} sort=${sort} onSort=${onSort} onDiscard=${row => ask('Discard the worktree for “' + row.title + '”?', discardCopy(row), 'Discard worktree', () => clean({ target: 'sessions', ids: [row.sessionId] }))} />`
         : html`<p class="muted">No session has its own worktree${active ? ' in this project' : ''}. Sessions started with “Isolate in a worktree” appear here.</p>`}
