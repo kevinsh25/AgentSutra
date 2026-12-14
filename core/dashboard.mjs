@@ -11,6 +11,10 @@ const DONE_LIMIT = 100;        // the Done column lists the newest sessions only
 
 const busy = meta => meta.status === 'running' || meta.status === 'waiting';
 const liveTree = meta => (meta.worktree && !meta.worktree.removed ? meta.worktree : null);
+// What a worktree's changes are counted against. After a merge only work done since then counts; an
+// older merge that did not record its commit has no way to tell, so only uncommitted files count.
+const baseOf = tree => (tree.merged ? tree.mergedAt || null : tree.base);
+const NEW_FOLDER_GRACE = 120000;   // a folder this young may still be filling up
 
 // Where a session belongs on the board. `work` is the git summary of its
 // worktree, if it has one that still exists.
@@ -18,7 +22,7 @@ export function bucketOf(meta, work) {
   if (meta.status === 'running') return 'working';
   if (meta.status === 'waiting') return 'needs-you';
   const tree = liveTree(meta);
-  if (tree && !tree.merged && work && (work.dirty > 0 || work.ahead > 0)) return 'review';
+  if (tree && work && (work.dirty > 0 || work.ahead > 0)) return 'review';   // merged ones too: work done after the merge is still unsaved
   if (meta.status === 'error') return 'failed';
   return 'done';
 }
@@ -60,10 +64,10 @@ async function walk(root) {
       for await (const entry of handle) {
         if (entry.isDirectory()) queue.push(join(dir, entry.name));
         else files.push(join(dir, entry.name));
-        if (files.length >= 128) total += await sizes(files.splice(0));
+        if (files.length >= 128) { const n = await sizes(files.splice(0)); total += n; }   // read `total` after the await, not before
       }
     } catch { /* the folder changed while it was read */ }
-    if (files.length) total += await sizes(files);
+    if (files.length) { const n = await sizes(files); total += n; }
   }
   async function sizes(paths) {
     let sum = 0;
@@ -141,10 +145,11 @@ export function createDashboard({ store, hub }) {
       const tree = liveTree(meta);
       if (tree) known.add(resolve(tree.path));
     }
+    for (const path of hub.pendingWorktrees()) known.add(resolve(path));   // still being created
     return known;
   }
 
-  async function findOrphans(fresh) {
+  async function findOrphans(fresh, projectId) {
     const root = store.worktreesDir;
     let projects;
     try { projects = await readdir(root, { withFileTypes: true }); } catch { return []; }
@@ -153,6 +158,7 @@ export function createDashboard({ store, hub }) {
     const found = [];
     for (const project of projects) {
       if (!project.isDirectory()) continue;   // a symlink here could lead anywhere
+      if (projectId && project.name !== projectId) continue;
       let children;
       try { children = await readdir(join(root, project.name), { withFileTypes: true }); } catch { continue; }
       for (const child of children) {
@@ -164,6 +170,7 @@ export function createDashboard({ store, hub }) {
         const owner = store.state.projects.find(entry => entry.id === project.name);
         let modified = null;
         try { modified = (await lstat(path)).mtimeMs; } catch { /* gone */ }
+        if (modified !== null && now() - modified < NEW_FOLDER_GRACE) continue;
         found.push({ path, projectId: project.name, project: owner?.name || null, name: child.name, modifiedAt: modified });
       }
     }
@@ -185,7 +192,7 @@ export function createDashboard({ store, hub }) {
 
     const present = new Set(trees.filter(meta => isDirectory(meta.worktree.path)).map(meta => meta.id));
     const [works, repos] = await Promise.all([
-      mapLimit(trees, 6, meta => present.has(meta.id) ? statusOf(meta.worktree.path, meta.worktree.base, fresh) : null),
+      mapLimit(trees, 6, meta => present.has(meta.id) ? statusOf(meta.worktree.path, baseOf(meta.worktree), fresh) : null),
       mapLimit(projects, 4, project => isDirectory(project.path) ? repoInfo(project.path) : { git: false, missing: true })
     ]);
     const work = new Map(trees.map((meta, index) => [meta.id, works[index]]));
@@ -272,6 +279,10 @@ export function createDashboard({ store, hub }) {
     if (cleaning) throw new HttpError(409, 'A cleanup is already running.');
     const metas = hub.sessions();
     let chosen = [];
+    const projectId = body.projectId;
+    if (projectId !== undefined && target !== 'sessions') {
+      if (typeof projectId !== 'string' || !store.state.projects.some(entry => entry.id === projectId)) throw new HttpError(404, 'That project no longer exists.');
+    }
     if (target === 'sessions') {
       const ids = body.ids;
       if (!Array.isArray(ids) || !ids.length || ids.length > 500 || ids.some(id => typeof id !== 'string')) throw new HttpError(400, 'Send between 1 and 500 session ids.');
@@ -282,14 +293,14 @@ export function createDashboard({ store, hub }) {
         chosen.push(meta);
       }
     } else if (target === 'merged') {
-      chosen = metas.filter(meta => liveTree(meta)?.merged);
+      chosen = metas.filter(meta => liveTree(meta)?.merged && (!projectId || meta.projectId === projectId));
     }
 
     cleaning = true;
     const result = { target, removed: [], orphans: [], skipped: [], freedBytes: 0 };
     try {
       if (target === 'orphans') {
-        for (const orphan of await findOrphans(true)) {
+        for (const orphan of await findOrphans(true, projectId)) {
           try {
             const done = await removeOrphan(orphan);
             result.orphans.push(done);
@@ -301,6 +312,12 @@ export function createDashboard({ store, hub }) {
           if (!liveTree(meta)) { result.skipped.push({ id: meta.id, reason: 'It has no worktree to remove.' }); continue; }
           if (busy(meta)) { result.skipped.push({ id: meta.id, reason: 'It is still running.' }); continue; }
           try {
+            if (target === 'merged' && isDirectory(liveTree(meta).path) && await contained(liveTree(meta).path)) {   // outside folders fall through to discard's own refusal
+              // Work done after the merge is not saved anywhere; leave it for the person to look at.
+              const tree = liveTree(meta), status = await statusOf(tree.path, baseOf(tree), true);
+              if (!status.ok) { result.skipped.push({ id: meta.id, reason: 'Git could not check it for changes.' }); continue; }
+              if (status.dirty > 0 || status.ahead > 0) { result.skipped.push({ id: meta.id, title: meta.title, reason: 'It has changes made after the merge.' }); continue; }
+            }
             const done = await discard(meta);
             result.removed.push(done);
             result.freedBytes += done.bytes;
