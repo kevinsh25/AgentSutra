@@ -3,7 +3,7 @@ import { options } from './manifest.mjs';
 
 const modern = '2026-07-28';
 const legacy = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
-const client = { name: 'agentsutra', version: '1.1.0-beta.1' };
+const client = { name: 'agentsutra', version: '1.2.0-beta.1' };
 const metadata = {
   'io.modelcontextprotocol/protocolVersion': modern,
   'io.modelcontextprotocol/clientCapabilities': {},

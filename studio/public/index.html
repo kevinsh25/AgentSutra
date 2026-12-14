@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AgentSutra Studio</title>
+<link rel="icon" href="/mark.svg"><link rel="stylesheet" href="/style.css"><script type="module" src="/app.js"></script>
+</head><body>
+<aside>
+  <div class="brand"><img alt="" width="34" height="34" src="/mark.svg">AgentSutra</div>
+  <button id="new" class="primary"><span aria-hidden="true">＋</span> New task</button>
+  <nav aria-label="Workspace">
+    <button data-page="runs"><span data-icon="grid"></span>Tasks <b id="count"></b></button>
+    <button data-page="tools"><span data-icon="plug"></span>Integrations</button>
+    <button data-page="notes"><span data-icon="file"></span>Project notes</button>
+  </nav>
+  <section class="recent"><div class="kicker">Recent tasks</div><div id="history"></div></section>
+  <div class="local"><span class="dot"></span><span>Local session</span><small>v1.2 β1</small></div>
+</aside>
+<main>
+<header><span data-icon="box"></span><strong id="project">Workspace</strong><span class="slash">/</span><span id="crumb">Tasks</span><span class="spacer"></span><span id="mode"></span></header>
+<div id="notice" role="alert" hidden></div>
+<div class="space">
+<section id="runs">
+  <div class="pageTitle"><h1 id="title">Tasks</h1><button class="secondary" id="all">All tasks</button></div>
+  <div id="list" hidden>
+    <input id="search" type="search" aria-label="Search tasks" placeholder="Search tasks or agents…">
+    <div id="board"></div>
+  </div>
+  <div id="comparison">
+    <div id="brief"></div>
+    <div class="comparebar"><strong id="candidateCount">Candidates</strong><div class="segmented" aria-label="Output type">
+      <button data-tab="diff">Diff</button><button data-tab="log">Logs</button><button data-tab="files">Files</button>
+    </div></div>
+    <div id="panels"></div>
+  </div>
+</section>
+<section id="compose" hidden>
+  <h1 id="composeTitle">New task</h1>
+  <div class="card form">
+    <p id="parent" hidden></p>
+    <label for="task">What should the agents work on?</label>
+    <textarea rows="5" id="task" maxlength="8000" placeholder="Describe the goal, relevant files and acceptance criteria…"></textarea>
+    <div class="wrap" id="presets"><button data-template="fix">Fix a bug</button><button data-template="test">Add tests</button><button data-template="review">Review changes</button></div>
+    <h2>Choose agents</h2><p class="muted" id="limit"></p>
+    <div id="profiles"></div>
+    <div class="hint" id="execution"></div>
+    <div class="actions"><button id="back">Cancel</button><button id="start" class="primary">Start task</button></div>
+  </div>
+</section>
+<section id="tools" hidden>
+  <h1>Integrations</h1>
+  <div class="card form">
+    <h2>Agent launchers</h2><p class="muted">Availability checks the executable path. Sign in through your provider's CLI.</p>
+    <div class="wrap" id="agents"></div>
+    <h2>MCP servers</h2>
+    <div id="empty-tools" class="hint">Restart Studio with <code>--manifest servers.local.json</code> to inspect and export your own trusted servers.</div>
+    <div id="has-tools">
+      <p class="muted">Discovery executes the configured servers and lists their tools without invoking them.</p>
+      <div id="reports"></div>
+      <button class="secondary" id="discover">Discover tools</button>
+      <h2>Export settings</h2>
+      <p class="muted">Review these settings before merging them. Your client files stay untouched.</p>
+      <div class="wrap"><select id="target" aria-label="Target client"></select><button class="secondary" id="copy">Copy settings</button></div>
+      <pre id="config"></pre>
+    </div>
+  </div>
+</section>
+<section id="notes" hidden>
+  <h1>Project notes</h1>
+  <div class="card form"><label for="memory">Instructions for future tasks</label>
+    <p id="persistence" class="muted"></p>
+    <textarea rows="10" maxlength="4000" id="memory" placeholder="Testing conventions, architecture decisions, constraints…"></textarea>
+    <div class="actions"><span id="saved" role="status"></span><button id="save" class="primary">Save notes</button></div>
+  </div>
+</section>
+</div></main>
+<dialog id="review"><h2>Ollama review</h2><pre id="answer"></pre><button id="dismiss">Close</button></dialog>
+</body></html>
