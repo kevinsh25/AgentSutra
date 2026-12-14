@@ -25,10 +25,34 @@ jobs:
       - run: go test -race ./...
         working-directory: mcp_orchestrator
   mac:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - run: swift build --package-path mcp_orchestrator_ui
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test test/cli.test.mjs
+  portable:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test test/cli.test.mjs
+      - run: node agentsutra.mjs probe examples/demo.json
+      - name: Parse the Codex export
+        if: runner.os == 'Linux'
+        run: |
+          node agentsutra.mjs export examples/demo.json codex | python3 -c 'import tomllib,sys; assert sorted(tomllib.loads(sys.stdin.read())["mcp_servers"]) == ["digest", "text"]'
