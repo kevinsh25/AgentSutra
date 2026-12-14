@@ -82,9 +82,9 @@ export function forCodex(servers) {
     const { command, args } = launch(server);
     const key = 'mcp_servers.' + server.name;
     flags.push('-c', key + '.command=' + JSON.stringify(command), '-c', key + '.args=' + JSON.stringify(args));
-    // Codex starts MCP servers with a reduced environment; env_vars names what to pass on.
-    const pass = inElectron() ? [...server.envVars, RUN_AS_NODE] : server.envVars;
-    if (pass.length) flags.push('-c', key + '.env_vars=' + JSON.stringify(pass));
+    // env_vars only forwards what Codex itself has, which no longer includes this flag, so set the value.
+    if (server.envVars.length) flags.push('-c', key + '.env_vars=' + JSON.stringify(server.envVars));
+    if (inElectron()) flags.push('-c', key + '.env={' + RUN_AS_NODE + '="1"}');
   }
   return flags;
 }
