@@ -1,0 +1,57 @@
+# The desktop app imports ../core, ../web and friends from main.mjs. In the package,
+# main.mjs sits in resources/app and the repository folders are copied next to it
+# in resources/, so the same relative imports keep working. asar is off for that
+# reason: agents and MCP servers start agentsutra.mjs and the demo agent as real files.
+appId: io.github.kevinsh25.agentsutra
+productName: AgentSutra
+copyright: MIT licence
+asar: false
+directories:
+  output: dist
+  buildResources: build
+files:
+  - main.mjs
+  - preload.cjs
+  - assets/**
+  - package.json
+extraResources:
+  - from: ../core
+    to: core
+  - from: ../web
+    to: web
+  - from: ../cli
+    to: cli
+  - from: ../examples
+    to: examples
+  - from: ../agentsutra.mjs
+    to: agentsutra.mjs
+  - from: ../LICENSE
+    to: LICENSE
+  - from: ../THIRD_PARTY_NOTICES.md
+    to: THIRD_PARTY_NOTICES.md
+artifactName: AgentSutra-${version}-${os}-${arch}.${ext}
+mac:
+  category: public.app-category.developer-tools
+  icon: build/icon.icns
+  target:
+    - { target: dmg, arch: [x64, arm64] }
+    - { target: zip, arch: [x64, arm64] }
+  # Unsigned and not notarized: Gatekeeper will warn on first launch.
+  identity: null
+win:
+  icon: build/icon.ico
+  target:
+    - { target: nsis, arch: [x64] }
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+linux:
+  icon: build/icon.png
+  executableName: agentsutra
+  syncDesktopName: true
+  category: Development
+  maintainer: AgentSutra contributors <noreply@users.noreply.github.com>
+  target:
+    - { target: AppImage, arch: [x64] }
+    - { target: deb, arch: [x64] }
+publish: null

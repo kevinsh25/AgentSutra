@@ -1,0 +1,24 @@
+{
+  "name": "agentsutra-desktop",
+  "productName": "AgentSutra",
+  "version": "2.0.0-alpha.1",
+  "private": true,
+  "description": "AgentSutra desktop app: the local web app in its own window, with a tray item and notifications.",
+  "author": "AgentSutra contributors",
+  "license": "MIT",
+  "homepage": "https://github.com/kevinsh25/AgentSutra",
+  "main": "main.mjs",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "electron .",
+    "smoke": "node smoke.mjs",
+    "dist": "electron-builder"
+  },
+  "devDependencies": {
+    "electron": "^39.0.0",
+    "electron-builder": "^26.0.0"
+  },
+  "desktopName": "agentsutra.desktop"
+}
