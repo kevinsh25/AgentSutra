@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -97,12 +98,14 @@ func (p *StdioProxy) handleMessage() error {
 // routeMessage routes messages to the orchestrator
 func (p *StdioProxy) routeMessage(msg MCPMessage) *MCPMessage {
 	// Handle notifications (no response needed)
-	if msg.Method == "notifications/initialized" || msg.Method == "notifications/cancelled" {
+	if msg.ID == nil || msg.Method == "" || strings.HasPrefix(msg.Method, "notifications/") {
 		return nil // No response for notifications
 	}
 
 	// Handle basic MCP methods directly
 	switch msg.Method {
+	case "ping":
+		return &MCPMessage{JSONRPC: "2.0", ID: msg.ID, Result: map[string]interface{}{}}
 	case "initialize":
 		response := p.handleInitialize(msg)
 		return &response
@@ -123,6 +126,7 @@ func (p *StdioProxy) routeMessage(msg MCPMessage) *MCPMessage {
 		return &response
 	default:
 		response := p.sendErrorResponse(msg.ID, fmt.Sprintf("Unknown method: %s", msg.Method))
+		response.Error.(map[string]interface{})["code"] = -32601
 		return &response
 	}
 }
@@ -462,7 +466,7 @@ func (p *StdioProxy) getToolsFromServers() []interface{} {
 // getGoHighLevelTools connects to GoHighLevel server and gets real tools
 func (p *StdioProxy) getGoHighLevelTools() []interface{} {
 	// Execute the GoHighLevel server and get tools
-	ghlPath := "/Users/user/.mcp_orchestrator/gohighlevel"
+	ghlPath := serverDirectory("gohighlevel")
 
 	// Check if the GoHighLevel server is actually running
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -708,7 +712,7 @@ func (p *StdioProxy) forwardToolCall(msg MCPMessage) interface{} {
 
 // forwardToGoHighLevel forwards tool calls to GoHighLevel server
 func (p *StdioProxy) forwardToGoHighLevel(msg MCPMessage) interface{} {
-	ghlPath := "/Users/user/.mcp_orchestrator/gohighlevel"
+	ghlPath := serverDirectory("gohighlevel")
 
 	// First, check if the GoHighLevel server is actually running
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -814,7 +818,7 @@ func (p *StdioProxy) forwardToGoHighLevel(msg MCPMessage) interface{} {
 
 // forwardToMetaAds forwards tool calls to Meta Ads server
 func (p *StdioProxy) forwardToMetaAds(msg MCPMessage) interface{} {
-	metaAdsPath := "/Users/user/.mcp_orchestrator/meta-ads"
+	metaAdsPath := serverDirectory("meta-ads")
 
 	// Check if the Meta Ads server directory exists
 	if _, err := os.Stat(metaAdsPath); os.IsNotExist(err) {
@@ -878,7 +882,7 @@ func (p *StdioProxy) forwardToMetaAds(msg MCPMessage) interface{} {
 
 // forwardToGoogleAds forwards tool calls to Google Ads server
 func (p *StdioProxy) forwardToGoogleAds(msg MCPMessage) interface{} {
-	googleAdsPath := "/Users/user/.mcp_orchestrator/google-ads"
+	googleAdsPath := serverDirectory("google-ads")
 
 	// Check if the Google Ads server directory exists
 	if _, err := os.Stat(googleAdsPath); os.IsNotExist(err) {
@@ -942,10 +946,10 @@ func (p *StdioProxy) forwardToGoogleAds(msg MCPMessage) interface{} {
 
 // forwardToGenericServer forwards tool calls to generic MCP servers
 func (p *StdioProxy) forwardToGenericServer(msg MCPMessage, serverID, command string, args []string) interface{} {
-	serverPath := "/Users/user/.mcp_orchestrator/" + serverID
+	serverPath := serverDirectory(serverID)
 
 	// Check if the server directory exists
-	if _, err := os.Stat(serverPath); os.IsNotExist(err) {
+	if _, err := os.Stat(serverPath); err != nil {
 		return nil
 	}
 
@@ -985,18 +989,12 @@ func (p *StdioProxy) forwardToGenericServer(msg MCPMessage, serverID, command st
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Second)
 	defer cancel()
 
-	// Set up environment variables based on server
+	// Match discovery, including credentials from this installation.
 	env := os.Environ()
-	switch serverID {
-	case "github":
-		env = append(env, "GITHUB_PERSONAL_ACCESS_TOKEN="+os.Getenv("GITHUB_PERSONAL_ACCESS_TOKEN"))
-	case "slack":
-		env = append(env, "SLACK_BOT_TOKEN="+os.Getenv("SLACK_BOT_TOKEN"))
-	case "gmail":
-		env = append(env, "GMAIL_CLIENT_ID="+os.Getenv("GMAIL_CLIENT_ID"))
-		env = append(env, "GMAIL_CLIENT_SECRET="+os.Getenv("GMAIL_CLIENT_SECRET"))
-	case "brave-search":
-		env = append(env, "BRAVE_SEARCH_API_KEY="+os.Getenv("BRAVE_SEARCH_API_KEY"))
+	if values, err := p.enhancedDiscovery.loadEnvFile(filepath.Join(serverPath, ".env")); err == nil {
+		for key, value := range values {
+			env = append(env, key+"="+value)
+		}
 	}
 
 	cmd := exec.CommandContext(ctx, command, args...)
@@ -1125,14 +1123,11 @@ func (p *StdioProxy) filterTools(tools []interface{}, category, namePattern stri
 
 // paginateTools applies pagination to the tools list
 func (p *StdioProxy) paginateTools(tools []interface{}, limit, offset int) []interface{} {
-	if offset >= len(tools) {
+	if offset < 0 || offset >= len(tools) || limit <= 0 {
 		return []interface{}{}
 	}
 
-	end := offset + limit
-	if end > len(tools) {
-		end = len(tools)
-	}
+	end := offset + min(limit, len(tools)-offset)
 
 	return tools[offset:end]
 }
@@ -1242,7 +1237,7 @@ func (p *StdioProxy) ultraMinimalToolSchemas(tools []interface{}) []interface{} 
 // getMetaAdsTools connects to Meta Ads server and gets real tools
 func (p *StdioProxy) getMetaAdsTools() []interface{} {
 	// Execute the Meta Ads server and get tools
-	metaAdsPath := "/Users/user/.mcp_orchestrator/meta-ads"
+	metaAdsPath := serverDirectory("meta-ads")
 
 	// Check if the Meta Ads server directory exists
 	if _, err := os.Stat(metaAdsPath); os.IsNotExist(err) {
@@ -1310,7 +1305,7 @@ func (p *StdioProxy) getMetaAdsTools() []interface{} {
 // getGoogleAdsTools connects to Google Ads server and gets real tools
 func (p *StdioProxy) getGoogleAdsTools() []interface{} {
 	// Execute the Google Ads server and get tools
-	googleAdsPath := "/Users/user/.mcp_orchestrator/google-ads"
+	googleAdsPath := serverDirectory("google-ads")
 
 	// Check if the Google Ads server directory exists
 	if _, err := os.Stat(googleAdsPath); os.IsNotExist(err) {
@@ -1452,10 +1447,10 @@ func (p *StdioProxy) parseToolsFromOutput(outputStr string) []interface{} {
 // getGenericServerTools connects to generic MCP servers and gets tools
 func (p *StdioProxy) getGenericServerTools(serverID, command string, args []string) []interface{} {
 	// Get server path
-	serverPath := "/Users/user/.mcp_orchestrator/" + serverID
+	serverPath := serverDirectory(serverID)
 
 	// Check if server directory exists
-	if _, err := os.Stat(serverPath); os.IsNotExist(err) {
+	if _, err := os.Stat(serverPath); err != nil {
 		return []interface{}{}
 	}
 
@@ -1498,18 +1493,12 @@ func (p *StdioProxy) getGenericServerTools(serverID, command string, args []stri
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 
-	// Set up environment variables based on server
+	// Match discovery, including credentials from this installation.
 	env := os.Environ()
-	switch serverID {
-	case "github":
-		env = append(env, "GITHUB_PERSONAL_ACCESS_TOKEN="+os.Getenv("GITHUB_PERSONAL_ACCESS_TOKEN"))
-	case "slack":
-		env = append(env, "SLACK_BOT_TOKEN="+os.Getenv("SLACK_BOT_TOKEN"))
-	case "gmail":
-		env = append(env, "GMAIL_CLIENT_ID="+os.Getenv("GMAIL_CLIENT_ID"))
-		env = append(env, "GMAIL_CLIENT_SECRET="+os.Getenv("GMAIL_CLIENT_SECRET"))
-	case "brave-search":
-		env = append(env, "BRAVE_SEARCH_API_KEY="+os.Getenv("BRAVE_SEARCH_API_KEY"))
+	if values, err := p.enhancedDiscovery.loadEnvFile(filepath.Join(serverPath, ".env")); err == nil {
+		for key, value := range values {
+			env = append(env, key+"="+value)
+		}
 	}
 
 	cmd := exec.CommandContext(ctx, command, args...)
@@ -1528,7 +1517,7 @@ func (p *StdioProxy) getGenericServerTools(serverID, command string, args []stri
 
 func main() {
 	// Create stdio proxy
-	proxy := NewStdioProxy("http://localhost:8080")
+	proxy := NewStdioProxy("http://127.0.0.1:8080")
 
 	// Start the proxy
 	if err := proxy.Start(); err != nil {

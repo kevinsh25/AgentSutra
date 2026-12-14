@@ -8,9 +8,6 @@
     <!-- Define Documents -->
     <welcome file="welcome.txt" mime-type="text/plain" />
     
-    <!-- Define Installer Properties -->
-    <background file="background.png" mime-type="image/png" alignment="center" scaling="proportional"/>
-    
     <!-- Installation Choices -->
     <choices-outline>
         <line choice="default">
@@ -33,12 +30,12 @@
         function installCheck() {
             var result = false;
             try {
-                result = system.compareVersions(system.version.ProductVersion, '11.0') >= 0;
+                result = system.compareVersions(system.version.ProductVersion, '14.5') >= 0;
             } catch (e) {}
             
             if (!result) {
                 my.result.title = 'System Requirements Not Met';
-                my.result.message = 'MCP Orchestrator requires macOS 11.0 (Big Sur) or later.';
+                my.result.message = 'MCP Orchestrator requires macOS 14.5 or later.';
                 my.result.type = 'Fatal';
             }
             
@@ -46,4 +43,4 @@
         }
     ]]>
     </script>
-</installer-gui-script> 
+</installer-gui-script>

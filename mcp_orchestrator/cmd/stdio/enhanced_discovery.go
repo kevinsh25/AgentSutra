@@ -195,9 +195,12 @@ func (ed *EnhancedDiscovery) discoverServerToolsWithRetry(serverID string, maxRe
 
 // discoverServerTools discovers tools for a specific server
 func (ed *EnhancedDiscovery) discoverServerTools(serverID string) ([]interface{}, error) {
-	serverPath := "/Users/user/.mcp_orchestrator/" + serverID
+	serverPath := serverDirectory(serverID)
 
 	// Pre-flight checks
+	if serverPath == "" {
+		return nil, fmt.Errorf("invalid server directory")
+	}
 	if err := ed.performPreflightChecks(serverID, serverPath); err != nil {
 		return nil, fmt.Errorf("preflight check failed: %v", err)
 	}
@@ -363,9 +366,6 @@ func (ed *EnhancedDiscovery) createServerCommand(serverID, serverPath string) (*
 		}
 	}
 
-	// Add server-specific environment variables
-	env = ed.addServerSpecificEnv(env, serverID)
-
 	cmd.Env = env
 	return cmd, nil
 }
@@ -393,24 +393,6 @@ func (ed *EnhancedDiscovery) loadEnvFile(filename string) (map[string]string, er
 	}
 
 	return envVars, nil
-}
-
-// addServerSpecificEnv adds server-specific environment variables
-func (ed *EnhancedDiscovery) addServerSpecificEnv(env []string, serverID string) []string {
-	switch serverID {
-	case "github":
-		env = append(env, "GITHUB_PERSONAL_ACCESS_TOKEN="+os.Getenv("GITHUB_PERSONAL_ACCESS_TOKEN"))
-	case "slack":
-		env = append(env, "SLACK_BOT_TOKEN="+os.Getenv("SLACK_BOT_TOKEN"))
-	case "gmail":
-		env = append(env, "GMAIL_CLIENT_ID="+os.Getenv("GMAIL_CLIENT_ID"))
-		env = append(env, "GMAIL_CLIENT_SECRET="+os.Getenv("GMAIL_CLIENT_SECRET"))
-		env = append(env, "GMAIL_REFRESH_TOKEN="+os.Getenv("GMAIL_REFRESH_TOKEN"))
-	case "brave-search":
-		env = append(env, "BRAVE_SEARCH_API_KEY="+os.Getenv("BRAVE_SEARCH_API_KEY"))
-	}
-
-	return env
 }
 
 // createMCPMessages creates the standard MCP message sequence
