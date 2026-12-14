@@ -127,22 +127,7 @@ export function connect() {
 export function parseRoute() {
   const [view, id] = location.hash.replace(/^#\/?/, '').split('/');
   if (view) return { view, id };
-  if (!state.ready) landAfterLoad();
   return { view: state.sessions.length ? 'home' : 'new', id };
-}
-// The first route is read before the sessions have loaded, so read it again
-// once they have (useRoute listens for hashchange).
-let landing = false;
-function landAfterLoad() {
-  if (landing) return;
-  landing = true;
-  const check = () => {
-    if (!state.ready) return;
-    listeners.delete(check);
-    // The route listener may attach just after this point, so say it a few times.
-    for (const delay of [0, 200, 800]) setTimeout(() => dispatchEvent(new Event('hashchange')), delay);
-  };
-  listeners.add(check);
 }
 export const go = path => { location.hash = '#/' + path; };
 export function useRoute() {
@@ -152,5 +137,8 @@ export function useRoute() {
     addEventListener('hashchange', change);
     return () => removeEventListener('hashchange', change);
   }, []);
+  // The first read happens before the sessions have loaded, so read again once they have.
+  const ready = useStore(current => current.ready);
+  useEffect(() => { if (ready) setRoute(parseRoute()); }, [ready]);
   return route;
 }
