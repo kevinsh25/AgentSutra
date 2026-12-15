@@ -67,6 +67,7 @@ export function AgentsView() {
               ${provider.available ? html`<span class="chip chip-ok">ready${provider.version ? ' · ' + provider.version : ''}</span>` : html`<span class="chip">${provider.enabled === false ? 'off' : 'not set up'}</span>`}
               ${settings.defaultProvider === provider.id && html`<span class="chip">default</span>`}</div>
             <p class="muted">${provider.note}</p>
+            ${provider.kind === 'sutra' && !provider.connectionId && html`<p class="small muted">Connect more model services under <a href="#/models">Models</a>.</p>`}
             ${!provider.available && provider.enabled !== false && html`<p class="small">${provider.reason}${provider.install ? html` Install with <code>${provider.install}</code>, sign in once in a terminal, then choose Detect again.`
               : provider.guide ? html` Follow <a href=${provider.guide} target="_blank" rel="noopener noreferrer">its install guide</a>, sign in once in a terminal, then choose Detect again.` : ''}</p>`}
             ${provider.path && html`<code class="card-cmd">${provider.path} ${(provider.args || []).join(' ')}</code>`}
@@ -76,10 +77,11 @@ export function AgentsView() {
               <${Button} type="submit">Save<//></form>`}
           </div>
           <div class="card-actions">
-            ${!provider.demo && !isCustom && html`<label class="switch" title=${provider.enabled === false ? 'Turn on' : 'Turn off'}>
+            ${provider.connectionId && html`<a class="btn btn-sm" href="#/models">Manage</a>`}
+            ${!provider.demo && !isCustom && !provider.connectionId && html`<label class="switch" title=${provider.enabled === false ? 'Turn on' : 'Turn off'}>
               <input type="checkbox" checked=${provider.enabled !== false} onChange=${event => setAgent(provider.id, { enabled: event.target.checked })} /><span /></label>`}
             ${provider.available && settings.defaultProvider !== provider.id && html`<${Button} size="sm" onClick=${() => attempt(() => api('PUT', 'settings', { defaultProvider: provider.id }))}>Make default<//>`}
-            ${!provider.demo && !isCustom && html`<button class="icon-btn" onClick=${() => setOpen(open === provider.id ? '' : provider.id)} aria-label=${'Configure ' + provider.label} aria-expanded=${open === provider.id}><${Icon} name="gear" /></button>`}
+            ${!provider.demo && !isCustom && !provider.connectionId && html`<button class="icon-btn" onClick=${() => setOpen(open === provider.id ? '' : provider.id)} aria-label=${'Configure ' + provider.label} aria-expanded=${open === provider.id}><${Icon} name="gear" /></button>`}
             ${isCustom && html`<button class="icon-btn" onClick=${() => saveCustom(custom.filter(agent => agent.id !== provider.id))} aria-label=${'Remove ' + provider.label}><${Icon} name="trash" /></button>`}
           </div>
         </article>`; })}</div>

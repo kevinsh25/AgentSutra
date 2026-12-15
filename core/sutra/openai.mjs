@@ -1,3 +1,4 @@
+import { redact } from '../secrets.mjs';
 import { postStream, sseEvents } from '../sse.mjs';
 
 export function openaiAvailable(settings) {
@@ -6,7 +7,12 @@ export function openaiAvailable(settings) {
 
 // Any service that implements the Chat Completions streaming API with tools:
 // hosted providers, gateways, and local servers such as Ollama or LM Studio.
-export function openaiBackend({ model, baseUrl, keyVar }) {
+//
+// `getKey` is asked for the key on every request, so a key saved or replaced
+// in the app applies to the next turn. Without it the key comes from the
+// environment variable named by `keyVar`. `auth` is how the key is sent:
+// 'bearer' (default), 'api-key' (Azure) or 'none' (local servers).
+export function openaiBackend({ model, baseUrl, keyVar, getKey, auth = 'bearer', headers: extra = {} }) {
   if (!model) throw new Error('Choose a model for the built-in agent in Settings.');
   const root = (baseUrl || 'https://api.openai.com/v1').replace(/\/+$/, '');
   return {
@@ -16,20 +22,33 @@ export function openaiBackend({ model, baseUrl, keyVar }) {
     pendingToolCalls: message => message?.role === 'assistant' && Array.isArray(message.tool_calls) ? message.tool_calls.map(call => call.id) : [],
 
     async turn({ system, tools, messages, onText, onThinking, onToolStart, signal }) {
-      const key = process.env[keyVar || 'OPENAI_API_KEY'];
+      const key = auth === 'none' ? '' : getKey ? getKey() : process.env[keyVar || 'OPENAI_API_KEY'];
+      // A connection without its key stops here, rather than sending the request unauthenticated.
+      if (getKey && auth !== 'none' && !key) throw new Error('No key is set for this connection. Add one under Models.');
+      const credential = !key ? {} : auth === 'api-key' ? { 'api-key': key } : { authorization: 'Bearer ' + key };
       const body = {
         model, stream: true, stream_options: { include_usage: true },
         messages: [{ role: 'system', content: system }, ...messages],
         ...(tools.length ? { tools: tools.map(tool => ({ type: 'function', function: { name: tool.name, description: tool.description, parameters: tool.schema } })) } : {})
       };
-      const response = await postStream(root + '/chat/completions', { headers: key ? { authorization: 'Bearer ' + key } : {}, body, signal });
-      let text = '', finish = null;
+      const hide = message => redact(message, key);
+      const response = await postStream(root + '/chat/completions', { headers: { ...extra, ...credential }, body, signal, scrub: hide });
+      let text = '', finish = null, finished = false, seen = 0;
       const calls = [], usage = { inputTokens: 0, outputTokens: 0 };
-      for await (const data of sseEvents(response)) {
-        if (data === '[DONE]') break;
+      // A tool name can arrive in pieces, so a call is announced once its
+      // arguments begin, another call starts, or the stream ends.
+      const begin = (call, index) => {
+        if (call.started || !call.name) return;
+        call.started = true;
+        call.id ||= 'call_' + Date.now().toString(36) + index;
+        onToolStart?.(call.id, call.name);
+      };
+      for await (const data of events(response, hide)) {
+        if (data === '[DONE]') { finished = true; break; }
         let event;
         try { event = JSON.parse(data); } catch { continue; }
-        if (event.error) throw new Error('The model API reported an error: ' + (event.error.message || 'unknown'));
+        seen++;
+        if (event.error) throw new Error('The model API reported an error: ' + hide(event.error.message || 'unknown'));
         if (event.usage) { usage.inputTokens = event.usage.prompt_tokens || 0; usage.outputTokens = event.usage.completion_tokens || 0; }
         const choice = event.choices?.[0];
         if (!choice) continue;
@@ -39,13 +58,18 @@ export function openaiBackend({ model, baseUrl, keyVar }) {
         if (typeof reasoning === 'string' && reasoning) onThinking?.(1, reasoning);
         for (const part of delta.tool_calls || []) {
           const index = part.index ?? calls.length;
+          calls.forEach((other, at) => { if (other && at !== index) begin(other, at); });
           const call = calls[index] ??= { id: '', name: '', args: '' };
           if (part.id) call.id = part.id;
-          if (part.function?.name) { call.name += part.function.name; if (call.id) onToolStart?.(call.id, call.name); }
-          if (part.function?.arguments) call.args += part.function.arguments;
+          if (part.function?.name) call.name += part.function.name;
+          if (part.function?.arguments) { call.args += part.function.arguments; begin(call, index); }
         }
-        if (choice.finish_reason) finish = choice.finish_reason;
+        if (choice.finish_reason) { finish = choice.finish_reason; finished = true; }
       }
+      // A reply that stops without saying it is complete may be cut short, and a cut-off tool call must not run.
+      if (!seen) throw new Error('The model API sent an empty reply.');
+      if (!finished) throw new Error('The model API closed the stream before finishing its reply.');
+      calls.forEach((call, index) => { if (call) begin(call, index); });
       const made = calls.filter(Boolean).map((call, index) => ({ ...call, id: call.id || 'call_' + Date.now().toString(36) + index }));
       const toolCalls = made.map(call => {
         let input = {}, invalid = false;
@@ -59,4 +83,22 @@ export function openaiBackend({ model, baseUrl, keyVar }) {
         stop: toolCalls.length ? (finish === 'length' ? 'max_tokens' : 'tools') : finish === 'length' ? 'max_tokens' : finish === 'content_filter' ? 'refusal' : 'end' };
     }
   };
+}
+
+// Events of one reply. Some services answer a streaming request with a plain
+// JSON body: an error, or the whole completion at once. Both are handled here.
+async function* events(response, hide) {
+  if (!/json/i.test(response.headers.get('content-type') || '') || /event-stream/i.test(response.headers.get('content-type'))) {
+    yield* sseEvents(response);
+    return;
+  }
+  const raw = await response.text();
+  let data = null;
+  try { data = JSON.parse(raw); } catch { /* not JSON */ }
+  if (!data) throw new Error(raw.trim() ? 'The model API answered with something that is not a chat reply: ' + hide(raw).slice(0, 200) : 'The model API sent an empty reply.');
+  if (data.error) throw new Error('The model API reported an error: ' + hide(typeof data.error === 'string' ? data.error : data.error.message || 'unknown'));
+  const choice = data.choices?.[0];
+  if (!choice?.message) throw new Error('The model API answered with something that is not a chat reply.');
+  yield JSON.stringify({ choices: [{ index: 0, delta: choice.message, finish_reason: choice.finish_reason || 'stop' }], usage: data.usage });
+  yield '[DONE]';
 }
