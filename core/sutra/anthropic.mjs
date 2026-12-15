@@ -1,4 +1,5 @@
 import { run } from '../proc.mjs';
+import { redact } from '../secrets.mjs';
 import { postStream, sseEvents } from '../sse.mjs';
 import { which } from '../util.mjs';
 
@@ -10,9 +11,14 @@ const ADAPTIVE = /claude-(fable|mythos|opus-(5|4-[6-9])|sonnet-(5|4-6)|haiku-5)/
 // Models where a declined request can be re-run on a fallback model by the API.
 const FALLBACK = /^claude-(fable-5-[12]|opus-5(-5)?|sonnet-5-5)$/;
 
-async function credentials(keyVar) {
-  const key = process.env[keyVar || 'ANTHROPIC_API_KEY'];
+// `getKey` supplies a key from the app's saved keys; without it the key comes
+// from the environment. `ambient` allows the CLI sign-in and auth token as a
+// fallback, which must only ever be sent to Anthropic itself.
+async function credentials({ keyVar, getKey, ambient = true, auth }) {
+  if (auth === 'none') return {};
+  const key = getKey ? getKey() : process.env[keyVar || 'ANTHROPIC_API_KEY'];
   if (key) return { 'x-api-key': key };
+  if (!ambient) throw new Error('No key is set for this service. The Anthropic sign-in is only used for api.anthropic.com.' + (getKey ? ' Add a key under Models.' : ' Set ' + (keyVar || 'ANTHROPIC_API_KEY') + '.'));
   if (process.env.ANTHROPIC_AUTH_TOKEN) return { authorization: 'Bearer ' + process.env.ANTHROPIC_AUTH_TOKEN };
   const ant = which('ant');
   if (ant) {
@@ -23,15 +29,43 @@ async function credentials(keyVar) {
   throw new Error('No Anthropic credentials found. Run `ant auth login`, or set ANTHROPIC_API_KEY, then restart AgentSutra.');
 }
 
+const rootOf = baseUrl => (baseUrl || FIRST_PARTY).replace(/\/+$/, '');
+
 export function anthropicAvailable(settings) {
-  return !!(process.env[settings.keyVar || 'ANTHROPIC_API_KEY'] || process.env.ANTHROPIC_AUTH_TOKEN || which('ant'));
+  const ambient = rootOf(settings.baseUrl) === FIRST_PARTY && (process.env.ANTHROPIC_AUTH_TOKEN || which('ant'));
+  return !!(process.env[settings.keyVar || 'ANTHROPIC_API_KEY'] || ambient);
+}
+
+// The request body and extra headers for one turn. The first-party host gets
+// everything. Other hosts get no refusal fallback, and a model that is not a
+// Claude model also gets none of the Claude-only fields, which strict
+// compatible services reject.
+export function requestFor({ name, root, system, tools, messages }) {
+  const claude = root === FIRST_PARTY || name.startsWith('claude-');
+  const headers = {};
+  const body = {
+    model: name, max_tokens: 64000, stream: true,
+    ...(claude ? { cache_control: { type: 'ephemeral' } } : {}),
+    system: [{ type: 'text', text: system }],
+    tools: tools.map(tool => ({ name: tool.name, description: tool.description, input_schema: tool.schema, ...(claude ? { eager_input_streaming: true } : {}) })),
+    messages
+  };
+  if (claude && ADAPTIVE.test(name)) {
+    body.thinking = { type: 'adaptive', display: 'summarized' };
+    body.output_config = { effort: 'high' };
+  }
+  if (root === FIRST_PARTY && FALLBACK.test(name)) {
+    headers['anthropic-beta'] = 'server-side-fallback-2026-07-01';
+    body.fallbacks = 'default';
+  }
+  return { body, headers };
 }
 
 // Claude through the Messages API, streamed. The assistant message is rebuilt
 // block by block and returned unchanged so thinking blocks replay correctly.
-export function anthropicBackend({ model, baseUrl, keyVar }) {
+export function anthropicBackend({ model, baseUrl, keyVar, getKey, auth, headers: extra = {} }) {
   const name = model || DEFAULT_MODEL;
-  const root = (baseUrl || FIRST_PARTY).replace(/\/+$/, '');
+  const root = rootOf(baseUrl);
   return {
     api: 'anthropic', model: name,
     userMessage: text => ({ role: 'user', content: text }),
@@ -44,23 +78,11 @@ export function anthropicBackend({ model, baseUrl, keyVar }) {
     },
 
     async turn({ system, tools, messages, onText, onThinking, onToolStart, signal }) {
-      const headers = { 'anthropic-version': API_VERSION, ...(await credentials(keyVar)) };
-      const body = {
-        model: name, max_tokens: 64000, stream: true,
-        cache_control: { type: 'ephemeral' },
-        system: [{ type: 'text', text: system }],
-        tools: tools.map(tool => ({ name: tool.name, description: tool.description, input_schema: tool.schema, eager_input_streaming: true })),
-        messages
-      };
-      if (ADAPTIVE.test(name)) {
-        body.thinking = { type: 'adaptive', display: 'summarized' };
-        body.output_config = { effort: 'high' };
-      }
-      if (root === FIRST_PARTY && FALLBACK.test(name)) {
-        headers['anthropic-beta'] = 'server-side-fallback-2026-07-01';
-        body.fallbacks = 'default';
-      }
-      const response = await postStream(root + '/v1/messages', { headers, body, signal });
+      const sent = await credentials({ keyVar, getKey, auth, ambient: root === FIRST_PARTY });
+      const { body, headers: more } = requestFor({ name, root, system, tools, messages });
+      const headers = { ...extra, 'anthropic-version': API_VERSION, ...sent, ...more };
+      const secrets = Object.values(sent).map(value => value.replace(/^Bearer /, ''));
+      const response = await postStream(root + '/v1/messages', { headers, body, signal, scrub: text => redact(text, ...secrets) });
 
       const blocks = [], partial = new Map();
       const usage = { inputTokens: 0, outputTokens: 0 };
@@ -97,7 +119,7 @@ export function anthropicBackend({ model, baseUrl, keyVar }) {
             if (event.usage?.output_tokens != null) usage.outputTokens = event.usage.output_tokens;
             break;
           case 'error':
-            throw new Error('The model API reported an error: ' + (event.error?.message || 'unknown'));
+            throw new Error('The model API reported an error: ' + redact(event.error?.message || 'unknown', ...secrets));
           default: break;
         }
       }
