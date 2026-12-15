@@ -1,1 +1,62 @@
-/* Styles for the models view. */
+/* Styles for the models view. Everything here is prefixed mdl- and uses the tokens from styles.css. */
+.mdl-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.mdl-link { background: none; border: 0; padding: 0; color: var(--accent); text-decoration: underline; cursor: pointer; font: inherit; }
+
+/* picker */
+.mdl-picker { display: grid; gap: 6px; }
+.mdl-search { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 8px; padding: 4px 0 10px; background: var(--panel); color: var(--muted); }
+.mdl-search .input { flex: 1; }
+.mdl-group { margin: 14px 0 6px; font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--faint); }
+.mdl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 6px; }
+.mdl-choice { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 8px 10px; text-align: left; border: 1px solid var(--line); border-radius: 7px; background: var(--raised); color: var(--text); cursor: pointer; }
+.mdl-choice:hover { background: var(--hover); border-color: var(--line-strong); }
+.mdl-choice-text { display: grid; min-width: 0; }
+.mdl-choice-text strong { font-weight: 550; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mdl-choice-text .small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* form */
+.mdl-form { gap: 16px; padding-top: 8px; }
+.mdl-note { display: flex; gap: 8px; align-items: flex-start; margin: 0; padding: 9px 12px; border-radius: 8px; background: var(--raised); color: var(--muted); font-size: 13px; }
+.mdl-note .icon { margin-top: 2px; color: var(--accent); }
+.mdl-warn { display: flex; gap: 8px; align-items: flex-start; margin: -6px 0 0; padding: 9px 12px; border-radius: 8px; font-size: 13px;
+  color: var(--warn); background: var(--warn-soft); border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent); }
+.mdl-warn .icon { margin-top: 2px; } .mdl-warn code { color: inherit; }
+.mdl-key { display: grid; gap: 8px; }
+.mdl-key-head { display: flex; justify-content: space-between; align-items: baseline; font-size: 13px; }
+.mdl-key-head a { font-weight: 400; font-size: 13px; }
+.mdl-key .hint { margin: 0; }
+.mdl-suggest { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; margin-top: -8px; }
+.mdl-tag { border: 1px solid var(--line); cursor: pointer; font: 11px var(--mono); }
+.mdl-tag:hover { background: var(--hover); color: var(--text); }
+.mdl-tag.on { background: var(--accent-soft); border-color: var(--accent); color: var(--text); }
+.mdl-advanced summary { cursor: pointer; color: var(--muted); font-size: 13px; padding: 2px 0; }
+.mdl-advanced summary:hover { color: var(--text); }
+.mdl-advanced[open] summary { margin-bottom: 12px; }
+.mdl-advanced select.input { height: 32px; }
+
+/* cards */
+.mdl-facts { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 13px; min-width: 0; }
+.mdl-facts > * { min-width: 0; overflow-wrap: anywhere; }
+.mdl-keyline { color: var(--muted); } .mdl-keyline.none { color: var(--warn); }
+.mdl-result { display: flex; gap: 8px; align-items: flex-start; padding: 8px 10px; margin-top: 4px; border-radius: 7px; font-size: 13px; overflow-wrap: anywhere; }
+.mdl-result .icon { margin-top: 2px; flex: none; }
+.mdl-result.ok { color: var(--text); background: color-mix(in srgb, var(--ok) 10%, transparent); border: 1px solid color-mix(in srgb, var(--ok) 30%, transparent); } .mdl-result.ok .icon { color: var(--ok); }
+.mdl-result.bad { color: var(--bad); background: var(--bad-soft); border: 1px solid color-mix(in srgb, var(--bad) 30%, transparent); }
+.mdl-result.soft { color: var(--text); background: var(--warn-soft); border: 1px solid color-mix(in srgb, var(--warn) 30%, transparent); } .mdl-result.soft .icon { color: var(--warn); }
+.mdl-result .tags { margin-top: 6px; }
+.mdl-card .card-actions { flex-wrap: wrap; justify-content: flex-end; }
+
+/* memory and skills */
+.mdl-notes { margin-top: 40px; padding-top: 24px; border-top: 1px solid var(--line); }
+.mdl-notes h2 { margin-bottom: 4px; }
+.mdl-notes .form { margin-top: 14px; max-width: 680px; }
+.mdl-notes textarea { min-height: 140px; font-size: 13px; }
+.mdl-skills { margin-top: 22px; max-width: 680px; }
+.mdl-skills h3 { font-size: 13px; font-weight: 600; margin-bottom: 4px; }
+.mdl-path { display: block; margin-top: 2px; font-size: 12px; color: var(--muted); background: none; border: 0; padding: 0; overflow-wrap: anywhere; }
+
+@media (max-width: 760px) {
+  .mdl-grid { grid-template-columns: 1fr 1fr; }
+  .mdl-card .card-actions { justify-content: flex-start; }
+}
+@media (max-width: 420px) { .mdl-grid { grid-template-columns: 1fr; } }

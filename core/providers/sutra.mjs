@@ -5,6 +5,8 @@ import { DEFAULT_MODEL, anthropicAvailable, anthropicBackend } from '../sutra/an
 import { openaiAvailable, openaiBackend } from '../sutra/openai.mjs';
 import { TOOLS, createToolbox, validateInput } from '../sutra/tools.mjs';
 import { clip, newId, writeAtomic } from '../util.mjs';
+import { extraHeaders, resolveKey } from '../models.mjs';
+import { createSecrets, redact } from '../secrets.mjs';
 
 const READ_ONLY = new Set(['read_file', 'list_files', 'search']);
 const EDITS = new Set(['write_file', 'edit_file']);
@@ -27,7 +29,7 @@ function readCapped(path, max = 16000) {
 
 // Skills are folders with a SKILL.md. Only names and descriptions go into the
 // prompt; the agent reads the file when a skill is relevant.
-function findSkills(dirs) {
+export function findSkills(dirs) {
   const skills = [];
   for (const dir of dirs) {
     let names;
@@ -66,9 +68,13 @@ function systemPrompt({ cwd, home, mode }) {
   return parts.join('\n\n');
 }
 
-// The built-in agent: a model API, a tool loop and the user's approval.
-export function openSutra(ctx) {
+// The built-in agent: a model API, a tool loop and the user's approval. A
+// provider made from a model connection (see core/models.mjs) brings its own
+// service, model and key; the plain "Sutra" agent uses settings.sutra.
+export function openSutra(ctx, definition) {
   const { emit, cwd, home } = ctx;
+  const secrets = createSecrets(home);
+  let secret = '';   // the key of the request being built, for hiding it in errors
   const historyPath = join(ctx.dataDir, 'sutra-history.json');
   const toolbox = createToolbox({ cwd, home });
   const run = newId();
@@ -77,18 +83,37 @@ export function openSutra(ctx) {
   let history = null, controller = null, backend = null, connected = false;
 
   function load() {
-    if (history) return;
-    if (existsSync(historyPath)) {
-      try { history = JSON.parse(readFileSync(historyPath, 'utf8')); } catch { history = null; }
+    if (history || !existsSync(historyPath)) return;
+    try { history = JSON.parse(readFileSync(historyPath, 'utf8')); } catch { history = null; }
+  }
+
+  // Everything one request needs is read here, together: address, API format, key
+  // style and key. A session on a connection looks the connection up again every
+  // time, so an edited, turned-off or removed connection takes effect at once and a
+  // key can only be sent to the address it is saved with.
+  function bind() {
+    let config = ctx.settings.sutra || {}, connection = null;
+    if (definition?.connectionId) {
+      connection = (ctx.settings.models || []).find(entry => entry.id === definition.connectionId);
+      if (!connection) throw new Error('This model connection was removed, so this session cannot continue. Start a new session with another agent.');
+      if (connection.enabled === false) throw new Error('This model connection is turned off under Models. Turn it on there to continue, or start a new session with another agent.');
+      config = connection;
     }
-    const config = ctx.settings.sutra || {};
     const api = config.api === 'openai' ? 'openai' : 'anthropic';
+    if (connection && history && history.api !== api) {
+      throw new Error('This conversation started on the ' + (history.api === 'openai' ? 'OpenAI' : 'Anthropic') + '-format API and stays on it, but the connection now uses the ' + (api === 'openai' ? 'OpenAI' : 'Anthropic') + ' format. Start a new session to use the new setting.');
+    }
     // A conversation stays on the API it started with, and its prompt and tool
     // list stay frozen, so earlier turns replay exactly as the model saw them.
     if (!history || history.api !== api) history = { api, system: systemPrompt({ cwd, home, mode: ctx.session.mode }), tools: null, messages: [] };
     const model = ctx.session.model || config.model;
-    backend = api === 'openai' ? openaiBackend({ ...config, model }) : anthropicBackend({ ...config, model });
-    emit.model(backend.model);
+    let options = { ...config, model };
+    if (connection) {
+      const { key } = resolveKey(connection, secrets);
+      secret = key;
+      options = { model, baseUrl: connection.baseUrl, keyVar: connection.keyVar, auth: connection.auth, headers: extraHeaders(connection), getKey: () => key };
+    }
+    backend = api === 'openai' ? openaiBackend(options) : anthropicBackend(options);
   }
   const save = () => writeAtomic(historyPath, JSON.stringify(history));
 
@@ -156,6 +181,16 @@ export function openSutra(ctx) {
     }
   }
 
+  // A service can echo the key it rejected in its error message. That message
+  // is shown in the transcript, so the key is removed before it leaves here.
+  async function guarded(turn) {
+    try { return await turn(); } catch (error) {
+      const hidden = redact(error.message, secret);
+      if (hidden !== error.message) throw new Error(hidden);
+      throw error;
+    }
+  }
+
   // If a turn was cut off after the model asked for tools, answer those calls
   // so the saved conversation is still valid for the next request.
   function repair() {
@@ -167,6 +202,8 @@ export function openSutra(ctx) {
   return {
     async send(text) {
       load();
+      bind();
+      emit.model(backend.model);
       await connect();
       repair();
       controller = new AbortController();
@@ -176,9 +213,10 @@ export function openSutra(ctx) {
       const usage = { inputTokens: 0, outputTokens: 0 };
       try {
         for (let step = 0; step < MAX_STEPS; step++) {
+          if (step) bind();
           const prefix = run + ':' + history.messages.length + ':';
           const open = new Set();
-          const result = await backend.turn({
+          const result = await guarded(() => backend.turn({
             system: history.system, tools: history.tools, messages: history.messages, signal,
             onText: (index, delta) => { open.add(prefix + index); emit.text(prefix + index, delta); },
             onThinking: (index, delta) => { open.add(prefix + 't' + index); emit.thinking(prefix + 't' + index, delta); },
@@ -186,7 +224,7 @@ export function openSutra(ctx) {
               const tool = history.tools.find(entry => entry.name === name);
               emit.tool({ id, name, kind: tool?.kind || 'other', title: tool?.kind === 'mcp' ? tool.server + ' · ' + tool.tool : name, status: 'pending' });
             }
-          });
+          }));
           for (const id of open) emit.done(id);
           usage.inputTokens += result.usage.inputTokens;
           usage.outputTokens += result.usage.outputTokens;

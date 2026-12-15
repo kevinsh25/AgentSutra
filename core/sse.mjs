@@ -16,12 +16,15 @@ export async function* sseEvents(response) {
   if (tail) yield tail;
 }
 
-// POST JSON and retry the failures that are worth retrying.
-export async function postStream(url, { headers, body, signal, retries = 2 }) {
+// POST JSON and retry the failures that are worth retrying. Redirects are
+// never followed, because the request carries a key and the new address is not
+// the one it was saved for. `scrub` removes secrets from an error body before
+// it is cut down, so a key cannot be left half-hidden at the cut.
+export async function postStream(url, { headers, body, signal, retries = 2, scrub = text => text }) {
   for (let attempt = 0; ; attempt++) {
     let response;
     try {
-      response = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body), signal });
+      response = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body), signal, redirect: 'manual' });
     } catch (error) {
       if (signal?.aborted) throw error;
       if (attempt >= retries) throw new Error('Could not reach ' + new URL(url).host + ': ' + (error.cause?.message || error.message));
@@ -29,9 +32,13 @@ export async function postStream(url, { headers, body, signal, retries = 2 }) {
       continue;
     }
     if (response.ok) return response;
+    if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
+      throw new Error(new URL(url).host + ' redirected the request, so it was not followed. Use the address the service documents as its base URL.');
+    }
     const text = await response.text().catch(() => '');
-    let message = text.slice(0, 600);
+    let message = text;
     try { const parsed = JSON.parse(text); message = parsed.error?.message || parsed.message || message; } catch { /* plain text */ }
+    message = scrub(String(message)).slice(0, 600);
     const retryable = response.status === 429 || response.status === 408 || response.status >= 500;
     if (!retryable || attempt >= retries) {
       const hint = response.status === 401 ? ' Check the API key.' : response.status === 429 ? ' The provider is rate limiting this key.' : '';
