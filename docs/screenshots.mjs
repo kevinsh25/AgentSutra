@@ -66,7 +66,18 @@ await page.waitForFunction(() => !/measuring/i.test(document.querySelector('.das
 await page.waitForTimeout(600);
 await page.screenshot({ path: join(here, 'dashboard.png') });
 
+// A few model connections. The keys are made up and stay in the throwaway data folder.
+for (const [preset, model, key] of [['openrouter', 'anthropic/claude-sonnet-5.5', 'sk-or-demo-0000'], ['deepseek', 'deepseek-chat', 'sk-demo-0000'],
+  ['moonshot', 'kimi-k2', null], ['ollama', 'qwen3-coder', null], ['cloudflare', '@cf/meta/llama-4-scout', null]]) {
+  const connection = await api('POST', 'models', { preset, model });
+  if (key) await api('PUT', 'models/' + connection.id + '/key', { key });
+}
+await page.goto(root + '#/models');
+await page.waitForSelector('text=Memory and skills');
+await page.waitForTimeout(500);
+await page.screenshot({ path: join(here, 'models.png') });
+
 await browser.close();
 await app.close();
 rmSync(scratch, { recursive: true, force: true });
-console.log('Wrote docs/session.png, docs/compare.png and docs/dashboard.png');
+console.log('Wrote docs/session.png, docs/compare.png, docs/dashboard.png and docs/models.png');

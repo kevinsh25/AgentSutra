@@ -20,10 +20,11 @@ Nothing needs installing: there are no package dependencies and no build step. T
 | `core/hub.mjs` | Sessions, transcripts, approvals, worktrees and the event stream |
 | `core/routes/`, `core/dashboard.mjs` | API routes kept out of `server.mjs`, and the dashboard's session buckets, folder sizes and cleanup |
 | `core/providers/` | One driver per kind of agent: `claude`, `codex`, `acp`, `sutra` |
-| `core/sutra/` | The built-in agent's model backends and tools |
+| `core/sutra/` | The built-in agent's model backends and tools, and `catalog.mjs`, the list of model services |
+| `core/models.mjs`, `core/secrets.mjs` | Model connections: validation, key lookup, the connection test, and the saved-key file |
 | `web/` | The interface: plain ES modules with Preact and htm, served as they are |
 | `desktop/` | The Electron app. It has its own `package.json`; nothing outside it depends on Electron |
-| `test/` | `server`, `drivers`, `sutra`, `units`, `dashboard`, `desktop-env` and `cli` suites |
+| `test/` | `server`, `drivers`, `sutra`, `units`, `dashboard`, `models`, `models-security`, `desktop-env` and `cli` suites |
 
 A driver receives a context and returns `send`, `interrupt` and `close`. It reports what happens through `emit` (text, thinking, tool calls, plans, usage) and asks the user through `requestPermission`. Adding an agent that speaks ACP needs no code: add its command under **Agents**, or a preset in `core/providers/index.mjs`.
 

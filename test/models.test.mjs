@@ -152,7 +152,7 @@ test('a connection says exactly what is missing, and unavailable ones cannot sta
   assert.equal(cloudflare.reason, 'Replace {account_id} in the base URL');
   const gateway = await kit.call('POST', 'models', { preset: 'cloudflare-gateway', model: 'x' });
   assert.equal(gateway.reason, 'Replace {account_id} and {gateway_id} in the base URL');
-  const nothing = await kit.call('POST', 'models', { preset: 'meta', model: 'x' });
+  const nothing = await kit.call('POST', 'models', { preset: 'custom-openai', model: 'x' });
   assert.equal(nothing.reason, 'Add a base URL');
   const noModel = await connect({ model: '' });
   assert.equal(noModel.reason, 'Choose a model');
