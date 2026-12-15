@@ -36,7 +36,8 @@ Prefer a window of its own? The same app runs as a [desktop app](#desktop-app) w
 - **Shared MCP servers.** Define your Model Context Protocol servers once. Every agent session gets them through a launcher that reads secrets from your environment, so keys never enter a settings file.
 - **Notifications.** Opt in under Settings to be told when a session needs approval, or finishes while you are looking elsewhere. Nothing asks for permission until you turn it on.
 - **Automations.** Run a prompt on a schedule, every few minutes or daily at a set time, while the app is open. Each run is a normal session you can read and continue.
-- **A built-in agent.** *Sutra* needs no other CLI. It calls the Claude API, or any OpenAI-compatible endpoint such as a local Ollama server, with file, search and shell tools, MCP tools, saved memory and skills.
+- **Any model, with your own key.** Connect OpenRouter, OpenAI, Gemini, DeepSeek, Kimi, Qwen, Cloudflare, a local Ollama server or any of about fifty services under **Models**. Each connection becomes an agent you can run and compare like the others.
+- **A built-in agent.** *Sutra* needs no other CLI. It runs those connections, and the Claude API, with file, search and shell tools, MCP tools, saved memory and skills.
 - **Yours to inspect.** Sessions are plain JSON files in `~/.agentsutra`. The server listens on loopback only and requires the launch token.
 
 ![A session with a plan, tool calls and the approved edit on the left, and the changes panel with a diff and merge button on the right.](docs/session.png)
@@ -59,6 +60,7 @@ Two cleanup buttons remove merged worktrees and leftover folders. They only ever
 | opencode, Goose, Hermes | Agent Client Protocol | Per tool | Presets, not yet run against the real tools |
 | Any ACP agent | Your command | Per tool | Add it under **Agents** |
 | Sutra (built in) | Claude API or an OpenAI-compatible API | Per tool, with diffs | Tested against local API stand-ins. Not yet run against a live API |
+| A model connection | Sutra, through the service's OpenAI-format or Anthropic-format API | Per tool, with diffs | Same as Sutra. No service in the catalogue has been called live yet |
 
 If a preset does not work with your version of a tool, please [open an issue](https://github.com/kevinsh25/AgentSutra/issues/new/choose) with the version number.
 
@@ -73,16 +75,36 @@ If a preset does not work with your version of a tool, please [open an issue](ht
 
 ### The built-in agent
 
-Sutra reads its credentials from your environment and never stores them.
+On its own, Sutra uses the Claude API and reads its credentials from your environment.
 
 ```sh
 ant auth login            # or: export ANTHROPIC_API_KEY=...
 node agentsutra.mjs ui
 ```
 
-With the Claude API it uses `claude-opus-5-5` by default, with adaptive thinking and prompt caching. On the first-party API it also turns on server-side refusal fallbacks, so a request the model declines can be retried by the API on another model. Change the model, or switch to an OpenAI-compatible endpoint with a base URL, under **Agents → Sutra**.
+With the Claude API it uses `claude-opus-5-5` by default, with adaptive thinking and prompt caching. On the first-party API it also turns on server-side refusal fallbacks, so a request the model declines can be retried by the API on another model. Change the model under **Agents → Sutra**. To use another service, add a connection under **Models**. The `ant` sign-in and `ANTHROPIC_AUTH_TOKEN` are only ever sent to `https://api.anthropic.com`.
 
 Notes saved with its `remember` tool go to `~/.agentsutra/memory.md`. Skills are folders with a `SKILL.md`, read from `~/.agentsutra/skills`, `.agentsutra/skills` and `.claude/skills` in the project. A project's `AGENTS.md` or `CLAUDE.md` is included in its instructions.
+
+## Models
+
+![The Models page with five connections: two ready with saved keys, one local server, one missing a key and one with an address to complete.](docs/models.png)
+
+**Models → Add a model** lists the services AgentSutra knows the address of. Pick one, paste your key, name a model, and it appears in **New session** as its own agent, for example "DeepSeek · deepseek-chat". Put several in one comparison run to see different models attempt the same task.
+
+| Group | Services |
+| --- | --- |
+| Model makers | Anthropic, OpenAI, Google Gemini, xAI, Meta (Muse Spark and the Llama API), Mistral, DeepSeek, Cohere, Perplexity |
+| Gateways | OpenRouter, Vercel AI Gateway, Cloudflare AI Gateway, OpenCode Zen, Requesty, AIHubMix, GitHub Models, Hugging Face |
+| Hosted open models | Groq, Cerebras, Together, Fireworks, DeepInfra, SambaNova, NVIDIA, Hyperbolic, Venice, Chutes, Featherless |
+| Cloud platforms | Cloudflare Workers AI, Azure OpenAI, Amazon Bedrock, DigitalOcean |
+| China | Moonshot (Kimi), Zhipu (GLM), Alibaba (Qwen), MiniMax, Volcengine (Doubao), Baidu, Tencent, SiliconFlow, StepFun, 01.AI, iFlytek, Baichuan, ModelScope |
+| On your machine | Ollama, LM Studio, llama.cpp, vLLM, Jan, LiteLLM |
+| Other | Any service with an OpenAI-compatible or Anthropic-compatible API |
+
+A key you paste is saved in `~/.agentsutra/secrets.json`, readable only by your user account. It is never sent back to the browser, never written to a transcript or log, and only sent to the address it was saved for. If you would rather not save it, leave the field empty and set the environment variable the form names. **Test** checks the key and lists the service's models.
+
+The addresses come from each service's documentation and none has been called from here yet, so expect to correct some. Every address is editable. Details are in [the models guide](docs/models.md).
 
 ## Desktop app
 
@@ -104,7 +126,7 @@ The web app can also be installed from the browser as a standalone window (Chrom
 - The app serves `127.0.0.1` only. The link printed at startup carries a random token, which becomes an `HttpOnly` cookie. Requests without it, from another site, or addressed to another host name are refused.
 - Agents run with your operating system permissions, exactly as they do in a terminal. A worktree protects your checkout from half-finished edits. It is not a sandbox.
 - *Full access* removes every prompt. Use it for work you would be comfortable running unattended.
-- API keys and MCP secrets are read from environment variables when a process starts. AgentSutra stores variable names, never values.
+- MCP secrets are read from environment variables when a process starts; only the variable names are stored. Model keys can come from environment variables too, or be saved in `~/.agentsutra/secrets.json`, which is not encrypted and is readable only by your user account.
 
 Read [SECURITY.md](SECURITY.md) for the full model and how to report a problem.
 
@@ -128,6 +150,7 @@ See the [client guide](CLIENT_INSTALLATION_GUIDE.md) for manifest details. The a
 ## Known limits
 
 - The app has been developed and tested on Linux. macOS runs the same test suite in CI. Windows runs it without blocking, and has not been used by hand yet.
+- No model service in the catalogue has been called live. Addresses and model names are taken from documentation, and a model that cannot call tools can answer but not edit files.
 - Automations run only while the app is running. A run that was due while it was closed is skipped.
 - A worktree starts from the last commit, so uncommitted changes in your project are not visible to the session. The app tells you when that applies.
 - Codex cannot ask for approval when driven this way, so *Ask first* and *Auto-edit* both mean "write inside the workspace".
@@ -138,7 +161,7 @@ See the [client guide](CLIENT_INSTALLATION_GUIDE.md) for manifest details. The a
 ## Project
 
 - [Roadmap](ROADMAP.md) and [release notes](CHANGELOG.md)
-- Guides: [dashboard](docs/dashboard.md) and [desktop app](docs/desktop.md)
+- Guides: [dashboard](docs/dashboard.md), [models and keys](docs/models.md) and [desktop app](docs/desktop.md)
 - [Contributing](CONTRIBUTING.md): the whole test suite runs offline with `npm test`
 - [Third-party notices](THIRD_PARTY_NOTICES.md) for the two small libraries bundled with the web interface
 
