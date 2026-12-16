@@ -2,6 +2,7 @@ import { mkdirSync, realpathSync } from 'node:fs';
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { resolveAttachments } from './attachments.mjs';
 import { createChecks, parseCheck } from './checks.mjs';
+import { createCommands } from './commands.mjs';
 import { createComments } from './comments.mjs';
 import * as git from './git.mjs';
 import { enabledServers } from './mcp.mjs';
@@ -66,6 +67,7 @@ export function createHub({ store, providers }) {
     broadcast({ type: 'session', session: session.meta });
   }
   const checks = createChecks({ store, touch });
+  const commands = createCommands({ store, get, leaving, broadcast });   // typed by a person in the commands panel; see core/commands.mjs
   function project(id) {
     const found = store.state.projects.find(p => p.id === id);
     if (!found) throw new HttpError(404, 'That project no longer exists.');
@@ -422,7 +424,7 @@ export function createHub({ store, providers }) {
     session.queue.length = 0;
     cancelPermissions(session);
     try {
-      await Promise.all([closeDriver(session), checks.stop(session)]);
+      await Promise.all([closeDriver(session), checks.stop(session), commands.stop(session)]);
       const tree = session.meta.worktree;
       if (tree && !tree.removed) await git.removeWorktree(tree.repo, tree.path, tree.branch);
     } catch (error) {
@@ -449,6 +451,7 @@ export function createHub({ store, providers }) {
     if (session.busy) throw new HttpError(409, 'Wait for the agent to finish, or stop it first.');
     // A check may be writing files at this moment; committing or merging now would take them along.
     if (action !== 'discard' && checks.running(session)) throw new HttpError(409, 'Wait for the check to finish, or stop it first.');
+    if (action !== 'discard' && commands.running(session)) throw new HttpError(409, 'Wait for the command to finish, or stop it first.');
     const tree = meta.worktree;
     const note = typeof message === 'string' && message.trim() ? message.trim().slice(0, 2000) : meta.title;
     if (tree?.removed) throw new HttpError(409, 'This session is closed because its worktree was removed.');
@@ -476,7 +479,7 @@ export function createHub({ store, providers }) {
       if (action === 'discard') {
         session.removing = true;
         try {
-          await Promise.all([closeDriver(session), checks.stop(session)]);
+          await Promise.all([closeDriver(session), checks.stop(session), commands.stop(session)]);
           await git.removeWorktree(tree.repo, tree.path, tree.merged ? null : tree.branch);
         } finally { session.removing = false; }
         touch(session, { worktree: { ...tree, removed: true }, closed: true, archived: true });
@@ -596,9 +599,14 @@ export function createHub({ store, providers }) {
     ...createPublish({ get, leaving, checks, touch, note: (session, text) => emitter(session).info(text) }),
     ...createPull({ get })
   };
+  const publish = review.publish;   // publish.mjs only knows about checks
+  review.publish = async (id, body) => {
+    if (commands.running(get(id))) throw new HttpError(409, 'Wait for the command to finish, or stop it first.');
+    return publish(id, body);
+  };
 
   return {
-    review,
+    review, commands: { start: commands.start, state: commands.state, stop: id => commands.stop(get(id)).then(() => commands.state(id)) },
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     broadcast,
     sessions: () => [...sessions.values()].map(s => s.meta),
@@ -617,7 +625,7 @@ export function createHub({ store, providers }) {
         session.stopping = true;
         if (session.busy) { session.meta.status = 'idle'; store.saveMeta(session.meta); }
         flush(session);
-        closing.push(closeDriver(session), checks.stop(session));
+        closing.push(closeDriver(session), checks.stop(session), commands.stop(session));
       }
       store.flush();
       return Promise.all(closing);

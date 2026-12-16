@@ -1,7 +1,8 @@
 import { chmodSync, existsSync, readFileSync, rmSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { agentEnv, killGroup, spawnProgram } from './proc.mjs';
-import { createSecrets, redact } from './secrets.mjs';
+import { savedKeys } from './export.mjs';
+import { redact } from './secrets.mjs';
 import { HttpError, now, record, which, writeAtomic } from './util.mjs';
 
 export const OUTPUT_LIMIT = 48000;
@@ -29,25 +30,23 @@ export function parseCheck(value) {
   return { command, args: [...args], auto, timeoutSeconds };
 }
 
+// Saved keys and the variables the model settings read keys from: none of them belongs in a stored log.
+// `cut` says the start of the text was dropped, which can leave the tail of a key there that no longer
+// matches the whole key. Drop as much as the longest key from the start in that case.
+export function hideKeys(store, text, cut = false) {
+  const keys = savedKeys(store);
+  const longest = keys.reduce((max, key) => Math.max(max, String(key).length), 0);
+  const clean = redact(text, ...keys);   // whole keys first, then the possible fragment at the start
+  return (cut ? clean.slice(longest) : clean).slice(-OUTPUT_LIMIT);
+}
+
 // Runs a project's check in a session folder and keeps the result in the session's meta and data folder.
 export function createChecks({ store, touch }) {
   const runs = new Map();   // session id -> { child, stop, gone }
 
   const outputPath = id => join(store.sessionDir(id), 'check.log');
 
-  // Saved keys and the variables the model settings read keys from: none of them belongs in a stored log.
-  // `cut` says the start of the text was dropped, which can leave the tail of a key there that no longer
-  // matches the whole key. Drop as much as the longest key from the start in that case.
-  function hidden(text, cut = false) {
-    const settings = store.state.settings;
-    const keys = createSecrets(store.root).all();
-    for (const name of [settings.sutra?.keyVar, ...(settings.models || []).map(model => model.keyVar)]) {
-      if (typeof name === 'string' && name && typeof process.env[name] === 'string') keys.push(process.env[name]);
-    }
-    const longest = keys.reduce((max, key) => Math.max(max, String(key).length), 0);
-    const clean = redact(text, ...keys);   // whole keys first, then the possible fragment at the start
-    return (cut ? clean.slice(longest) : clean).slice(-OUTPUT_LIMIT);
-  }
+  const hidden = (text, cut = false) => hideKeys(store, text, cut);
 
   // `digest` identifies the changes the check is run against, so a later reader can tell whether they are still the same.
   function start(session, check, digest) {
