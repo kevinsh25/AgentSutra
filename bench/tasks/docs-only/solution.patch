@@ -1,0 +1,24 @@
+diff --git a/README.md b/README.md
+index b1d091f..cf981c6 100644
+--- a/README.md
++++ b/README.md
+@@ -1,11 +1,14 @@
+ # Tiny server config
+ 
+-`src/config.mjs` reads the settings of a small server from environment variables.
++`src/config.mjs` reads the settings of a small server from environment variables. A variable that is not set, or is set to an empty string, takes its default.
+ 
+ ## Configuration
+ 
+-Set these before starting the server:
++| Variable | Default | Accepted values |
++| --- | --- | --- |
++| `APP_HOST` | `127.0.0.1` | Any host name or address to listen on. |
++| `APP_PORT` | `3000` | A whole number from 1 to 65535. |
++| `APP_LOG_LEVEL` | `info` | One of `debug`, `info`, `warn`, `error`. |
++| `APP_CACHE_TTL` | `60` | Seconds to keep cached entries, a number that is 0 or more. 0 turns the cache off. |
+ 
+-- `APP_DEBUG` turns on extra logging.
+-
+-(More to come.)
++A value outside these ranges makes `loadConfig` throw an error that names the variable.

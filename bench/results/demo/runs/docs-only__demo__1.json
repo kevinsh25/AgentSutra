@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "task": "docs-only",
+  "repeat": 1,
+  "agent": {
+    "id": "demo",
+    "label": "Demo agent",
+    "version": "offline",
+    "model": null
+  },
+  "mode": "auto-edit",
+  "startedAt": "2026-12-16T11:43:41.695Z",
+  "endedAt": "2026-12-16T11:43:45.735Z",
+  "durationMs": 4040,
+  "timeLimitSeconds": 600,
+  "status": "finished",
+  "check": {
+    "status": "failed",
+    "exitCode": 1,
+    "outputTail": "CHECK FAILED:\n- README.md does not mention APP_HOST.\n- README.md does not mention APP_PORT.\n- README.md does not mention APP_LOG_LEVEL.\n- README.md does not mention APP_CACHE_TTL.\n- README.md does not list the log level \"debug\".\n- README.md does not list the log level \"info\".\n- README.md does not list the log level \"warn\".\n- README.md does not list the log level \"error\".\n- README.md does not give the allowed range of APP_PORT (1 to 65535).\n- README.md does not say that APP_CACHE_TTL=0 turns the cache off.\n- README.md mentions APP_DEBUG, which src/config.mjs does not read.\n"
+  },
+  "filesChanged": 1,
+  "linesAdded": 5,
+  "linesRemoved": 0,
+  "patchSha256": "11a182858c94c9cc0d917807ce779f2ad48500271c232466775356b78a43fa5d",
+  "inputTokens": null,
+  "outputTokens": null,
+  "costUsd": null,
+  "approvalsRequested": 0,
+  "approvalsAnsweredByPerson": 0,
+  "waitedOnPersonMs": 0,
+  "error": null,
+  "platform": "linux 6.18.44-fc-v2641",
+  "node": "v22.23.5",
+  "appVersion": "2.0.0-alpha.1"
+}
