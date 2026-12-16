@@ -3,6 +3,7 @@ import { ChangesPanel } from '/diff.mjs';
 import { api, attempt, go, loadSession, useStore } from '/store.mjs';
 import { Composer, Transcript } from '/transcript.mjs';
 import { exportSession } from '/views/search.mjs';
+import { CommandsButton, CommandsPanel } from '/views/commands.mjs';
 import { CandidateActions, CheckChip, CheckOutput, ParentLine, PickButton } from '/views/candidate.mjs';
 import { Button, Confirm, Empty, Icon, ModeSelect, ProviderMark, StatusDot, tokens, useProvider } from '/ui.mjs';
 
@@ -52,6 +53,7 @@ export function SessionView({ id }) {
   const items = useSessionItems(id);
   const provider = useProvider(session?.provider);
   const [output, setOutput] = useState(false);
+  const [commands, setCommands] = useState(false);
   const [changes, setChanges] = useState(() => localStorage.getItem('sutra.changes') !== '0');
   useEffect(() => { try { localStorage.setItem('sutra.changes', changes ? '1' : '0'); } catch { /* private mode */ } }, [changes]);
   useEffect(() => {
@@ -73,6 +75,7 @@ export function SessionView({ id }) {
           <span class="spacer" />
           <${CandidateActions} session=${session} />
           <${Button} size="sm" icon="diff" kind=${changes ? 'active' : 'default'} onClick=${() => setChanges(!changes)} aria-pressed=${changes}>Changes<//>
+          <${CommandsButton} open=${commands} onClick=${() => setCommands(!commands)} />
           <${SessionMenu} session=${session} />
         </div>
         <div class="session-meta">
@@ -86,6 +89,7 @@ export function SessionView({ id }) {
         </div>
       </header>
       <${Transcript} items=${items} session=${session} />
+      ${commands && html`<${CommandsPanel} session=${session} onClose=${() => setCommands(false)} />`}
       <div class="composer-dock">
         ${session.closed ? html`<div class="notice notice-info">This session is closed because its worktree was removed. The transcript is kept for reference.</div>`
           : html`<${Composer} autofocus busy=${working} placeholder=${working ? 'Add a follow-up; it is sent when the agent finishes…' : 'Reply to ' + provider.label + '…'}
