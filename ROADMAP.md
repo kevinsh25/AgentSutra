@@ -18,7 +18,7 @@ We looked at T3 Code, Hermes Agent and its community desktop apps, Agent Orchest
 
 - **One product, not two.** The app and the [Studio beta](docs/studio.md) overlap. Bring Studio's patch selection, handoffs, review briefs with digests and per-candidate checks into the app, then retire the separate page. [The fork review and benchmark plan](docs/field-notes.md) explains why those features matter.
 - **Verify every preset.** Run full sessions with a signed-in Codex, Gemini CLI, opencode, Goose and Hermes, and with live keys for the main model services. Record the versions and fix what differs from the stand-ins.
-- **Signed desktop builds.** Sign and notarise the macOS and Windows installers, then add updates from within the app.
+- **Signed desktop builds.** In place: the workflow and the electron-builder config sign the Windows installer and sign and notarise the macOS app when the signing secrets exist ([the secret names](docs/desktop.md#signing-and-notarising)), and the app has a **Check for Updates…** item that tells you when a newer release exists. Still needed: the owner's Apple Developer ID and a Windows code-signing certificate, a first signed build to verify, and then updates that install from within the app, which needs signed builds first.
 - **Windows.** Work through the test results on Windows, then use the app by hand there.
 - **Codex approvals.** Drive Codex through its app-server protocol so it can ask before edits and commands, like the other agents.
 - **Agent CLIs on other model services.** Start Claude Code or Codex against a saved model connection, for services that offer a compatible endpoint.

@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BrowserWindow, Menu, Tray, app, dialog, ipcMain, nativeImage, screen, session, shell } from 'electron';
 import { loginShellPath } from './login-path.mjs';
+import { checkForUpdate, dueForQuietCheck, releaseUrl } from './updates.mjs';
 
 const RELEASES = 'https://github.com/kevinsh25/AgentSutra/releases';
 const assets = fileURLToPath(new URL('./assets/', import.meta.url));
@@ -48,6 +49,50 @@ const saveSoon = () => { clearTimeout(boundsTimer); boundsTimer = setTimeout(sav
 const isHttp = url => { try { return ['http:', 'https:'].includes(new URL(url).protocol); } catch { return false; } };
 const sameOrigin = url => { try { return new URL(url).origin === origin; } catch { return false; } };
 const openExternal = url => { if (isHttp(url)) shell.openExternal(url).catch(() => {}); };
+
+// ---- update check: only when asked, or once a day if the person turned it on
+const updatesPath = () => join(app.getPath('userData'), 'updates.json');
+let updateSettings = { checkOnStart: false, lastChecked: 0 }, checking = false;
+function loadUpdateSettings() {
+  try {
+    const saved = JSON.parse(readFileSync(updatesPath(), 'utf8'));
+    updateSettings = { checkOnStart: saved.checkOnStart === true, lastChecked: Number.isFinite(saved.lastChecked) ? saved.lastChecked : 0 };
+  } catch { /* first launch: off, never checked */ }
+}
+function saveUpdateSettings() {
+  try {
+    mkdirSync(app.getPath('userData'), { recursive: true });
+    writeFileSync(updatesPath(), JSON.stringify(updateSettings));
+  } catch { /* the choice just is not remembered */ }
+}
+// app.getVersion() reports Electron's own version when the app is started as `electron main.mjs`.
+function appVersion() {
+  try { return JSON.parse(readFileSync(fileURLToPath(new URL('./package.json', import.meta.url)), 'utf8')).version; } catch { return app.getVersion(); }
+}
+async function checkUpdates({ quiet }) {
+  if (checking) return;
+  checking = true;
+  const parent = win && !win.isDestroyed() && win.isVisible() ? win : undefined;
+  const say = options => dialog.showMessageBox(...(parent ? [parent] : []), { type: 'info', noLink: true, title: 'AgentSutra', ...options });
+  try {
+    if (quiet) { updateSettings.lastChecked = Date.now(); saveUpdateSettings(); }
+    const result = await checkForUpdate(appVersion());
+    if (result.newer) {
+      const { response } = await say({ buttons: ['Open release page', 'Not now'], defaultId: 0, cancelId: 1,
+        message: 'Version ' + result.release.version + ' is available.',
+        detail: 'You have ' + result.current + '. The app does not install updates itself: download the new version from its release page.' });
+      const url = releaseUrl(result.release.url);
+      if (response === 0 && url) shell.openExternal(url).catch(() => {});
+    } else if (!quiet) {
+      await say({ buttons: ['OK'], message: 'You have the latest version.', detail: 'You are running AgentSutra ' + result.current + '.' });
+    }
+  } catch (error) {
+    if (!quiet) await say({ type: 'warning', buttons: ['OK'], message: 'The check for updates could not be completed.', detail: String(error?.message || error).replace(/^./, c => c.toUpperCase()) + '.' });
+  } finally { checking = false; }
+}
+function scheduleQuietCheck() {
+  if (updateSettings.checkOnStart && dueForQuietCheck(updateSettings.lastChecked)) setTimeout(() => checkUpdates({ quiet: true }), 8000).unref();
+}
 
 function showWindow() {
   if (!win || win.isDestroyed()) return createWindow();
@@ -159,8 +204,19 @@ function createTray() {
 }
 
 function buildMenu() {
+  const updateItems = [
+    { label: 'Check for Updates…', click: () => checkUpdates({ quiet: false }) },
+    { label: 'Check for updates when the app starts', type: 'checkbox', checked: updateSettings.checkOnStart, click: item => {
+      updateSettings.checkOnStart = item.checked;
+      saveUpdateSettings();
+      buildMenu();   // both copies of the item must show the same state
+    } }
+  ];
   const template = [
-    ...(isMac ? [{ role: 'appMenu' }] : []),
+    ...(isMac ? [{ label: app.name, submenu: [
+      { role: 'about' }, { type: 'separator' }, ...updateItems, { type: 'separator' },
+      { role: 'services' }, { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' }
+    ] }] : []),
     { label: 'File', submenu: [
       { label: 'New session', accelerator: 'CmdOrCtrl+N', click: newSession },
       { type: 'separator' },
@@ -174,7 +230,8 @@ function buildMenu() {
     ] },
     { role: 'windowMenu' },
     { role: 'help', submenu: [
-      { label: 'Check for updates', click: () => openExternal(RELEASES) },
+      ...(isMac ? [] : [...updateItems, { type: 'separator' }]),
+      { label: 'AgentSutra releases', click: () => openExternal(RELEASES) },
       { label: 'AgentSutra on GitHub', click: () => openExternal('https://github.com/kevinsh25/AgentSutra') }
     ] }
   ];
@@ -248,10 +305,12 @@ async function start() {
   origin = new URL(backend.url).origin;
   backend.hub.subscribe(event => { if (['session', 'session.deleted', 'state'].includes(event.type)) refreshSoon(); });
   lockDownSession();
+  loadUpdateSettings();
   buildMenu();
   createTray();
   refreshStatus();
   createWindow();
+  scheduleQuietCheck();
 }
 
 if (!app.requestSingleInstanceLock()) {
