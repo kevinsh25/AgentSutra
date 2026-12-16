@@ -32,7 +32,8 @@ export function buildActions({ session = null, device = false } = {}) {
   const open = !session.closed;
   const live = open && working(session);
   const own = [];
-  if (session.groupId && !device) own.push({ id: 'compare', label: 'Open the comparison', words: 'group agents side by side', run: { type: 'go', path: 'g/' + session.groupId } });
+  if (session.groupId && !device) own.push(session.teamId ? { id: 'team', label: 'Open the team', words: 'lead workers group', run: { type: 'go', path: 't/' + session.teamId } }
+    : { id: 'compare', label: 'Open the comparison', words: 'group agents side by side', run: { type: 'go', path: 'g/' + session.groupId } });
   if (live) own.push({ id: 'stop', label: 'Stop the agent', words: 'interrupt cancel halt', run: { type: 'stop', id: session.id }, changes: true });
   if (!device) {
     if (open) for (const [mode, name] of MODES) if (mode !== session.mode) own.push({ id: 'mode:' + mode, label: 'Change mode to ' + name, words: 'permission approval ' + mode, run: { type: 'mode', id: session.id, mode }, changes: true });

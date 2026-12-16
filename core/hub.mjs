@@ -13,6 +13,7 @@ import { applyPatch, patchName, sha256, snapshotPatch } from './patch.mjs';
 import { createPublish, PUBLISHING } from './publish.mjs';
 import { createPull } from './pull.mjs';
 import { createPullWrite } from './pull-write.mjs';
+import { liveSecrets, redact, redactDeep } from './secrets.mjs';
 import { createTerminals } from './terminal.mjs';
 import { HttpError, clip, isDirectory, newId, now, record, slug, titleFrom } from './util.mjs';
 
@@ -97,6 +98,7 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
   // ---- transcript ---------------------------------------------------------
   function upsert(session, item, { persist = true } = {}) {
     load(session);
+    item = redactDeep(item);   // a running team's capability is never written down or sent on, see core/secrets.mjs
     let current = session.index.get(item.id);
     if (current) Object.assign(current, item);
     else {
@@ -116,6 +118,13 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     current.text = (current.text || '') + delta;
     if (session.gone) return current;
     session.dirty.add(id);
+    const keys = liveSecrets();
+    const clean = keys.length ? redact(current.text, ...keys) : current.text;
+    if (clean !== current.text) {   // a secret was completed by this piece: send the whole cleaned item instead of the piece
+      current.text = clean;
+      broadcast({ type: 'item', sessionId: session.meta.id, item: current });
+      return current;
+    }
     broadcast({ type: 'delta', sessionId: session.meta.id, id, text: delta });
     return current;
   }
@@ -271,7 +280,7 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     if (session.stopping && !redirect) {   // after "Stop and send" the rest of the queue stays, in order, behind the message
       for (const queued of session.queue.splice(0)) upsert(session, { id: queued.id, queued: false, dropped: true });
     }
-    touch(session, { status: failed ? 'error' : 'idle', pending: 0, stopped: session.stopping && !redirect || undefined, lastError: failed ? clip(failed.message, 300) : undefined,
+    touch(session, { status: failed ? 'error' : 'idle', pending: 0, stopped: session.stopping && !redirect || undefined, lastError: failed ? redact(clip(failed.message, 300), ...liveSecrets()) : undefined,
       unread: !failed || undefined });
     broadcast({ type: 'turn', sessionId: session.meta.id, ok: !failed });
     if (next) runTurn(session, next.text, next.id, next.files);
@@ -301,7 +310,7 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     const tree = session.meta.worktree;
     let digest;
     if (tree && !tree.removed && isDirectory(tree.path)) {
-      try { digest = sha256((await snapshotPatch(tree.path, tree.base)).bytes); } catch { /* unknown: a brief will then call the result outdated */ }
+      try { digest = sha256((await snapshotPatch(tree.path, tree.base, tree.repo)).bytes); } catch { /* unknown: a brief will then call the result outdated */ }
     }
     if (session.busy || session.publishing || session.restoring || session.removing || session.gone || session.meta.closed || checks.running(session) || !isDirectory(session.meta.cwd)) return false;
     checks.start(session, check, digest);
@@ -638,6 +647,7 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     if (typeof picked !== 'boolean') throw new HttpError(400, 'Send picked as true or false.');
     const group = session.meta.groupId;
     if (!group) throw new HttpError(409, 'Only sessions that were run side by side can be picked.');
+    if (session.meta.teamRole === 'lead') throw new HttpError(409, 'The lead of a team is not a result to pick. Pick one of the team\'s workers instead.');
     if (picked) for (const other of sessions.values()) if (other !== session && other.meta.groupId === group && other.meta.picked) touch(other, { picked: undefined });
     touch(session, { picked: picked || undefined });
     return session.meta;
@@ -655,7 +665,7 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
   async function patchOf(id) {
     const session = get(id);
     const tree = changesOf(session);
-    const patch = await snapshotPatch(tree.path, tree.base);
+    const patch = await snapshotPatch(tree.path, tree.base, tree.repo);
     return { session, tree, ...patch, name: patchName(session.meta) };
   }
 
@@ -694,19 +704,20 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     const message = PREAMBLE + '\n\n' + (prompt && prompt.trim() ? prompt.trim() : REVIEW);
     if (message.length > 400000) throw new HttpError(413, 'That message is too long.');
     if (!isDirectory(project(meta.projectId).path)) throw new HttpError(409, 'The project folder is missing.');
-    const { bytes } = await snapshotPatch(tree.path, tree.base);
+    const { bytes } = await snapshotPatch(tree.path, tree.base, tree.repo);
     if (!bytes.length) throw new HttpError(409, 'This session has no changes to hand over yet.');
     publishing(source);
     if (source.busy) throw new HttpError(409, 'Wait for the agent to finish, or stop it first.');
 
-    const groupId = meta.groupId || newId('g_');
+    // A hand-off from a team's session is an ordinary session: it does not join the team's group, which is no comparison.
+    const groupId = meta.teamId ? undefined : meta.groupId || newId('g_');
     let created;
     try {
       created = await branchSession({ projectId: meta.projectId, tree, title: meta.title, provider, model, mode: mode || meta.mode, patches: [bytes], extra: { groupId, parentId: meta.id } });
     } catch (error) {
       throw error instanceof HttpError ? error : new HttpError(409, 'The changes could not be applied to a fresh copy, so nothing was created: ' + error.message);
     }
-    if (!meta.groupId) touch(source, { groupId });
+    if (groupId && !meta.groupId) touch(source, { groupId });
     send(created.id, message);
     return created;
   }

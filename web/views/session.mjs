@@ -67,6 +67,7 @@ export function SessionView({ id }) {
   const session = useStore(s => s.sessions.find(entry => entry.id === id));
   const items = useSessionItems(id);
   const provider = useProvider(session?.provider);
+  const device = useStore(s => s.remote?.device);
   const [output, setOutput] = useState(false);
   const [commands, setCommands] = useState(false);
   const [files, setFiles] = useState(false);
@@ -110,7 +111,8 @@ export function SessionView({ id }) {
           ${session.worktree && html`<span class="chip mono" title=${session.worktree.removed ? 'Worktree removed' : session.cwd}><${Icon} name="branch" size=${13} /> ${session.worktree.branch}${session.worktree.merged ? ' · merged' : ''}</span>`}
           ${usage.turns > 0 && (usage.inputTokens > 0 || usage.outputTokens > 0) && html`<span class="chip muted" title="Tokens read and written across this session, including cached context">${tokens(usage.inputTokens)} in · ${tokens(usage.outputTokens)} out${usage.costUsd ? ' · $' + usage.costUsd.toFixed(usage.costUsd < 1 ? 3 : 2) : ''}</span>`}
           ${project?.sandbox && html`<span class="chip" title=${'Checks, the Commands panel and the built-in agent\'s shell tool run in ' + project.sandbox.image + '. External agents and the terminal do not.'}><${Icon} name="shield" size=${13} /> Sandboxed commands</span>`}
-          ${session.groupId && html`<a class="chip link" href=${'#/g/' + session.groupId}><${Icon} name="columns" size=${13} /> Compare</a>`}
+          ${session.groupId && (session.teamId ? !device && html`<a class="chip link" href=${'#/t/' + session.teamId}><${Icon} name="branch" size=${13} /> Team</a>`
+            : html`<a class="chip link" href=${'#/g/' + session.groupId}><${Icon} name="columns" size=${13} /> Compare</a>`)}
           <${CheckChip} session=${session} onClick=${() => setOutput(true)} />
           <${PickButton} session=${session} />
           <${ParentLine} session=${session} />

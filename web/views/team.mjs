@@ -25,6 +25,8 @@ export function TeamSetup({ project, onNeedProject }) {
   const [workers, setWorkers] = useState(null);   // null: only the lead's own agent
   const [concurrent, setConcurrent] = useState(3);
   const [total, setTotal] = useState(8);
+  const [messages, setMessages] = useState(null);   // null: three times the workers in total
+  const [budget, setBudget] = useState('');   // empty: no spending cap
   const [mode, setMode] = useState(settings.defaultMode || 'ask');
   const [workerMode, setWorkerMode] = useState(null);   // null: the same as the lead's
   const [busy, setBusy] = useState(false);
@@ -42,7 +44,7 @@ export function TeamSetup({ project, onNeedProject }) {
     if (!chosen || !allowed.length) return false;
     setBusy(true);
     const result = await attempt(() => api('POST', 'teams', { projectId: project.id, lead: { provider: chosen }, goal, mode, workerMode: effectiveWorkerMode,
-      agents: allowed, concurrent: Number(concurrent), total: Number(total) }));
+      agents: allowed, concurrent: Number(concurrent), total: Number(total), messages: Number(messages ?? Math.min(3 * total, 200)), budgetUsd: budget.trim() ? budget.trim() : null }));
     setBusy(false);
     if (!result) return false;
     go('t/' + result.team.id);
@@ -78,6 +80,9 @@ export function TeamSetup({ project, onNeedProject }) {
       <span class="field-label">Limits</span>
       ${number(concurrent, setConcurrent, 8, 'At a time')}
       ${number(total, setTotal, 24, 'In total')}
+      ${number(messages ?? Math.min(3 * total, 200), setMessages, 200, 'Messages to workers')}
+      <label class="team-number">Spending cap (USD)
+        <input class="input input-sm" type="text" inputmode="decimal" placeholder="none" value=${budget} onInput=${event => setBudget(event.target.value)} aria-label="Spending cap in US dollars, empty for none" /></label>
       <label class="team-number">Workers' mode
         <label class="select"><${Icon} name="shield" size=${14} />
           <select value=${effectiveWorkerMode} onChange=${event => setWorkerMode(event.target.value)} aria-label="Workers' permission mode">
@@ -153,10 +158,10 @@ export function TeamView({ id }) {
       <header class="page-head">
         <div>
           <h1>${team.title}</h1>
-          <p class="muted small">Team · ${team.workers.length} of at most ${team.limits.total} workers · ${team.active} working, at most ${team.limits.concurrent} at a time · workers use ${team.limits.agents.map(label).join(', ')} in ${modeLabel(team.limits.mode)}</p>
+          <p class="muted small">Team · ${team.workers.length} of at most ${team.limits.total} workers · ${team.active} working, at most ${team.limits.concurrent} at a time · workers use ${team.limits.agents.map(label).join(', ')} in ${modeLabel(team.limits.mode)} · ${team.messages || 0} of at most ${team.limits.messages} messages to workers${team.limits.budgetUsd ? ' · $' + team.spentUsd.toFixed(2) + ' of $' + team.limits.budgetUsd.toFixed(2) + ' reported' : ''}</p>
         </div>
         <div class="team-actions">
-          <span class=${'chip ' + (running ? 'chip-info' : '')}>${running ? 'Running' : 'Stopped'}</span>
+          <span class=${'chip ' + (running ? 'chip-info' : team.status === 'finished' ? 'chip-ok' : '')}>${running ? 'Running' : team.status === 'finished' ? 'Finished' : 'Stopped'}</span>
           ${running && html`<${Button} kind="danger" icon="stop" onClick=${() => setConfirm(true)}>Stop team<//>`}
         </div>
       </header>

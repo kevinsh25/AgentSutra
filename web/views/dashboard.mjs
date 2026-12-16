@@ -156,9 +156,10 @@ function GroupCard({ entry, projects, providers }) {
   const first = entry.members[0];
   const project = projects.get(first.projectId);
   const bucketLabel = id => BUCKETS.find(bucket => bucket.id === id).label;
-  return html`<a class=${'dash-card dash-group dash-' + entry.bucket} href=${'#/g/' + entry.group}>
-    <span class="dash-card-title"><${Icon} name="columns" size=${14} /> ${first.title}</span>
-    <span class="dash-card-meta"><span class="muted small">Comparison of ${plural(entry.members.length, 'agent')}</span></span>
+  const team = entry.group.startsWith('t_');   // a team is not a comparison: it has its own page
+  return html`<a class=${'dash-card dash-group dash-' + entry.bucket} href=${(team ? '#/t/' : '#/g/') + entry.group}>
+    <span class="dash-card-title"><${Icon} name=${team ? 'branch' : 'columns'} size=${14} /> ${first.title}</span>
+    <span class="dash-card-meta"><span class="muted small">${team ? 'Team of ' + plural(entry.members.length, 'session') : 'Comparison of ' + plural(entry.members.length, 'agent')}</span></span>
     <span class="dash-members">${entry.members.map(member => html`<span class=${'dash-member' + (member.bucket === 'review' ? ' dash-member-wide' : '')} key=${member.id} title=${(providers.get(member.provider)?.label || member.provider) + ': ' + bucketLabel(member.bucket)}>
       <${ProviderMark} id=${member.provider} label=${providers.get(member.provider)?.label} size=${16} /><${StatusDot} status=${member.status} />
       <span class="small muted">${bucketLabel(member.bucket)}</span>
