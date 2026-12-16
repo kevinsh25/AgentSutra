@@ -3,10 +3,12 @@ import { ChangesPanel, showDiff } from '/diff.mjs';
 import { api, attempt, go, loadSession, useStore } from '/store.mjs';
 import { Composer, Transcript, steerNow, steerOf } from '/transcript.mjs';
 import { exportSession } from '/views/search.mjs';
+import { ActionsStrip } from '/views/actions.mjs';
 import { CommandsButton, CommandsPanel } from '/views/commands.mjs';
 import { FilesButton, FilesPanel } from '/views/files.mjs';
 import { TerminalButton, TerminalPanel } from '/views/terminal.mjs';
 import { CandidateActions, CheckChip, CheckOutput, ParentLine, PickButton } from '/views/candidate.mjs';
+import { setupUnsettled } from '/views/setup.mjs';
 import { Button, Confirm, Empty, Icon, ModeSelect, ProviderMark, StatusDot, tokens, useProvider } from '/ui.mjs';
 
 export function useSessionItems(id) {
@@ -109,20 +111,21 @@ export function SessionView({ id }) {
           <span class="chip"><${ProviderMark} id=${session.provider} label=${provider.label} size=${16} /> ${provider.label}${session.activeModel ? html` <span class="muted mono">${session.activeModel}</span>` : ''}</span>
           ${session.worktree && html`<span class="chip mono" title=${session.worktree.removed ? 'Worktree removed' : session.cwd}><${Icon} name="branch" size=${13} /> ${session.worktree.branch}${session.worktree.merged ? ' · merged' : ''}</span>`}
           ${usage.turns > 0 && (usage.inputTokens > 0 || usage.outputTokens > 0) && html`<span class="chip muted" title="Tokens read and written across this session, including cached context">${tokens(usage.inputTokens)} in · ${tokens(usage.outputTokens)} out${usage.costUsd ? ' · $' + usage.costUsd.toFixed(usage.costUsd < 1 ? 3 : 2) : ''}</span>`}
-          ${project?.sandbox && html`<span class="chip" title=${'Checks, the Commands panel and the built-in agent\'s shell tool run in ' + project.sandbox.image + '. External agents and the terminal do not.'}><${Icon} name="shield" size=${13} /> Sandboxed commands</span>`}
+          ${project?.sandbox && html`<span class="chip" title=${'Checks, setup, actions, the Commands panel and the built-in agent\'s shell tool run in ' + project.sandbox.image + '. External agents and the terminal do not.'}><${Icon} name="shield" size=${13} /> Sandboxed commands</span>`}
           ${session.groupId && html`<a class="chip link" href=${'#/g/' + session.groupId}><${Icon} name="columns" size=${13} /> Compare</a>`}
           <${CheckChip} session=${session} onClick=${() => setOutput(true)} />
           <${PickButton} session=${session} />
           <${ParentLine} session=${session} />
         </div>
       </header>
+      <${ActionsStrip} session=${session} />
       <${Transcript} items=${items} session=${session} />
       ${files && html`<${FilesPanel} session=${session} onClose=${() => setFiles(false)} onShowDiff=${path => { setChanges(true); showDiff(path); }} />`}
       ${terminal && html`<${TerminalPanel} session=${session} onClose=${() => setTerminal(false)} />`}
       ${commands && html`<${CommandsPanel} session=${session} onClose=${() => setCommands(false)} />`}
       <div class="composer-dock">
         ${session.closed ? html`<div class="notice notice-info">This session is closed because its worktree was removed. The transcript is kept for reference.</div>`
-          : html`<${Composer} autofocus busy=${working} placeholder=${working ? 'Add a follow-up; it is sent when the agent finishes. Ctrl or Cmd+Enter sends it now…' : 'Reply to ' + provider.label + '…'}
+          : html`<${Composer} autofocus busy=${working} placeholder=${working && setupUnsettled(session) ? 'Add a message; it is sent once setup is done…' : working ? 'Add a follow-up; it is sent when the agent finishes. Ctrl or Cmd+Enter sends it now…' : 'Reply to ' + provider.label + '…'}
               attach=${provider.kind === 'sutra' ? { sessionId: id } : { unsupported: provider.label }}
               onSend=${(text, attachments) => sendMessage(id, text, attachments)} onSendNow=${(text, attachments) => sendNow(id, text, attachments)}
               sendNowLabel=${steerOf(provider) === 'inject' ? 'Send now' : 'Stop and send'} onStop=${() => interruptSession(id)}>

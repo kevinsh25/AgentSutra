@@ -7,6 +7,7 @@ import { MODES } from './hub.mjs';
 import { snapshotPatch } from './patch.mjs';
 import { isLoopbackAddress } from './remote.mjs';
 import { redact } from './secrets.mjs';
+import { setupUnsettled } from './setup.mjs';
 import { nameOf } from './sutra/subagents.mjs';
 import { limitReason } from './usage.mjs';
 import { HttpError, clip, newId, now, record, titleFrom } from './util.mjs';
@@ -93,13 +94,15 @@ export function createTeams({ store, hub, providers, address }) {
     if (!worker.sessionId) return worker.state === 'failed' ? 'failed' : 'stopped';
     const meta = metaOf(worker.sessionId);
     if (!meta) return 'stopped';
+    // The project's setup command: running it is not the agent working, and one that did not finish needs the person (only they can retry or skip it).
+    if (setupUnsettled(meta)) return meta.setup.status === 'running' ? 'waiting_for_setup' : 'needs_person';
     if (meta.status === 'waiting') return 'needs_person';
     if (meta.status === 'running') return 'working';
     if (meta.status === 'error') return 'failed';
     if (meta.stopped || worker.state === 'stopped') return 'stopped';
     return 'finished';
   }
-  const active = team => team.workers.filter(worker => ['working', 'needs_person'].includes(stateOf(worker))).length + (launching.get(team.id) || 0);
+  const active = team => team.workers.filter(worker => ['working', 'needs_person', 'waiting_for_setup'].includes(stateOf(worker))).length + (launching.get(team.id) || 0);
   const noteOf = worker => {
     if (worker.note) return worker.note;
     const meta = worker.sessionId && metaOf(worker.sessionId);
@@ -326,6 +329,7 @@ export function createTeams({ store, hub, providers, address }) {
     if (body.text.length > LIMITS.prompt) throw new HttpError(413, 'That message is too long.');
     const meta = metaOf(worker.sessionId);
     if (!meta) throw new HttpError(409, 'This worker has no session' + (worker.sessionId ? ' any more.' : ' yet.'));
+    if (setupUnsettled(meta)) throw new HttpError(409, 'This worker is waiting for its setup command' + (meta.setup.status === 'running' ? ' to finish.' : ', which did not finish. Only the person can run it again or continue without it.') + ' Call wait, then try again.');
     if (meta.status !== 'idle' && meta.status !== 'error') throw new HttpError(409, 'This worker is busy. Call wait until it has finished, then send the message.');
     slot(team);
     spending();
@@ -421,7 +425,9 @@ export function createTeams({ store, hub, providers, address }) {
     const workers = await Promise.all(team.workers.map(async worker => {
       const out = await summary(team, worker);
       const meta = metaOf(worker.sessionId);
-      const pending = meta?.status === 'waiting' ? hub.session(meta.id).items.filter(item => item.type === 'permission' && item.status === 'pending').map(item => clip(String(item.title || 'A permission request'), 200)) : [];
+      const stuck = meta && setupUnsettled(meta) && meta.setup.status !== 'running';
+      const pending = stuck ? ['Setup did not finish. Run it again or continue without it.']
+        : meta?.status === 'waiting' ? hub.session(meta.id).items.filter(item => item.type === 'permission' && item.status === 'pending').map(item => clip(String(item.title || 'A permission request'), 200)) : [];
       return { ...out, sessionId: meta ? meta.id : undefined, check: meta?.check ? { status: meta.check.status, exitCode: meta.check.exitCode } : null, pending };
     }));
     const { repo, ...shown } = team;

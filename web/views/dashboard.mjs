@@ -1,6 +1,7 @@
 import { html, useCallback, useEffect, useMemo, useRef, useState } from '/vendor/preact-htm.mjs';
 import { api, attempt, toast, useStore } from '/store.mjs';
-import { CheckChip, CheckSettings, PickedChip, commandLine } from '/views/candidate.mjs';
+import { ActionsSettings } from '/views/actions.mjs';
+import { CheckChip, CheckSettings, PickedChip, SetupSettings, commandLine } from '/views/candidate.mjs';
 import { SandboxSettings } from '/views/sandbox.mjs';
 import { UsagePanel } from '/views/usage.mjs';
 import { Button, Confirm, Empty, Icon, ProviderMark, StatusDot, ago } from '/ui.mjs';
@@ -234,6 +235,8 @@ export function DashboardView() {
   const [flash, setFlash] = useState('');
   const [checking, setChecking] = useState(null);
   const [boxing, setBoxing] = useState(null);
+  const [settingUp, setSettingUp] = useState(null);
+  const [actioning, setActioning] = useState(null);
   const [, tick] = useState(0);
   useEffect(() => { const timer = setInterval(() => tick(n => n + 1), 60000); return () => clearInterval(timer); }, []);
 
@@ -351,9 +354,14 @@ export function DashboardView() {
         <span class="small muted">${plural(Object.values(project.sessions).reduce((a, b) => a + b, 0), 'session')}</span>
         <span class="dash-check small">${projects.get(project.id)?.check ? html`<code class="muted" title=${commandLine(projects.get(project.id).check)}>${commandLine(projects.get(project.id).check)}</code>` : html`<span class="muted">No check</span>`}
           <button class="btn btn-sm" onClick=${() => setChecking(project.id)}>${projects.get(project.id)?.check ? 'Edit check…' : 'Set a check…'}</button>
-          <button class="btn btn-sm" onClick=${() => setBoxing(project.id)} title="Run this project's commands in a container">${projects.get(project.id)?.sandbox ? 'Sandbox: ' + projects.get(project.id).sandbox.image + '…' : 'Sandbox…'}</button></span></div>`)}</div></section>`}
+          <button class="btn btn-sm" onClick=${() => setBoxing(project.id)} title="Run this project's commands in a container">${projects.get(project.id)?.sandbox ? 'Sandbox: ' + projects.get(project.id).sandbox.image + '…' : 'Sandbox…'}</button></span>
+        <span class="dash-check small">${projects.get(project.id)?.setup ? html`<code class="muted" title=${commandLine(projects.get(project.id).setup)}>${commandLine(projects.get(project.id).setup)}</code>` : html`<span class="muted">No setup command</span>`}
+          <button class="btn btn-sm" onClick=${() => setSettingUp(project.id)}>${projects.get(project.id)?.setup ? 'Edit setup…' : 'Add setup…'}</button></span>
+        <span class="dash-check small">${projects.get(project.id)?.actions?.length ? html`<span class="muted">${plural(projects.get(project.id).actions.length, 'action')}</span>` : html`<span class="muted">No actions</span>`}
+          <button class="btn btn-sm" onClick=${() => setActioning(project.id)} title="Programs you run in a session's folder with one click, such as Test or Dev server">${projects.get(project.id)?.actions?.length ? 'Actions…' : 'Add actions…'}</button></span></div>`)}</div></section>`}
     ${boxing && projects.get(boxing) && html`<${SandboxSettings} project=${projects.get(boxing)} onClose=${() => setBoxing(null)} />`}
-    ${checking && projects.get(checking) && html`<${CheckSettings} project=${projects.get(checking)} onClose=${() => setChecking(null)} />`}
+    ${actioning && projects.get(actioning) && html`<${ActionsSettings} project=${projects.get(actioning)} onClose=${() => setActioning(null)} />`}    ${checking && projects.get(checking) && html`<${CheckSettings} project=${projects.get(checking)} onClose=${() => setChecking(null)} />`}
+    ${settingUp && projects.get(settingUp) && html`<${SetupSettings} project=${projects.get(settingUp)} onClose=${() => setSettingUp(null)} />`}
     ${confirm && html`<${Confirm} title=${confirm.title} body=${confirm.body} action=${confirm.action} danger onConfirm=${confirm.run} onClose=${() => setConfirm(null)} />`}
   </div></main>`;
 }

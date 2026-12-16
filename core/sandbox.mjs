@@ -74,8 +74,8 @@ export function mounts({ meta, dataRoot, home = homedir(), worktreesDir }) {
 }
 
 // The one place the argument list for the engine is built. `shell` is a command line the person or the agent wrote: it goes in
-// as one argument after -c. `argv` is a program with its own arguments, run without any shell (the project's check).
-export function engineArgs({ config, name, sessionId, dataRoot, folders, shell, argv, platform = process.platform, uid = process.getuid?.(), gid = process.getgid?.() }) {
+// as one argument after -c. `argv` is a program with its own arguments, run without any shell (the project's check, setup command and actions).
+export function engineArgs({ config, name, sessionId, dataRoot, folders, shell, argv, port, platform = process.platform, uid = process.getuid?.(), gid = process.getgid?.() }) {
   const args = ['run', '--rm', '-i', '--init', '--name', name, '--pull', 'never',
     '--label', 'agentsutra.session=' + sessionId, '--label', 'agentsutra.home=' + dataHash(dataRoot),
     '--workdir', folders.workdir, '--mount', 'type=bind,src=' + folders.root + ',dst=/work'];
@@ -89,6 +89,14 @@ export function engineArgs({ config, name, sessionId, dataRoot, folders, shell, 
   }
   // The container gets no environment from this computer: no keys, no AGENTSUTRA_ variables, nothing else.
   args.push('--env', 'HOME=/tmp', '--env', 'TERM=dumb', '--env', 'LANG=C.UTF-8');
+  // A project's long-running action (a dev server) is told its port, which is the app's own number and nothing from this computer's
+  // environment. The port is published for the computer's loopback address only, and only when the sandbox's network is on: with the
+  // network off nothing can reach into the container, so the person is told the link is not available. See docs/actions.md.
+  if (port !== undefined) {
+    if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('The port is not a valid port number.');
+    args.push('--env', 'PORT=' + port, '--env', 'AGENTSUTRA_PORT=' + port);
+    if (config.network === 'on') args.push('--publish', '127.0.0.1:' + port + ':' + port);
+  }
   args.push(config.image);
   if (argv) args.push(...argv); else args.push('/bin/sh', '-c', shell);
   return args;
@@ -118,7 +126,7 @@ export function createSandbox({ store }) {
 
   // Starts a command in a container. Returns at once with an object that acts like a child process: `stdout`, `stderr`,
   // 'error', 'exit' and 'close' events, and `stop()`. A refusal arrives as an 'error' event; nothing runs on the computer.
-  function launch(meta, { shell, argv, onStarted } = {}) {
+  function launch(meta, { shell, argv, port, onStarted } = {}) {
     const config = projectOf(meta)?.sandbox;
     if (!config) throw new Error('This project has no sandbox.');
     const name = 'agentsutra-' + randomBytes(8).toString('hex');
@@ -163,7 +171,7 @@ export function createSandbox({ store }) {
       if (!state.engine.found) return refuse(missingEngine(config));
       if (!state.engine.running) return refuse(refusal(config.engine + ' did not answer (is it running?): ' + state.engine.error, config));
       if (!state.image?.present) return refuse(refusal('The image ' + config.image + ' is not on this computer, and the app never pulls images itself. Run `' + pullLine(config) + '` yourself, then try again.', config));
-      const args = engineArgs({ config, name, sessionId: meta.id, dataRoot: dataRoot(), folders, shell, argv });
+      const args = engineArgs({ config, name, sessionId: meta.id, dataRoot: dataRoot(), folders, shell, argv, ...(port ? { port } : {}) });
       try { client = spawnProgram(program, args, { cwd, env, stdin: 'ignore', group: true }); }
       catch (error) { return refuse(refusal('Could not start ' + config.engine + ': ' + error.message, config)); }
       box.pid = client.pid;

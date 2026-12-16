@@ -8,6 +8,7 @@ Without the setting, nothing changes: every command runs on your computer as you
 
 - The built-in agent's shell tool (`bash`), including when a sub-agent uses it.
 - The project's check.
+- The project's [setup command](setup.md) and [actions](actions.md).
 - The Commands panel.
 
 ## What does not
@@ -59,6 +60,15 @@ run --rm -i --init --name agentsutra-<random> --pull never
 - **Environment.** The container gets no environment from your computer: no model keys, no `AGENTSUTRA_` variables, no tokens. Only `HOME=/tmp`, `TERM` and `LANG`.
 - **Your command is one argument.** The line you or the agent wrote is passed after `-c` as one argument to the engine, which is started without a shell. A check's program and arguments are passed as they are, with no shell at all.
 - **Time limits, output limits and key hiding** are the same as without a sandbox.
+
+## A dev server's port
+
+A [long-running action](actions.md) is given a port in the environment variable `PORT` (and `AGENTSUTRA_PORT`), as it is without a sandbox. That number is the only thing added to the container's environment, and it is the app's own, not read from your computer.
+
+- **Network off (the default):** nothing is published. The container cannot be reached from your computer, so the app shows no link and says so. Turn the network on if you want to open the server in your browser.
+- **Network on:** the app publishes that one port with `--publish 127.0.0.1:<port>:<port>`, so only this computer can open it. The program must listen on all addresses inside the container (for example `0.0.0.0`), because a program that listens only on the container's own loopback address cannot be reached through a published port.
+
+Nothing else about the container changes for an action.
 
 ## When it cannot start
 

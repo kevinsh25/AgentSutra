@@ -68,7 +68,14 @@ const agentForDevice = p => ({ id: p.id, label: p.custom && p.command && String(
 const projectForDevice = p => ({ id: p.id, name: p.name, git: p.git });
 // A session names its folders. A device keeps the working folder, which every transcript and diff shows anyway,
 // and loses the project's own folder and the data folder that a worktree's full path would give away.
-const sessionForDevice = s => !s?.worktree ? s : { ...s, worktree: { ...s.worktree, repo: undefined, path: undefined } };
+// A setup result keeps the program that ran, and a project's actions keep their ports: a device is told how setup ended, not what
+// was run, and does not see actions at all (it cannot run them either).
+const sessionForDevice = s => {
+  if (!s) return s;
+  const { actions, ...rest } = s;
+  const shown = rest.setup ? { ...rest, setup: { ...rest.setup, command: undefined, args: undefined } } : rest;
+  return !shown.worktree ? shown : { ...shown, worktree: { ...shown.worktree, repo: undefined, path: undefined } };
+};
 // Events a device stream may carry. Anything not listed is dropped, so a new kind of event is closed to devices too.
 const DEVICE_EVENTS = {
   hello: e => e, session: e => ({ ...e, session: sessionForDevice(e.session) }), 'session.deleted': e => e, item: e => e, delta: e => e, turn: e => e, state: e => e,

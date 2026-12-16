@@ -741,3 +741,22 @@ test('follow-up does not send while a permission is waiting, even when the sessi
   await waitFor(() => sent.length === 1);
   assert.match(sent[0], /build failed/);
 });
+
+test('follow-up sends nothing while setup is running or waiting for the person, and goes on once it is answered', async t => {
+  const gh = standIn(t);
+  const kit = await published(t, { followMs: 40 });
+  gh.scenario({ pr: pullOf(kit.head, { statusCheckRollup: [run('build', 'FAILURE')] }) });
+  await kit.call('PATCH', 'projects/' + kit.project.id, { setup: { command: process.execPath, args: ['-e', 'setInterval(() => {}, 1000)'], timeoutSeconds: 60 } });
+  await kit.call('POST', kit.base + '/setup', { action: 'retry' });   // setup runs again in the published worktree
+  await follow(kit);
+  await pause(400);
+  assert.equal((await kit.meta()).setup.status, 'running');
+  assert.deepEqual(feedback(await kit.items()), [], 'not while setup runs');
+  assert.equal((await kit.meta()).followUp.rounds, 0);
+  await kit.call('DELETE', kit.base + '/setup', {});
+  await kit.until(kit.session.id, view => view.session.setup.status === 'stopped');
+  await pause(400);
+  assert.deepEqual(feedback(await kit.items()), [], 'not while setup waits for an answer');
+  await kit.call('POST', kit.base + '/setup', { action: 'continue' });
+  await waitFor(async () => feedback(await kit.items()).length === 1);
+});

@@ -1,0 +1,11 @@
+/* A project's actions in the session view, and their dialog. Colours come from the tokens in styles.css, so both themes work. */
+.actions-strip { display: flex; align-items: flex-start; gap: 8px 12px; flex-wrap: wrap; padding: 6px 12px; border-bottom: 1px solid var(--line); background: var(--panel); }
+.actions-label { padding-top: 6px; }
+.actions-list { flex: 1 1 320px; min-width: 0; margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }
+.action { min-width: 0; }
+.action-row { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
+.action-out { margin: 4px 0 0; padding: 8px 10px; max-height: 220px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
+  background: var(--bg); border: 1px solid var(--line); border-radius: 6px; font-size: 12px; line-height: 1.5; }
+.action-form { display: grid; gap: 8px; margin: 0 0 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; }
+.action-form legend { padding: 0 6px; font-weight: 600; font-size: 13px; }
+.actions-strip .chip-info { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 35%, transparent); background: var(--accent-soft); }

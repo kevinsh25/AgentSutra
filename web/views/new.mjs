@@ -1,7 +1,8 @@
 import { html, useEffect, useState } from '/vendor/preact-htm.mjs';
 import { api, attempt, go, useStore } from '/store.mjs';
 import { Composer } from '/transcript.mjs';
-import { CheckSettings } from '/views/candidate.mjs';
+import { ActionsSettings } from '/views/actions.mjs';
+import { CheckSettings, SetupSettings } from '/views/candidate.mjs';
 import { ImportDialog } from '/views/import.mjs';
 import { IssuePicker } from '/views/issues.mjs';
 import { Button, FolderPicker, Icon, ModeSelect, ProviderMark } from '/ui.mjs';
@@ -23,6 +24,8 @@ export function NewSession() {
   const [model, setModel] = useState('');
   const [picker, setPicker] = useState(false);
   const [checking, setChecking] = useState(false);
+  const [settingUp, setSettingUp] = useState(false);
+  const [actioning, setActioning] = useState(false);
   const [busy, setBusy] = useState(false);
   const [fill, setFill] = useState(null);
   const [importing, setImporting] = useState(false);
@@ -83,7 +86,9 @@ export function NewSession() {
               ${projects.map(entry => html`<option value=${entry.id}>${entry.name} — ${entry.path}</option>`)}</select></label>`
           : html`<span class="muted grow">No project yet.</span>`}
         <${Button} icon="plus" onClick=${() => setPicker(true)}>Add folder<//>
-        ${project && html`<${Button} icon="shield" onClick=${() => setChecking(true)} title="Set a program that runs in each session's folder to check its work">${project.check ? 'Check…' : 'Set a check…'}<//>`}
+        ${project && html`<${Button} icon="shield" onClick=${() => setChecking(true)} title="Set a program that runs in each session's folder to check its work">${project.check ? 'Check…' : 'Set a check…'}<//>
+          <${Button} icon="terminal" onClick=${() => setSettingUp(true)} title="Set a program that prepares each new worktree before the agent starts, for example an install">${project.setup ? 'Setup…' : 'Add setup…'}<//>
+          <${Button} icon="play" onClick=${() => setActioning(true)} title="Programs you run in a session's folder with one click, such as Test or Dev server">${project.actions?.length ? 'Actions…' : 'Add actions…'}<//>`}
       </div>
 
       ${team ? html`<${TeamSetup} project=${project} onNeedProject=${() => setPicker(true)} />` : html`<div class="field-row top">
@@ -120,6 +125,8 @@ export function NewSession() {
     </div>
     ${importing && project && html`<${ImportDialog} project=${project} onClose=${() => setImporting(false)} />`}
     ${checking && project && html`<${CheckSettings} project=${project} onClose=${() => setChecking(false)} />`}
+    ${settingUp && project && html`<${SetupSettings} project=${project} onClose=${() => setSettingUp(false)} />`}
+    ${actioning && project && html`<${ActionsSettings} project=${project} onClose=${() => setActioning(false)} />`}
     ${picker && html`<${FolderPicker} start=${project?.path || home} onPick=${addProject} onClose=${() => setPicker(false)} />`}
   </main>`;
 }
