@@ -136,7 +136,7 @@ node agentsutra.mjs link               # print the private link of the running i
 node agentsutra.mjs service install    # write a unit that starts it when you log in
 ```
 
-Automations need the app to be running. `serve` runs it without a window, and `service install` writes a systemd user unit, a launchd agent or a Task Scheduler task, which it enables only with `--enable`. Each automation can limit its runs per day, wait for its previous run, and catch up once after the app was closed. Daily and monthly spending limits hold back scheduled runs, counted from the cost agents report; sessions that report no cost count as zero. The dashboard shows usage for today, 7 days and 30 days. See [the automations guide](docs/automations.md). The macOS and Windows service files have not been loaded on a real system yet.
+Automations need the app to be running. `serve` runs it without a window, and `service install` writes a systemd user unit, a launchd agent or a Task Scheduler task, which it enables only with `--enable`. One AgentSutra runs per data folder: a second `ui`, `serve` or desktop app on the same folder is refused with a message that names the first. Each automation can limit its runs per day, wait for its previous run, and catch up once after the app was closed or the computer slept. Daily and monthly spending limits hold back scheduled runs. They count the cost agents report for every session, including ones you start by hand; sessions that report no cost count as zero. The dashboard shows usage for today, 7 days and 30 days. See [the automations guide](docs/automations.md). The macOS and Windows service files have not been loaded on a real system yet.
 
 ## Desktop app
 
@@ -206,7 +206,7 @@ See the [client guide](CLIENT_INSTALLATION_GUIDE.md) for manifest details. The a
 - Codex asks for approval only through its app-server. Where that is missing or cannot start, *Ask first* and *Auto-edit* are refused. This was checked with Codex 0.178.0 and no account.
 - The Commands panel is not a terminal. A program that needs input or a TTY will not work in it.
 - The desktop installers are unsigned and do not update themselves. The macOS and Windows installers build, but have not been started yet. There is no phone app.
-- Run either the desktop app or `agentsutra ui` on one data folder, not both at once.
+- One app runs per data folder. Starting the desktop app while `agentsutra ui` or `serve` uses the same folder is refused; use `agentsutra link` to open the one that is running.
 - The earlier [Go backend](mcp_orchestrator) and [macOS app](mcp_orchestrator_ui) for the MCP catalogue remain in the repository as separate, experimental components. `catalogue import` brings their servers into the shared manifest, but cannot carry over a server's working folder or any secret value: it lists the variable names for you to set.
 
 ## Project
