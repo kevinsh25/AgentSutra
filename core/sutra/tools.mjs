@@ -23,7 +23,10 @@ export const TOOLS = [
   { name: 'bash', kind: 'bash', description: 'Run a shell command in the working folder and return its output and exit code. Use it for builds, tests, git and anything the other tools do not cover.',
     schema: schema({ command: str('The command to run.'), timeout_seconds: int('Stop the command after this many seconds. Default 120, maximum 600.') }, ['command']) },
   { name: 'remember', kind: 'other', description: 'Save a short note to long-term memory. Notes are shown to you at the start of every future session, so store durable facts and user preferences, not task progress.',
-    schema: schema({ note: str('One or two sentences to remember.') }, ['note']) }
+    schema: schema({ note: str('One or two sentences to remember.') }, ['note']) },
+  { name: 'task', kind: 'task', description: 'Hand a self-contained piece of work to a fresh sub-agent and get back its final answer. It starts with an empty conversation, so the prompt must hold everything it needs. Several task calls in one reply run at the same time (three at once). Use it for independent searches or sub-problems whose details you do not need in this conversation, not for a single quick lookup.',
+    schema: schema({ description: str('Three to six words naming the work, shown to the user.'), prompt: str('Complete instructions for the sub-agent, including what to report back.'),
+      tools: { type: 'string', enum: ['read', 'all'], description: '"read" (default): it can only read, list and search files. "all": it can also edit files and run commands, each asked about like yours, but cannot start sub-agents.' } }, ['description', 'prompt']) }
 ];
 
 // Check required fields and primitive types before running a tool.
@@ -210,6 +213,7 @@ export function createToolbox({ cwd, home }) {
       if (name === 'edit_file') return { title: file, diffs: [{ path: file, oldText: clip(input.old_string || '', 60000), newText: clip(input.new_string || '', 60000) }] };
       if (name === 'search') return { title: input.pattern || 'Search', detail: file || undefined };
       if (name === 'list_files') return { title: input.pattern || file || '.' };
+      if (name === 'task') return { title: String(input.description || 'Sub-agent').slice(0, 120) };
       if (name === 'remember') return { title: 'Remember: ' + String(input.note || '').slice(0, 120) };
       return { title: file || name };
     },

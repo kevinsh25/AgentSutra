@@ -4,6 +4,7 @@ import { connectMcp } from '../mcp-client.mjs';
 import { DEFAULT_MODEL, anthropicAvailable, anthropicBackend } from '../sutra/anthropic.mjs';
 import { openaiAvailable, openaiBackend } from '../sutra/openai.mjs';
 import { TOOLS, createToolbox, validateInput } from '../sutra/tools.mjs';
+import { createSubagents } from '../sutra/subagents.mjs';
 import { attachmentParts } from '../attachments.mjs';
 import { THRESHOLD, chooseCut, estimate, isContextError, replacement, summarise, windowOf } from '../sutra/compact.mjs';
 import { clip, newId, writeAtomic } from '../util.mjs';
@@ -66,6 +67,7 @@ function systemPrompt({ cwd, home, mode }) {
     parts.push('Skills are instructions for particular kinds of task. When one fits the request, read its file before starting:\n\n' +
       skills.map(skill => '- ' + skill.name + ': ' + skill.description + ' (' + skill.file + ')').join('\n'));
   }
+  parts.push('The task tool hands a self-contained piece of work to a fresh sub-agent that returns only its final answer. Use it for independent searches or sub-problems whose details you do not need in this conversation, and send several task calls in one reply to run them at once. Do not use it for a single quick lookup or for work that depends on what you are doing right now: the sub-agent sees nothing of this conversation, so its prompt must be complete.');
   if (mode === 'plan') parts.push('The session is in plan mode: explore with the read-only tools and propose a plan. Edits and commands are unavailable until the user switches mode.');
   return parts.join('\n\n');
 }
@@ -143,24 +145,26 @@ export function openSutra(ctx, definition) {
     }
   }
 
-  async function permitted(tool, call, described) {
+  // `who` names the sub-agent asking, if one is.
+  async function permitted(tool, call, described, who) {
     const mode = ctx.session.mode;
     const outside = typeof call.input.path === 'string' && !toolbox.inside(call.input.path);
     if (READ_ONLY.has(tool.name) && !outside) return { allow: true };
     if (tool.name === 'remember') return { allow: true };
+    if (tool.name === 'task' && (call.input.tools !== 'all' || mode === 'plan')) return { allow: true };   // its own calls are checked one by one
     if (mode === 'plan' && !READ_ONLY.has(tool.name)) return { allow: false, message: 'Plan mode is read-only. Present your plan; the user will switch modes when they want changes made.' };
     if (mode === 'full') return { allow: true };
     if (mode === 'auto-edit' && EDITS.has(tool.name) && !outside) return { allow: true };
     if (always.has(tool.name) && !outside) return { allow: true };
     const answer = await ctx.requestPermission({
-      toolId: call.id, toolName: tool.name, kind: tool.kind, title: described.title, detail: outside ? 'Outside the working folder' : undefined,
-      diffs: described.diffs, input: tool.kind === 'mcp' ? call.input : undefined, canAlways: !outside
+      toolId: call.id, toolName: tool.name, kind: tool.kind, title: described.title, detail: [who && 'Asked by sub-agent: ' + who, outside && 'Outside the working folder'].filter(Boolean).join('. ') || undefined,
+      diffs: described.diffs, input: tool.kind === 'mcp' || tool.kind === 'task' ? call.input : undefined, canAlways: !outside
     });
     if (answer.allow && answer.always) always.add(tool.name);
     return answer;
   }
 
-  async function execute(call, signal) {
+  async function execute(call, signal, usage) {
     const tool = history.tools.find(entry => entry.name === call.name);
     if (!tool) return { id: call.id, text: 'Unknown tool ' + call.name + '.', isError: true };
     const problem = call.invalid ? 'The tool input was not valid JSON.' : validateInput(tool, call.input);
@@ -171,6 +175,7 @@ export function openSutra(ctx, definition) {
     const answer = await permitted(tool, call, described);
     if (!answer.allow) return fail(answer.message || (answer.cancelled ? 'The user stopped the turn.' : 'The user declined this action.'));
     try {
+      if (tool.name === 'task') return { id: call.id, ...await subagents.run(call, signal, usage) };   // it ends its own transcript item
       let result;
       if (tool.kind === 'mcp') {
         const client = servers.get(tool.server);
@@ -183,6 +188,11 @@ export function openSutra(ctx, definition) {
       return fail(error.code === 'ENOENT' ? 'No such file or folder: ' + (call.input.path || '') : error.message);
     }
   }
+
+  const subagents = createSubagents({
+    emit, toolbox, servers, guarded, permitted, validate: validateInput, cancelPermission: ctx.cancelPermission,
+    system: () => history.system, tools: () => history.tools, backend: () => { bind(); return backend; }
+  });
 
   // A service can echo the key it rejected in its error message. That message
   // is shown in the transcript, so the key is removed before it leaves here.
@@ -240,6 +250,7 @@ export function openSutra(ctx, definition) {
       repair();
       controller = new AbortController();
       const { signal } = controller;
+      subagents.reset();
       history.messages.push(backend.userMessage(text, attachments.length ? attachmentParts(ctx.dataDir, attachments) : []));
       save();
       const usage = { inputTokens: 0, outputTokens: 0 };
@@ -293,9 +304,11 @@ export function openSutra(ctx, definition) {
             if (result.stop === 'max_tokens') {
               emit.tool({ id: call.id, status: 'error', output: 'Cut off at the output limit.' });
               results.push({ id: call.id, text: 'Your reply hit the output limit before this call was complete. Retry with a smaller input.', isError: true });
-            } else results.push(await execute(call, signal));
+            // Sub-agents run side by side while the rest of the turn's calls go one at a time.
+            } else if (call.name === 'task') results.push(execute(call, signal, usage).catch(error => ({ id: call.id, text: error.message, isError: true })));
+            else results.push(await execute(call, signal, usage));
           }
-          history.messages.push(...[].concat(backend.toolResults(results)));
+          history.messages.push(...[].concat(backend.toolResults(await Promise.all(results))));
           save();
           if (signal.aborted) break;
           if (step === MAX_STEPS - 1) emit.info('Paused after ' + MAX_STEPS + ' steps. Send a message to continue.');
@@ -309,7 +322,7 @@ export function openSutra(ctx, definition) {
     setMode() { /* the mode is read from the session on every tool call */ },
     close() {
       controller?.abort(new Error('Stopped.'));
-      return Promise.all([toolbox.stop(), ...[...servers.values()].map(client => client.close())]);
+      return Promise.all([toolbox.stop(), subagents.idle(), ...[...servers.values()].map(client => client.close())]);
     }
   };
 }

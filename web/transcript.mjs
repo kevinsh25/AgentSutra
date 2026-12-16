@@ -15,9 +15,18 @@ function ToolStatus({ status }) {
   return html`<${Icon} name="x" size=${14} class="bad" />`;
 }
 
+const tokens = n => n >= 10000 ? Math.round(n / 1000) + 'k' : n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(n);
+
+// A sub-agent: one line of live status, then its requests, tokens and time; its steps are in the body.
+function taskLine(item) {
+  if (item.status === 'running' || item.status === 'pending') return item.queued ? 'Waiting for a free slot' : item.steps?.at(-1)?.title || (item.requests ? 'Thinking' : 'Starting');
+  const sum = (item.inputTokens || 0) + (item.outputTokens || 0);
+  return [item.requests + (item.requests === 1 ? ' request' : ' requests'), tokens(sum) + ' tokens', ((item.ms || 0) / 1000).toFixed(1) + ' s'].join(' · ');
+}
+
 function Tool({ item }) {
   const hasDiff = Array.isArray(item.diffs) && item.diffs.length > 0;
-  const expandable = hasDiff || !!item.output || ((item.kind === 'mcp' || item.sentence) && item.input && item.kind !== 'edit') || (item.kind === 'bash' && (item.title || '').includes('\n'));
+  const expandable = hasDiff || !!item.output || ((item.kind === 'mcp' || item.sentence) && item.input && item.kind !== 'edit') || (item.kind === 'bash' && (item.title || '').includes('\n')) || (item.kind === 'task' && !!item.input);
   const [open, setOpen] = useState(false);
   const stats = hasDiff ? diffStats(item.diffs) : null;
   const firstLine = String(item.title || item.name || 'Tool').split('\n')[0];
@@ -31,7 +40,12 @@ function Tool({ item }) {
       ${item.files && !hasDiff && html`<span class="muted small">${item.files.length} ${item.files.length === 1 ? 'file' : 'files'}</span>`}
       <span class="tool-end"><${ToolStatus} status=${item.status} />${expandable && html`<${Icon} name="chevron" size=${14} class=${'muted ' + (open ? 'turn' : '')} />`}</span>
     </button>
+    ${item.kind === 'task' && item.requests !== undefined && html`<div class="task-line muted small">${taskLine(item)}</div>`}
     ${open && html`<div class="tool-body">
+      ${item.kind === 'task' && item.input && html`<pre class="code"><code>${item.input.prompt}</code></pre>`}
+      ${item.kind === 'task' && item.steps?.length > 0 && html`<ul class="task-steps">
+        ${item.stepsTotal > item.steps.length && html`<li class="muted small">${item.stepsTotal - item.steps.length} earlier steps not shown</li>`}
+        ${item.steps.map(step => html`<li class=${'task-' + step.status}><${ToolStatus} status=${step.status} /><span class="mono">${step.title}</span></li>`)}</ul>`}
       ${item.kind === 'bash' && !item.sentence && html`<pre class="code cmd"><code>$ ${item.title}</code></pre>`}
       ${item.sentence && item.input && item.kind !== 'edit' && html`<pre class="code"><code>${typeof item.input === 'string' ? item.input : JSON.stringify(item.input, null, 2)}</code></pre>`}
       ${item.kind === 'mcp' && item.input && html`<pre class="code"><code>${JSON.stringify(item.input, null, 2)}</code></pre>`}
