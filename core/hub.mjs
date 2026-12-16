@@ -1,5 +1,6 @@
 import { mkdirSync, realpathSync } from 'node:fs';
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
+import { resolveAttachments } from './attachments.mjs';
 import { createChecks, parseCheck } from './checks.mjs';
 import * as git from './git.mjs';
 import { enabledServers } from './mcp.mjs';
@@ -185,7 +186,7 @@ export function createHub({ store, providers }) {
     };
   }
 
-  async function runTurn(session, text, userItemId) {
+  async function runTurn(session, text, userItemId, files = []) {
     session.busy = true;
     session.stopping = false;
     touch(session, { status: 'running', note: undefined, lastError: undefined });
@@ -202,7 +203,7 @@ export function createHub({ store, providers }) {
         if (session.removing || session.gone) { try { await driver.close(); } catch { /* already gone */ } leaving(session); }
         session.driver = driver;
       }
-      await session.driver.send(text);
+      await session.driver.send(text, files);
     } catch (error) {
       if (!session.stopping) failed = error;
     }
@@ -222,7 +223,7 @@ export function createHub({ store, providers }) {
     touch(session, { status: failed ? 'error' : 'idle', pending: 0, lastError: failed ? clip(failed.message, 300) : undefined,
       unread: !failed || undefined });
     broadcast({ type: 'turn', sessionId: session.meta.id, ok: !failed });
-    if (next) runTurn(session, next.text, next.id);
+    if (next) runTurn(session, next.text, next.id, next.files);
     else if (!failed && !session.stopping) autoCheck(session);
   }
 
@@ -266,22 +267,26 @@ export function createHub({ store, providers }) {
     return session.meta;
   }
 
-  function send(id, text) {
+  function send(id, text, attachments) {
     const session = get(id);
-    if (typeof text !== 'string' || !text.trim()) throw new HttpError(400, 'Write a message first.');
+    // Only the built-in agent reads attachments; the other agents are started and spoken to as before.
+    if (attachments?.length && providers.get(session.meta.provider)?.kind !== 'sutra') throw new HttpError(409, 'Attachments are not supported for this agent yet. Only the built-in agent can read them.');
+    const files = attachments?.length ? resolveAttachments(store.sessionDir(id), attachments) : [];
+    if (typeof text !== 'string' || (!text.trim() && !files.length)) throw new HttpError(400, 'Write a message first.');
     if (text.length > 400000) throw new HttpError(413, 'That message is too long.');
     if (session.meta.closed) throw new HttpError(409, 'This session is closed because its worktree was removed.');
     leaving(session);
     const itemId = newId('u_');
+    const extra = files.length ? { attachments: files } : {};
     if (session.busy) {
-      upsert(session, { id: itemId, type: 'user', text, queued: true });
-      session.queue.push({ id: itemId, text });
+      upsert(session, { id: itemId, type: 'user', text, queued: true, ...extra });
+      session.queue.push({ id: itemId, text, files });
       return session.meta;
     }
-    upsert(session, { id: itemId, type: 'user', text });
+    upsert(session, { id: itemId, type: 'user', text, ...extra });
     checks.stop(session);   // runTurn waits for it to be gone
-    if (!session.meta.titled) touch(session, { title: titleFrom(text), titled: true });
-    runTurn(session, text);
+    if (!session.meta.titled) touch(session, { title: titleFrom(text || files[0].name), titled: true });
+    runTurn(session, text, undefined, files);
     return session.meta;
   }
 
