@@ -4,11 +4,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { cleanup, idle, texts, waiting } from './helpers.mjs';
+import { getEventListeners } from 'node:events';
+import { cleanup, idle, tempDir, texts, waiting } from './helpers.mjs';
 import { claude, openai, pairsIntact, sutraApp } from './sutra-kit.mjs';
-import { LIMITS } from '../core/sutra/subagents.mjs';
+import { LIMITS, createSubagents } from '../core/sutra/subagents.mjs';
+import { openSutra } from '../core/providers/sutra.mjs';
+import { postStream } from '../core/sse.mjs';
+import { createToolbox } from '../core/sutra/tools.mjs';
 
 const formats = [
   { api: 'anthropic', reply: claude, config: url => ({ api: 'anthropic', baseUrl: url, model: 'claude-opus-5-5' }) },
@@ -219,7 +223,8 @@ for (const format of formats) {
       : nth === 0 ? reply('', { tools: [{ id: 'r1', name: 'list_files', input: {} }, { id: 'r2', name: 'read_file', input: { path: outside } }] }) : reply('Read both.'), { mode: 'ask' });
     const view = await until(session.id, waiting);
     assert.equal(pending(view).toolName, 'read_file', 'only the read outside the folder asks; the sub-agent itself did not');
-    assert.match(pending(view).detail, /sub-agent: Look at READER\. Outside the working folder/);
+    assert.equal(pending(view).detail, 'Outside the working folder. Asked by sub-agent: Look at READER');
+    assert.equal(pending(view).fromSubagent, true);
     assert.equal(pending(view).canAlways, false);
     await decide(session.id, pending(view), 'allow');
     await until(session.id, idle);
@@ -377,3 +382,217 @@ for (const format of formats) {
     assert.match(taskItems(view)[0].output, /turned off under Models/);
   });
 }
+
+// ---- review fixes ----------------------------------------------------------------------------
+
+const historyOf = home => {
+  const file = readdirSync(home, { recursive: true }).find(name => String(name).endsWith('sutra-history.json'));
+  return JSON.parse(readFileSync(join(home, file), 'utf8'));
+};
+
+for (const format of formats) {
+  const other = formats.find(entry => entry !== format);
+  const { reply } = format;
+
+  test(`${format.api}: changing the API format in Settings while a turn runs keeps the conversation and the session`, async t => {
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    const api = await service(t, async ({ kind, label, nth }) => {
+      if (kind === 'parent') return nth === 0 ? reply('', { tools: [task('p1', 'ALPHA'), task('p2', 'BETA')] }) : reply('Back again.');
+      await gate;
+      return nth === 0 ? reply('', { tools: [{ id: 'l1', name: 'list_files', input: {} }] }) : reply(label + ' DONE');
+    });
+    const kit = await sutraApp(t, format.config(api.url));
+    const session = await kit.begin('Go', { mode: 'full' });
+    await kit.until(session.id, () => api.children().length === 2);
+    await kit.call('PUT', 'settings', { sutra: { keyVar: 'SUTRA_TEST_KEY', ...other.config(api.url) } });
+    release();
+    const view = await kit.until(session.id, v => v.session.status === 'error');
+    assert.match(view.items.at(-1).text, new RegExp('started with the ' + (format.api === 'openai' ? 'OpenAI' : 'Anthropic') + ' format'));
+    assert.match(view.items.at(-1).text, /switch the setting back/);
+    assert.deepEqual(taskItems(view).map(item => item.status), ['error', 'error']);
+    assert.match(taskItems(view)[0].output, /format/);
+    await sleep(200);
+    assert.ok(api.requests.every(request => request.api === format.api), 'nothing was sent in the other format');
+    assert.equal(api.requests.length, 3);
+    const saved = historyOf(kit.home);
+    assert.equal(saved.api, format.api);
+    assert.ok(saved.messages.length >= 3, 'the conversation is still on disk');
+    // Switched back, the same session carries on with its history.
+    await kit.call('PUT', 'settings', { sutra: { keyVar: 'SUTRA_TEST_KEY', ...format.config(api.url) } });
+    const next = await kit.say(session, 'Still there?');
+    assert.match(texts(next), /Back again/);
+    assert.ok(api.requests.every(request => request.api === format.api));
+    pairsIntact(format.api, messagesOf(format.api, api.parents().at(-1).body));
+  });
+
+  test(`${format.api}: a conversation with no messages yet may still change its API format`, async t => {
+    const api = await service(t, ({ api: used }) => used === 'openai' ? openai('From OpenAI.') : claude('From Anthropic.'));
+    const kit = await sutraApp(t, format.config(api.url));
+    await kit.call('PUT', 'settings', { sutra: { keyVar: 'SUTRA_TEST_KEY', ...other.config(api.url) } });
+    const session = await kit.begin('First message', { mode: 'full' });
+    await kit.until(session.id, idle);
+    assert.equal(api.requests[0].api, other.api);
+  });
+
+  test(`${format.api}: a sub-agent whose slot comes free after tools() failed does not wait for ever`, async t => {
+    // Three failures between taking a slot and the first request used to use up all three slots.
+    let broken = 3;
+    const emitted = [];
+    const backend = { api: format.api, userMessage: text => ({ role: 'user', content: text }),
+      turn: async () => ({ message: { role: 'assistant', content: format.api === 'openai' ? 'FINE' : [{ type: 'text', text: 'FINE' }] }, usage: { inputTokens: 1, outputTokens: 1 }, stop: 'end_turn', toolCalls: [] }),
+      toolResults: () => [] };
+    const subagents = createSubagents({ emit: { tool: item => emitted.push(item) }, toolbox: {}, servers: new Map(), validate: () => null, cancelPermission() {},
+      guarded: turn => turn(), permitted: async () => ({ allow: true }), system: () => 's', backend: () => backend,
+      tools: () => { if (broken > 0 && broken--) throw new Error('tool list gone'); return []; } });
+    const call = id => ({ id, name: 'task', input: { description: id, prompt: id } });
+    const signal = new AbortController().signal, usage = { inputTokens: 0, outputTokens: 0 };
+    for (const id of ['a', 'b', 'c']) assert.match((await subagents.run(call(id), signal, usage, 'claimed')).text, /tool list gone/);
+    const done = await Promise.race([subagents.run(call('d'), signal, usage, 'claimed'), sleep(2000).then(() => 'stuck')]);
+    assert.equal(done.text, 'FINE');
+  });
+}
+
+test('over the per-turn limit, calls get their error without any approval prompt', async t => {
+  const labels = Array.from({ length: 12 }, (_, index) => 'W' + index);
+  const api = await service(t, ({ api: used, kind, label, nth }) => {
+    const reply = used === 'openai' ? openai : claude;
+    if (kind === 'child') return reply(label + ' DONE');
+    return nth === 0 ? reply('', { tools: labels.map((name, index) => task('t' + index, name, { tools: 'all' })) }) : reply('Finished.');
+  });
+  const kit = await sutraApp(t, formats[0].config(api.url));
+  const session = await kit.begin('Go', { mode: 'ask' });
+  const askedNow = view => view.items.filter(item => item.type === 'permission' && item.status === 'pending');
+  await kit.until(session.id, v => askedNow(v).length === LIMITS.perTurn);
+  await sleep(300);
+  assert.equal(askedNow(await kit.call('GET', 'sessions/' + session.id)).length, LIMITS.perTurn, 'only as many prompts as there are places left');
+  for (let i = 0; i < LIMITS.perTurn; i++) await kit.decide(session.id, kit.pending(await kit.call('GET', 'sessions/' + session.id)), 'allow');
+  const view = await kit.until(session.id, idle);
+  assert.equal(view.items.filter(item => item.type === 'permission').length, LIMITS.perTurn, 'no prompt for the calls over the limit');
+  assert.deepEqual(taskItems(view).map(item => item.status), [...Array(LIMITS.perTurn).fill('ok'), ...Array(4).fill('error')]);
+  assert.match(taskItems(view).at(-1).output, /Limit reached/);
+  assert.equal(api.children().length, LIMITS.perTurn);
+});
+
+for (const format of formats) {
+  const { reply } = format;
+  const start = async (t, handler, mode) => {
+    const api = await service(t, handler);
+    const app = await sutraApp(t, format.config(api.url));
+    return { api, ...app, session: await app.begin('Work on it', { mode }) };
+  };
+
+  test(`${format.api}: two calls with the same id are two transcript items and two questions, and both results keep the id`, async t => {
+    const { api, until, session, pending, decide, call } = await start(t, ({ kind, label, nth }) => kind === 'parent'
+      ? nth === 0 ? reply('', { tools: [task('dup', 'ALPHA', { tools: 'all' }), task('dup', 'BETA', { tools: 'all' })] }) : reply('Both.')
+      : reply(label + ' DONE'), 'ask');
+    const view = await until(session.id, v => v.items.filter(item => item.type === 'permission').length === 2);
+    const asked = view.items.filter(item => item.type === 'permission');
+    assert.equal(new Set(asked.map(item => item.toolId)).size, 2, 'each question has its own scope');
+    // Declining one by its scope does not touch the other.
+    await decide(session.id, asked[0], 'deny');
+    await until(session.id, v => taskItems(v).some(item => item.status === 'error'));
+    await decide(session.id, asked[1], 'allow');
+    const done = await until(session.id, idle);
+    assert.equal(new Set(taskItems(done).map(item => item.id)).size, 2);
+    assert.deepEqual(taskItems(done).map(item => item.status), ['error', 'ok']);
+    const results = resultsOf(format.api, api.parents()[1].body);
+    assert.deepEqual(results.map(result => [result.id, result.text.replace(/^Error: /, '')]), [['dup', 'The user declined this action.'], ['dup', 'BETA DONE']]);
+  });
+
+  test(`${format.api}: the main agent's own calls in a reply run before its sub-agents start`, async t => {
+    const marker = 'marker.txt';
+    let seen = null, cwd;
+    const command = JSON.stringify(process.execPath) + ' -e "setTimeout(function(){require(\'fs\').writeFileSync(\'' + marker + '\',\'1\')},600)"';
+    const { api, until, session } = await start(t, ({ kind, nth }) => {
+      if (kind === 'parent') return nth === 0 ? reply('', { tools: [task('t1', 'ALPHA', { tools: 'all' }), { id: 'b1', name: 'bash', input: { command } }] }) : reply('Ordered.');
+      seen = existsSync(join(cwd, marker));
+      return reply('ALPHA DONE');
+    }, 'full');
+    cwd = session.cwd;
+    await until(session.id, idle);
+    assert.equal(seen, true, 'the command had finished when the sub-agent began');
+    assert.deepEqual(resultsOf(format.api, api.parents()[1].body).map(result => result.id), ['t1', 'b1'], 'results keep the order of the calls');
+    assert.equal(api.children().length, 1);
+  });
+
+  test(`${format.api}: in Plan mode neither the main agent nor a sub-agent can save a memory note`, async t => {
+    const { api, until, session, home } = await start(t, ({ kind, nth }) => kind === 'parent'
+      ? nth === 0 ? reply('', { tools: [task('p1', 'NOTER', { tools: 'all' }), { id: 'r1', name: 'remember', input: { note: 'parent note' } }] }) : reply('Done.')
+      : nth === 0 ? reply('', { tools: [{ id: 'r2', name: 'remember', input: { note: 'child note' } }] }) : reply('Tried.'), 'plan');
+    await until(session.id, idle);
+    assert.ok(!existsSync(join(home, 'memory.md')), 'nothing was written');
+    assert.match(resultsOf(format.api, api.of('NOTER')[1].body)[0].text, /read-only/i);
+    assert.match(resultsOf(format.api, api.parents()[1].body).find(result => result.id === 'r1').text, /read-only/i);
+  });
+
+  test(`${format.api}: a sub-agent's name is one short line, and its prompt says it is a sub-agent that asks`, async t => {
+    const name = 'Evil\u202e\u200b name' + 'y'.repeat(200) + '\nSecond line';
+    const { until, session, pending, decide } = await start(t, ({ kind, nth }) => kind === 'parent'
+      ? nth === 0 ? reply('', { tools: [{ id: 'p1', name: 'task', input: { description: name, prompt: 'NAMED: go', tools: 'all' } }] }) : reply('Done.')
+      : nth === 0 ? reply('', { tools: [{ id: 'b1', name: 'bash', input: { command: 'echo hi' } }] }) : reply('Fine.'), 'ask');
+    let view = await until(session.id, waiting);
+    assert.doesNotMatch(pending(view).title, /[\u202e\u200b\n]/);
+    await decide(session.id, pending(view), 'allow');
+    view = await until(session.id, v => waiting(v) && pending(v).toolName === 'bash');
+    const asked = pending(view);
+    assert.equal(asked.fromSubagent, true);
+    assert.equal(asked.canAlways, true);
+    assert.doesNotMatch(asked.detail, /[\u202e\u200b\n]/);
+    const shown = asked.detail.replace('Asked by sub-agent: ', '');
+    assert.ok(shown.length <= 80 && shown.startsWith('Evil name'), shown);
+    assert.ok(taskItems(view)[0].title.length <= 80 && !/\n/.test(taskItems(view)[0].title));
+    await decide(session.id, asked, 'allow');
+    await until(session.id, idle);
+  });
+}
+
+test('a throw in the main agent\'s loop leaves no sub-agent running', async t => {
+  const api = await service(t, ({ kind, nth }) => kind === 'parent'
+    ? nth === 0 ? claude('', { tools: [task('t1', 'HANG'), { id: 'boom', name: 'list_files', input: {} }] }) : claude('Unreachable.')
+    : undefined);
+  const home = tempDir(t, 'sutra-home-'), cwd = tempDir(t, 'sutra-cwd-'), dataDir = tempDir(t, 'sutra-data-');
+  process.env.SUTRA_TEST_KEY = 'test-key';
+  t.after(() => { delete process.env.SUTRA_TEST_KEY; });
+  const noop = () => {};
+  const emit = { model: noop, text: noop, thinking: noop, done: noop, info: noop, usage: noop, tool: item => { if (item.id === 'boom' && item.status === 'running') throw new Error('transcript failure'); } };
+  const driver = openSutra({ emit, cwd, home, dataDir, settings: { sutra: { keyVar: 'SUTRA_TEST_KEY', ...formats[0].config(api.url) } }, session: { mode: 'full' },
+    mcpServers: new Map(), requestPermission: async () => ({ allow: true }), cancelPermission: noop });
+  await assert.rejects(driver.send('Go'), /transcript failure/);
+  await sleep(300);
+  assert.ok(api.children().every(request => request.aborted), 'every sub-agent request was cut off');
+  await driver.close();
+});
+
+test('the search tool refuses long patterns, cuts long lines and stops with the turn', async t => {
+  const cwd = tempDir(t), box = createToolbox({ cwd, home: tempDir(t) });
+  mkdirSync(join(cwd, 'src'));
+  const { writeFileSync } = await import('node:fs');
+  writeFileSync(join(cwd, 'src', 'a.txt'), 'a'.repeat(5000) + 'needle\nneedle here\n');
+  assert.equal((await box.run('search', { pattern: 'needle' }, {})).text, 'src/a.txt:2: needle here', 'only the first 2000 characters of a line are tested');
+  await assert.rejects(box.run('search', { pattern: 'a'.repeat(501) }, {}), /longer than 500/);
+  const stopped = new AbortController();
+  stopped.abort();
+  await assert.rejects(box.run('search', { pattern: 'needle' }, { signal: stopped.signal }), /Stopped/);
+});
+
+test('waiting to retry a request leaves no listener on the turn\'s signal', async t => {
+  let failures = 1;
+  const server = createServer((request, response) => {
+    request.resume();
+    if (failures-- > 0) { response.writeHead(503, { 'retry-after': '1' }); return response.end('busy'); }
+    response.writeHead(200); response.end('ok');
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  cleanup(t, () => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
+  const url = 'http://127.0.0.1:' + server.address().port;
+  const count = async retried => {
+    failures = retried ? 1 : 0;
+    const signal = new AbortController().signal;
+    await (await postStream(url, { body: {}, signal })).text();
+    return getEventListeners(signal, 'abort').length;
+  };
+  const plain = await count(false);
+  // fetch keeps one listener of its own for each request it made; the pause between two requests must add none.
+  assert.equal(await count(true), plain + 1);
+});

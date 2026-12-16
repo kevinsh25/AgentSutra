@@ -18,7 +18,9 @@ The sub-agent uses the same connection and model as the main agent, the same sys
 
 - Several `task` calls in one reply run at once, at most three at a time. The rest wait and show "Waiting for a free slot".
 - A sub-agent makes at most 30 model requests. If it has not finished by then it returns an error result and the main agent can retry with a narrower task.
-- The main agent can start at most 8 sub-agents in one turn. Further calls return an error result. The count starts again with your next message.
+- The main agent can start at most 8 sub-agents in one turn. Places are counted in the order of the calls, before you are asked about anything, so calls over the limit return an error result at once without a prompt. A place whose approval you decline (or that Stop cancels) is given back, since no sub-agent ran in it. The count starts again with your next message.
+- Within one reply, the main agent's own calls (edits, commands and so on) run first, one after another, and the sub-agents start after they have finished. Sub-agents given `"all"` share one folder with each other, so two of them can overwrite each other's edits; give each its own files, or use `"read"`.
+- The API format cannot change in the middle of a conversation. If you change it in Settings while a turn is running, the turn stops with an error and the conversation stays as it was; switch the setting back, or start a new session.
 - A sub-agent does not summarise its conversation when it gets long, as the main agent does. If its context window fills, it stops with an error result that says so.
 
 ### Permissions
@@ -27,18 +29,18 @@ Sub-agents do not weaken the permission rules. Every tool call a sub-agent makes
 
 - **Ask first**: a sub-agent with `"all"` asks you before each edit and command. The request says which sub-agent is asking. Declining works as it does for the main agent: the sub-agent is told, and adjusts.
 - **Auto-edit**: edits inside the working folder go ahead, commands ask.
-- **Plan only**: a sub-agent can only read, whatever `tools` it was given.
+- **Plan only**: a sub-agent can only read, whatever `tools` it was given. It cannot save notes with `remember` either, and neither can the main agent.
 - **Full access**: nothing asks.
 - Reading or writing outside the working folder asks in every mode except Full access, and cannot be allowed for the whole session.
-- **Always allow** applies as it does for the main agent: it covers that one tool for the rest of the session, whoever asked.
+- **Always allow** applies as it does for the main agent: it covers that one tool for the rest of the session, whoever asked: the main agent and every sub-agent. A request raised by a sub-agent says so under the prompt.
 
 A `task` call with `"read"` needs no approval. A `task` call with `"all"` asks first in Ask first and Auto-edit mode and shows the prompt, and each edit and command inside it is then asked about as well. Allowing the task does not allow what it does.
 
-If you press **Stop**, or delete or discard the session, the main agent and every running sub-agent stop, and no further request is sent. A model connection that is turned off or removed under Models stops them before their next request.
+If you press **Stop**, or delete or discard the session, the main agent and every running sub-agent stop, and no further request is sent. A model connection that is turned off or removed under Models stops them before their next request. Stop reaches model requests, commands and file searches at once; a tool from an MCP server takes no stop signal, so Stop may wait up to a few seconds for a slow one.
 
 ### What you see, and what the main agent sees
 
-The transcript has one item for each `task` call: its description, a live line with the sub-agent's latest tool call, and when it has finished, its request count, tokens and time. Open the item to see the prompt, the sub-agent's steps (titles and whether each succeeded, not their output) and the final answer. A permission request raised by a sub-agent appears in the transcript like any other.
+The transcript has one item for each `task` call: its description, a live line with the sub-agent's latest tool call, and when it has finished, its request count, tokens and time. Open the item to see the prompt, the sub-agent's steps (titles and whether each succeeded, not their output) and the final answer. A permission request raised by a sub-agent appears in the transcript like any other. The sub-agent's name is the description the model wrote, shown on one line and cut at 80 characters.
 
 The main agent sees only the final answer. The sub-agent's tool calls and their output are not added to the main conversation. That is the point: a search that reads fifty files costs the main conversation a paragraph. The steps are kept for display only and are not saved for resuming. If AgentSutra restarts while a sub-agent is working, the item is shown as stopped and the work is not resumed.
 
