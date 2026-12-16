@@ -6,6 +6,7 @@ import { probe } from './cli/probe.mjs';
 const usage = `AgentSutra • run your coding agents side by side
 
   node agentsutra.mjs ui     [--port N] [--host H] [--no-open] [--demo]
+  node agentsutra.mjs ui     --remote (--public-host NAME | --tls-cert FILE --tls-key FILE)   reach it from a phone, see docs/remote.md
 
 The Studio task board (patch handoffs and review briefs):
 
@@ -25,14 +26,20 @@ Check and export only read the manifest. Probe and run execute trusted commands.
 
 async function ui(args) {
   const options = { open: true };
+  const remoteFlags = {};
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === '--no-open') options.open = false;
     else if (arg === '--demo') options.demo = true;
     else if (arg === '--port' && /^\d+$/.test(args[i + 1] || '')) options.port = Number(args[++i]);
     else if (arg === '--host' && args[i + 1]) options.host = args[++i];
+    else if (arg === '--remote') remoteFlags.remote = true;
+    else if (['--public-host', '--tls-cert', '--tls-key'].includes(arg) && args[i + 1]) remoteFlags[arg.slice(2).replace(/-(\w)/g, (_, c) => c.toUpperCase())] = args[++i];
     else throw new Error(usage);
   }
+  const { remoteFromFlags } = await import('./core/remote.mjs');
+  const remote = remoteFromFlags({ ...remoteFlags, host: options.host });   // refuses before anything starts
+  if (remote) options.remote = remote;
   const { startServer } = await import('./core/server.mjs');
   let app;
   try {
@@ -42,7 +49,11 @@ async function ui(args) {
     app = await startServer({ ...options, port: 0 });
   }
   console.log('AgentSutra is running.\n\n  ' + app.url + '\n\nThis link is private to this run. Press Ctrl+C to stop.');
-  if (options.host && !['127.0.0.1', 'localhost', '::1'].includes(options.host)) {
+  if (app.remote) {
+    const where = app.remote.publicHost ? 'https://' + app.remote.publicHost + '/pair' : 'the https address of this computer, path /pair';
+    console.log('\nRemote access is on. Pair a phone or tablet from Settings, Devices, then open ' + where + ' on it.' +
+      (app.remote.tls && !options.host ? '\nIt is listening on this computer only; add --host 0.0.0.0 to accept other devices.' : ''));
+  } else if (options.host && !['127.0.0.1', 'localhost', '::1'].includes(options.host)) {
     console.log('\nWarning: --host ' + options.host + ' lets other machines reach this app. Anyone with the link can run commands as you.');
   }
   if (options.open && !process.env.CI) {
