@@ -13,6 +13,7 @@ const defaults = () => ({
     defaultMode: 'ask',
     isolateByDefault: true,
     shareMcp: true,
+    limits: { dailyUsd: null, monthlyUsd: null },   // automations stop starting sessions at these reported costs, see core/usage.mjs
     agents: {},        // per provider overrides: { command, args, enabled, model }
     customAgents: [],  // extra ACP agents: { id, label, command, args }
     sutra: { api: 'anthropic', model: '', baseUrl: '', keyVar: '' },

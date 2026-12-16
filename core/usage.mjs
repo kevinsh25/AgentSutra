@@ -1,0 +1,78 @@
+import { HttpError, record } from './util.mjs';
+
+// Usage is added up from session metadata only (no transcripts). A session counts on the local day
+// it was created, with everything it has used so far. Cost is whatever the agent reported: many
+// agents and services report none, and those sessions are counted separately and add nothing.
+export const reported = meta => (meta.usage?.costUsd || 0) > 0;
+const pad = n => String(n).padStart(2, '0');
+export const dayKey = ts => { const d = new Date(ts); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); };
+export const startOfDay = ts => { const d = new Date(ts); d.setHours(0, 0, 0, 0); return d.getTime(); };
+export const daysAgo = (ts, n) => { const d = new Date(ts); d.setDate(d.getDate() - n); d.setHours(0, 0, 0, 0); return d.getTime(); };
+export const startOfMonth = ts => { const d = new Date(ts); d.setDate(1); d.setHours(0, 0, 0, 0); return d.getTime(); };
+
+const empty = () => ({ sessions: 0, inputTokens: 0, outputTokens: 0, costUsd: 0, noCost: 0 });
+function add(total, meta) {
+  total.sessions++;
+  total.inputTokens += meta.usage?.inputTokens || 0;
+  total.outputTokens += meta.usage?.outputTokens || 0;
+  if (reported(meta)) total.costUsd = +(total.costUsd + meta.usage.costUsd).toFixed(6); else total.noCost++;
+}
+
+// Totals for the sessions created from `since` on.
+export function totalSince(metas, since) {
+  const total = empty();
+  for (const meta of metas) if (meta.createdAt >= since) add(total, meta);
+  return total;
+}
+
+export function usageSummary(metas, { days = 30, now = Date.now(), projectName = id => id } = {}) {
+  const first = daysAgo(now, days - 1);
+  const perDay = new Map(), agents = {}, projects = {}, total = empty();
+  for (let t = first; t <= now;) {
+    perDay.set(dayKey(t), empty());
+    const next = new Date(t); next.setDate(next.getDate() + 1); t = next.getTime();
+  }
+  for (const meta of metas) {
+    if (!(meta.createdAt >= first && meta.createdAt <= now)) continue;
+    const bucket = perDay.get(dayKey(meta.createdAt));
+    if (!bucket) continue;
+    add(bucket, meta);
+    add(agents[meta.provider || 'unknown'] ||= empty(), meta);
+    add(projects[meta.projectId || 'unknown'] ||= empty(), meta);
+    add(total, meta);
+  }
+  const list = map => Object.entries(map).map(([id, value]) => ({ id, ...value })).sort((a, b) => b.costUsd - a.costUsd || b.sessions - a.sessions);
+  return {
+    days, total,
+    perDay: [...perDay].map(([date, value]) => ({ date, ...value })),
+    agents: list(agents),
+    projects: list(projects).map(entry => ({ ...entry, name: projectName(entry.id) })),
+    periods: { today: totalSince(metas, startOfDay(now)), week: totalSince(metas, daysAgo(now, 6)), month: totalSince(metas, daysAgo(now, 29)) }
+  };
+}
+
+// Spending limits, in US dollars: { dailyUsd, monthlyUsd }, each a positive number or null for no limit.
+export function parseLimits(input, current = {}) {
+  if (!record(input)) throw new HttpError(400, 'Send the limits as an object.');
+  const out = { dailyUsd: current.dailyUsd ?? null, monthlyUsd: current.monthlyUsd ?? null };
+  for (const key of ['dailyUsd', 'monthlyUsd']) {
+    if (!(key in input)) continue;
+    const given = input[key];
+    if (given === null || given === '') { out[key] = null; continue; }
+    const amount = typeof given === 'number' ? given : /^\d+(\.\d{1,2})?$/.test(String(given).trim()) ? Number(given) : NaN;
+    if (!Number.isFinite(amount) || amount <= 0 || amount > 1e6) throw new HttpError(400, 'Enter a limit in US dollars greater than zero, or leave it empty for no limit.');
+    out[key] = Math.round(amount * 100) / 100;
+  }
+  return out;
+}
+
+// Why automations should not start a session right now, or null. Only reported cost counts.
+export function limitReason(limits, metas, now) {
+  if (!limits) return null;
+  const check = (limit, since, label) => {
+    if (!limit) return null;
+    const spent = totalSince(metas, since).costUsd;
+    return spent >= limit ? 'The ' + label + ' spending limit is reached ($' + spent.toFixed(2) + ' of $' + limit.toFixed(2) + ' reported).' : null;
+  };
+  return check(limits.dailyUsd, startOfDay(now), 'daily') || check(limits.monthlyUsd, startOfMonth(now), 'monthly');
+}
