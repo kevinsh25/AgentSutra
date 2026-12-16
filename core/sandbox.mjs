@@ -5,7 +5,7 @@
 // When the sandbox cannot start, the command is refused. It is never run on the computer instead.
 import { createHash, randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { lstatSync, realpathSync } from 'node:fs';
+import { lstatSync, mkdirSync, readdirSync, realpathSync, rmdirSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -23,15 +23,16 @@ export function parseSandbox(value) {
   if (value === null) return null;
   const bad = message => new HttpError(400, message);
   if (!record(value)) throw bad('The sandbox must be an object, or null to turn it off.');
-  for (const key of Object.keys(value)) if (!['engine', 'image', 'network', 'memoryMb', 'cpus', 'pidsLimit'].includes(key)) throw bad('Unknown sandbox setting "' + key.slice(0, 40) + '".');
-  const { engine, image, network = DEFAULTS.network, memoryMb = DEFAULTS.memoryMb, cpus = DEFAULTS.cpus, pidsLimit = DEFAULTS.pidsLimit } = value;
+  for (const key of Object.keys(value)) if (!['engine', 'image', 'network', 'memoryMb', 'cpus', 'pidsLimit', 'runAsRoot'].includes(key)) throw bad('Unknown sandbox setting "' + key.slice(0, 40) + '".');
+  const { engine, image, network = DEFAULTS.network, memoryMb = DEFAULTS.memoryMb, cpus = DEFAULTS.cpus, pidsLimit = DEFAULTS.pidsLimit, runAsRoot = false } = value;
   if (!ENGINES.includes(engine)) throw bad('Choose docker or podman.');
   if (typeof image !== 'string' || !IMAGE.test(image) || image.includes('..') || image.includes('//')) throw bad('Enter an image name such as node:22 or ghcr.io/acme/tools:1, with no spaces and not starting with "-".');
   if (network !== 'none' && network !== 'on') throw bad('Network must be "none" or "on".');
   if (!Number.isInteger(memoryMb) || memoryMb < 64 || memoryMb > 262144) throw bad('Memory must be a whole number of megabytes from 64 to 262144.');
   if (typeof cpus !== 'number' || !Number.isFinite(cpus) || cpus < 0.1 || cpus > 128 || Math.round(cpus * 100) !== cpus * 100) throw bad('CPUs must be a number from 0.1 to 128, with at most two decimals.');
   if (!Number.isInteger(pidsLimit) || pidsLimit < 16 || pidsLimit > 65536) throw bad('The process limit must be a whole number from 16 to 65536.');
-  return { engine, image, network, memoryMb, cpus, pidsLimit };
+  if (typeof runAsRoot !== 'boolean') throw bad('"Run as root in the container" must be true or false.');
+  return { engine, image, network, memoryMb, cpus, pidsLimit, ...(runAsRoot ? { runAsRoot } : {}) };
 }
 
 export const pullLine = config => config.engine + ' pull ' + config.image;
@@ -46,6 +47,14 @@ export function engineProgram(config, env = process.env) {
 const real = path => { try { return realpathSync(path); } catch { return null; } };
 const inside = (parent, child) => { const rel = relative(parent, child); return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel)); };
 const kind = path => { try { const stat = lstatSync(path); return stat.isDirectory() ? 'dir' : stat.isFile() ? 'file' : 'other'; } catch { return null; } };
+// The engines read `--mount` as one line of comma-separated `key=value` fields, CSV style: a comma starts a new field, a
+// double quote starts a quoted one and a line break ends the line, so a folder name with one of them could add or change
+// a field (another source folder, no `readonly`). `=` and `:` are safe there: each field is split at its first `=` only, and
+// `--mount` does not split at colons. A leading `-` could be taken for an option. Such a folder is refused, not escaped.
+export const unmountable = path => /[,"\r\n]/.test(path) || path.startsWith('-');
+const UNMOUNTABLE = 'The sandbox cannot use this folder because its path contains a comma, a double quote or a line break, which the container engine cannot mount safely. Rename the folder, or a folder above it, then try again.';
+const runningAsRoot = (platform = process.platform, uid = process.getuid?.()) => platform !== 'win32' && uid === 0;
+export const ROOT_REFUSED = 'AgentSutra is running as root, so commands in the container would run as root too. To allow that, tick "Run as root in the container" in this project\'s sandbox settings. Otherwise start AgentSutra as your own user.';
 
 // The folders the container may see. Returns { root, workdir, gitDir, dotGit } or { refused }.
 // `root` is the session's folder (its worktree, or the project folder), `gitDir` the main repository's Git folder (worktrees).
@@ -63,13 +72,19 @@ export function mounts({ meta, dataRoot, home = homedir(), worktreesDir }) {
   }
   const out = { root, workdir: '/work' + (cwd === root ? '' : '/' + relative(root, cwd).split(sep).join('/')) };
   // The session's own .git (a file in a worktree, a folder in a project) is laid read-only over the writable folder:
-  // a container that could change it could point Git at hooks or settings that run on the computer later.
+  // a container that could change it could point Git at hooks or settings. When the folder has no .git at all (a project
+  // folder that is not a repository, or a subfolder of one), an empty folder of the app's is laid there read-only, so no
+  // repository can be made at the top of /work. The app's own Git never uses a .git that a container could write anyway
+  // (core/git.mjs names the repository on every call); this is a second line, and Git folders in subfolders stay possible.
   const dotGit = join(root, '.git'), found = kind(dotGit);
   if (found === 'dir' || found === 'file') out.dotGit = dotGit;
+  else if (found === 'other') return { refused: 'The .git entry at the top of this session\'s folder is a link, which the sandbox will not mount over. Remove it, then try again.' };
+  else out.emptyGit = join(data, 'sandbox', 'empty');
   if (tree && tree.repo) {
     const common = real(join(tree.repo, '.git'));
     if (common && kind(common) === 'dir' && !inside(root, common)) out.gitDir = common;
   }
+  if ([out.root, out.dotGit, out.gitDir, out.emptyGit].some(path => path && unmountable(path))) return { refused: UNMOUNTABLE };
   return out;
 }
 
@@ -80,9 +95,11 @@ export function engineArgs({ config, name, sessionId, dataRoot, folders, shell, 
     '--label', 'agentsutra.session=' + sessionId, '--label', 'agentsutra.home=' + dataHash(dataRoot),
     '--workdir', folders.workdir, '--mount', 'type=bind,src=' + folders.root + ',dst=/work'];
   if (folders.dotGit) args.push('--mount', 'type=bind,src=' + folders.dotGit + ',dst=/work/.git,readonly');
+  else if (folders.emptyGit) args.push('--mount', 'type=bind,src=' + folders.emptyGit + ',dst=/work/.git,readonly');
   if (folders.gitDir) args.push('--mount', 'type=bind,src=' + folders.gitDir + ',dst=' + folders.gitDir + ',readonly');
   args.push('--network', config.network === 'on' ? 'bridge' : 'none', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
     '--pids-limit', String(config.pidsLimit), '--memory', config.memoryMb + 'm', '--cpus', String(config.cpus));
+  // As root, launch refuses unless the person allowed root (ROOT_REFUSED); then the container runs as root and says so.
   if (platform !== 'win32' && uid !== undefined && gid !== undefined) {
     if (config.engine === 'podman') args.push('--userns', 'keep-id');
     args.push('--user', uid + ':' + gid);
@@ -121,7 +138,8 @@ export function createSandbox({ store }) {
     if (!engine.running) return { engine, message: config.engine + ' is installed but did not answer. Start it, then check again. ' + engine.error, pull: pullLine(config) };
     const image = await run(program, ['image', 'inspect', '--format', '{{.Id}}', config.image], { cwd, env, timeout: PREFLIGHT_MS });
     if (image.code !== 0) return { engine, image: { present: false }, message: 'The image ' + config.image + ' is not on this computer. The app never pulls images itself. Run this line in a terminal, then check again:', pull: pullLine(config) };
-    return { engine, image: { present: true, id: image.stdout.trim().slice(0, 80) }, message: 'Ready: ' + config.engine + (engine.version ? ' ' + engine.version : '') + ' is running and ' + config.image + ' is on this computer.' };
+    if (runningAsRoot() && !config.runAsRoot) return { engine, image: { present: true, id: image.stdout.trim().slice(0, 80) }, message: ROOT_REFUSED };
+    return { engine, image: { present: true, id: image.stdout.trim().slice(0, 80) }, message: 'Ready: ' + config.engine + (engine.version ? ' ' + engine.version : '') + ' is running and ' + config.image + ' is on this computer.' + (runningAsRoot() ? ' Commands will run as root in the container, because AgentSutra runs as root and you allowed it.' : '') };
   }
 
   // Starts a command in a container. Returns at once with an object that acts like a child process: `stdout`, `stderr`,
@@ -163,8 +181,15 @@ export function createSandbox({ store }) {
     Promise.resolve().then(async () => {   // after the caller has attached its listeners
       program = engineProgram(config);
       if (!program) return refuse(missingEngine(config));
+      if (runningAsRoot() && !config.runAsRoot) return refuse(refusal(ROOT_REFUSED, config));
       const folders = mounts({ meta, dataRoot: dataRoot(), worktreesDir: store.worktreesDir });
       if (folders.refused) return refuse(refusal(folders.refused, config));
+      if (folders.emptyGit) {
+        try { mkdirSync(folders.emptyGit, { recursive: true }); if (readdirSync(folders.emptyGit).length) throw new Error('the folder ' + folders.emptyGit + ' should be empty; remove what is in it'); }
+        catch (error) { return refuse(refusal('The sandbox could not prepare its empty folder: ' + error.message, config)); }
+        // The engine makes an empty .git folder in the session's folder to mount over; it is removed when the container ends.
+        box.once('close', () => { try { rmdirSync(join(folders.root, '.git')); } catch { /* not empty, in use or gone: left alone */ } });
+      }
       const env = agentEnv(), cwd = tmpdir();
       const state = await inspect(config);
       if (stopped) return end(null, 'SIGTERM');

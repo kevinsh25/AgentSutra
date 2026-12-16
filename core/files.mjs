@@ -1,6 +1,6 @@
 import { constants, lstatSync, openSync, closeSync, readSync, fstatSync, opendirSync, readlinkSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, sep } from 'node:path';
-import { run } from './proc.mjs';
+import { git } from './git.mjs';
 import { HttpError, isDirectory } from './util.mjs';
 
 // The read-only file view of a session: a listing of one folder at a time and the content of one file.
@@ -167,7 +167,7 @@ export function createFiles({ store, get }) {
       try { for (const name of readdirSync(data)) { try { const other = statSync(join(data, name), { bigint: true }); if (other.ino === stat.ino && other.dev === stat.dev) throw new HttpError(403, 'AgentSutra\'s own data folder is not shown.'); } catch (error) { if (error instanceof HttpError) throw error; } } } catch (error) { if (error instanceof HttpError) throw error; }
     }
     const name = relative(root, real).split(sep).join('/');
-    const tracked = await run('git', ['ls-files', '--error-unmatch', '--', name], { cwd: root, timeout: 5000 });
+    const tracked = await git(root, ['ls-files', '--error-unmatch', '--', name], { timeout: 5000 });
     if (tracked.code !== 0) throw refuse;
   }
 

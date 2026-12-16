@@ -59,6 +59,7 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     if (actionsStopped(meta)) store.saveMeta(meta);   // and its actions: they are not started again by themselves
     sessions.set(meta.id, runtime(meta));
   }
+  git.adoptAll(store.state.projects, [...sessions.values()].map(s => s.meta), () => store.save());   // which repository each folder belongs to; see core/git.mjs
 
   // A project's actions that were running when the app closed are shown as stopped. Nothing restarts them.
   function actionsStopped(meta) {
@@ -554,8 +555,8 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     if (!isDirectory(full)) throw new HttpError(400, 'That folder does not exist.');
     const existing = store.state.projects.find(p => p.path === full);
     if (existing) return existing;
-    const info = await git.repoInfo(full);
-    const entry = { id: newId('pr_'), name: (name || basename(full) || full).slice(0, 80), path: full, git: info.git, createdAt: now() };
+    const entry = { id: newId('pr_'), name: (name || basename(full) || full).slice(0, 80), path: full, createdAt: now() };
+    await git.adoptProject(entry);   // records its repository, or that it has none, once; see core/git.mjs
     store.state.projects.push(entry);
     store.save();
     broadcast({ type: 'projects', projects: store.state.projects });

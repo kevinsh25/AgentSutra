@@ -15,7 +15,9 @@ import { mockApi } from './mock-api.mjs';
 
 const POSIX = { skip: process.platform === 'win32' ? 'the fake engine runs commands with /bin/sh' : false };
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-const SETTINGS = { engine: 'docker', image: 'node:22' };
+// When the tests run as root (a container, some CI), the sandbox refuses unless root inside the container is allowed.
+const ROOT = process.platform !== 'win32' && process.getuid?.() === 0;
+const SETTINGS = { engine: 'docker', image: 'node:22', ...(ROOT ? { runAsRoot: true } : {}) };
 const FAKE_KEY = 'sk-test-SANDBOX-KEY-1234567890';
 
 const after = (call, flag) => call[call.indexOf(flag) + 1];
@@ -39,12 +41,14 @@ async function setup(t, scenario) {
 }
 
 test('the settings are checked strictly: engine, image, network and the number ranges', () => {
-  assert.deepEqual(parseSandbox(SETTINGS), { engine: 'docker', image: 'node:22', network: 'none', memoryMb: 2048, cpus: 2, pidsLimit: 512 });
+  assert.deepEqual(parseSandbox({ engine: 'docker', image: 'node:22' }), { engine: 'docker', image: 'node:22', network: 'none', memoryMb: 2048, cpus: 2, pidsLimit: 512 });
+  assert.deepEqual(parseSandbox({ engine: 'docker', image: 'node:22', runAsRoot: true }).runAsRoot, true);
+  assert.equal('runAsRoot' in parseSandbox({ engine: 'docker', image: 'node:22', runAsRoot: false }), false);
   assert.equal(parseSandbox(null), null);
   assert.equal(parseSandbox({ ...SETTINGS, image: 'ghcr.io/acme/tools:1.2@sha256:' + 'a'.repeat(64) }).image.startsWith('ghcr.io/'), true);
   for (const bad of [{}, { engine: 'docker' }, { ...SETTINGS, engine: 'rkt' }, { ...SETTINGS, engine: 'Docker' }, { ...SETTINGS, extra: 1 }, 'docker', [], 5,
     ...['', '-v', '--privileged', 'a b', 'node:22 --privileged', 'img\n', 'img\u0000', 'x'.repeat(201), '../x', 'a//b', 'a;b', '$(id)', 'a`b`', 'é'].map(image => ({ ...SETTINGS, image })),
-    { ...SETTINGS, image: 5 }, { ...SETTINGS, network: 'host' }, { ...SETTINGS, network: true },
+    { ...SETTINGS, image: 5 }, { ...SETTINGS, network: 'host' }, { ...SETTINGS, network: true }, { ...SETTINGS, runAsRoot: 'yes' }, { ...SETTINGS, runAsRoot: 1 },
     ...[0, 63, 262145, 1.5, '512', null].map(memoryMb => ({ ...SETTINGS, memoryMb })),
     ...[0, 0.05, 129, '2', NaN, 1.234].map(cpus => ({ ...SETTINGS, cpus })),
     ...[0, 15, 65537, 'x', 1.5].map(pidsLimit => ({ ...SETTINGS, pidsLimit }))]) {

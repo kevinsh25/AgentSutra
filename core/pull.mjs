@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { describeRemote, githubLink, plain, validBranch } from './forge.mjs';
 import { killTree, spawnProgram } from './proc.mjs';
+import { ghEnv, neutralFolder } from './git.mjs';
 import { git } from './publish.mjs';
 import { clip, isDirectory, record, which } from './util.mjs';
 
@@ -9,8 +10,11 @@ const FIELDS = 'number,url,state,title,isDraft,headRefOid,reviewDecision,statusC
 const FEEDBACK_LIMIT = 30000;
 
 // The GitHub command-line tool, run without a shell and with a time limit. Only read commands are ever built here.
-export function gh(args, cwd) {
-  const env = { ...process.env, GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', GH_SPINNER_DISABLED: '1', NO_COLOR: '1', GH_PAGER: '' };
+// It is started in an empty folder of the app's, never in a session's or project's folder: gh runs Git to look for a
+// repository where it starts, and every caller names the repository with --repo or in the API path instead.
+export function gh(args) {
+  const env = ghEnv({ GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', GH_SPINNER_DISABLED: '1', NO_COLOR: '1', GH_PAGER: '' });
+  const cwd = neutralFolder();
   // AGENTSUTRA_GH names the program to run when gh is not on the path.
   const program = process.env.AGENTSUTRA_GH || 'gh';
   if (!which(program, env)) return Promise.resolve({ missing: true });

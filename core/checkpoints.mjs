@@ -11,11 +11,12 @@
 // repository's config names can run: no hook (core.hooksPath is an empty folder of ours), no fsmonitor, no filter (no
 // command used here applies one), no external diff or textconv, no signing program, no pager, no credential helper and no
 // fetch. Repositories that define hooks by name in their config (`hook.<name>.command`, newer Git) get no checkpoints.
+// Git never looks for the repository itself: each call names the one the app recorded for the folder (core/git.mjs).
 import { createHash, randomBytes } from 'node:crypto';
 import { chmodSync, closeSync, constants, fchmodSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
-import { parseNumstat, splitPatch } from './git.mjs';
+import { DROPPED_GIT_ENV, gitReady, parseNumstat, reasonOf, repoEnv, safeSettings, splitPatch } from './git.mjs';
 import { run } from './proc.mjs';
 import { HttpError, clip, isDirectory, newId, now, writeAtomic } from './util.mjs';
 
@@ -52,16 +53,15 @@ function quiet(root) {
   return { hooks, attributes };
 }
 
-// Settings given on the command line override every config file of the repository, the person and the system.
-const safeArgs = ({ hooks, attributes }) => ['--no-pager',
-  '-c', 'core.hooksPath=' + hooks, '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', '-c', 'core.splitIndex=false',
-  '-c', 'core.attributesFile=' + attributes, '-c', 'core.autocrlf=false', '-c', 'core.safecrlf=false', '-c', 'core.quotepath=off',
-  '-c', 'core.pager=cat', '-c', 'commit.gpgSign=false', '-c', 'credential.helper=', '-c', 'protocol.allow=never',
-  '-c', 'gc.auto=0', '-c', 'maintenance.auto=false'];
+// Settings given on the command line override every config file of the repository, the person and the system. The common
+// ones come from core/git.mjs, which every other Git call of the app uses too; these calls also pin attributes and line endings.
+const safeArgs = ({ hooks, attributes }) => ['--no-pager', ...[...safeSettings(hooks),
+  'core.splitIndex=false', 'core.attributesFile=' + attributes, 'core.autocrlf=false', 'core.safecrlf=false', 'core.quotepath=off',
+  'credential.helper=', 'protocol.allow=never'].flatMap(setting => ['-c', setting])];
 
-// Variables that would point Git at another repository, index or program are not passed on.
-const DROPPED = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_COMMON_DIR', 'GIT_NAMESPACE',
-  'GIT_PREFIX', 'GIT_EXTERNAL_DIFF', 'GIT_PAGER', 'GIT_EDITOR', 'GIT_SEQUENCE_EDITOR', 'GIT_SSH', 'GIT_SSH_COMMAND', 'GIT_ASKPASS', 'SSH_ASKPASS', 'GIT_PROXY_COMMAND'];
+// Variables that would point Git at another repository, index or program are not passed on (the list is core/git.mjs's).
+// The repository itself is named in GIT_DIR and GIT_WORK_TREE from what the app recorded for the folder: Git never looks for one.
+const DROPPED = DROPPED_GIT_ENV;
 function baseEnv(extra) {
   const env = { ...process.env };
   for (const name of Object.keys(env)) if (DROPPED.includes(name.toUpperCase())) delete env[name];
@@ -71,9 +71,12 @@ function baseEnv(extra) {
 function gitRunner(cwd, { env, deadline, quiet: paths }) {
   const safe = safeArgs(paths);
   return async (args, options = {}) => {
+    await gitReady();
     const left = deadline - Date.now();
     if (left <= 0) return { code: null, stdout: options.binary ? Buffer.alloc(0) : '', stderr: 'timed out', timedOut: true };
-    return run('git', [...safe, ...args], { cwd: options.cwd || cwd, env, timeout: left, maxBuffer: 512 * 1024 * 1024, ...options });
+    const where = repoEnv(options.cwd || cwd);
+    if (!where) return { code: 128, stdout: options.binary ? Buffer.alloc(0) : '', stderr: 'fatal: ' + reasonOf(options.cwd || cwd) };
+    return run('git', [...safe, ...args], { cwd: options.cwd || cwd, env: { ...env, ...where }, timeout: left, maxBuffer: 512 * 1024 * 1024, ...options });
   };
 }
 

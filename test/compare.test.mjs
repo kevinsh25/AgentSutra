@@ -427,11 +427,12 @@ test('a handoff that cannot be applied leaves no worktree, branch or session beh
   const source = await idleSession();
   appendFileSync(join(source.worktree.path, 'notes.txt'), 'four\n');
 
-  // A hook that changes the notes in the next worktree makes the patch fail to apply there.
-  const hook = join(repo, '.git', 'hooks', 'post-checkout');
-  mkdirSync(join(repo, '.git', 'hooks'), { recursive: true });
-  writeFileSync(hook, '#!/bin/sh\nif [ -e "$(git rev-parse --path-format=absolute --git-common-dir)/sabotage" ]; then echo tampered >> notes.txt; fi\nexit 0\n');
-  chmodSync(hook, 0o755);
+  // A smudge filter in the repository's own config changes the notes in the next worktree, so the patch fails to apply there.
+  // (The app's Git runs no hooks, but the person's own filters run as they would in a terminal.)
+  mkdirSync(join(repo, '.git', 'info'), { recursive: true });
+  writeFileSync(join(repo, '.git', 'info', 'attributes'), 'notes.txt filter=sabotage\n');
+  git(repo, 'config', 'filter.sabotage.clean', 'cat');
+  git(repo, 'config', 'filter.sabotage.smudge', 'sh -c \'cat; if [ -e "$(git rev-parse --path-format=absolute --git-common-dir)/sabotage" ]; then echo tampered; fi\'');
   writeFileSync(join(repo, '.git', 'sabotage'), '');
 
   const folders = () => readdirSync(join(app.store.worktreesDir, project.id)).sort();

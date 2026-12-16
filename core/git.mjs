@@ -1,20 +1,292 @@
-import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { run } from './proc.mjs';
+import { HttpError } from './util.mjs';
 
-const git = (cwd, args, options) => run('git', args, { cwd, ...options });
+// ---- running Git -----------------------------------------------------------------------------------------------------
+// Every Git command the app runs goes through `git` below (checkpoints.mjs builds its own calls from the same settings).
+// Two rules make sure that nothing an agent or a container wrote in a session's folder becomes a program the app runs:
+//
+// 1. No discovery. Git is never left to find the repository by walking up from a folder an agent can write. The app
+//    records, when a project is added and when a worktree is made, which Git folder and which working folder belong
+//    to each folder it works in (the registry below), and every call names them in GIT_DIR and GIT_WORK_TREE. A `.git`
+//    that appears in a session's folder later (a new repository, a replaced `.git` file, a link) is never read.
+//    A folder that was not in a repository when it was recorded stays without Git, whatever appears in it.
+// 2. Settings that name a program are switched off on the command line, which wins over every config file and is
+//    passed on to the Git processes Git starts itself: no hooks, no file watcher, no pager, no editor, no signing,
+//    no submodule recursion, no background maintenance, and no network for commands that need none.
+//    External diff and text conversion are switched off by flags on each command that compares files.
+// Clean and smudge filters, merge drivers and the attributes file come from the person's own Git config: they run
+// as they would in a terminal. A `.gitattributes` in the folder can only choose among the filters that config defines.
+
+// Variables of the person's environment that would point Git at another repository, index or program. They are not
+// passed to Git. Commands that use the network keep the person's own SSH, proxy, certificate and config variables.
+export const DROPPED_GIT_ENV = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_COMMON_DIR', 'GIT_NAMESPACE',
+  'GIT_PREFIX', 'GIT_EXTERNAL_DIFF', 'GIT_PAGER', 'GIT_EDITOR', 'GIT_SEQUENCE_EDITOR', 'GIT_SSH', 'GIT_SSH_COMMAND', 'GIT_ASKPASS', 'SSH_ASKPASS', 'GIT_PROXY_COMMAND'];
+const KEEP_LOCAL = new Set(['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM', 'GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_AUTHOR_DATE', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL', 'GIT_COMMITTER_DATE']);
+const KEEP_NETWORK = /^GIT_(SSH|SSH_COMMAND|SSH_VARIANT|SSL_\w+|HTTP_\w+|PROXY_\w+|CONFIG_COUNT|CONFIG_KEY_\d+|CONFIG_VALUE_\d+|CONFIG_PARAMETERS|TERMINAL_PROMPT)$/;
+
+// The environment for Git: every GIT_* variable is dropped except the person's config file locations and identity, and,
+// for `network`, their SSH, proxy and certificate settings. `extra` is added last.
+export function gitEnv(extra = {}, { network = false, base = process.env } = {}) {
+  const env = {};
+  for (const [name, value] of Object.entries(base)) {
+    const upper = name.toUpperCase();
+    if (upper === 'SSH_ASKPASS' || upper === 'GIT_ASKPASS') continue;
+    if (upper.startsWith('GIT_') && !KEEP_LOCAL.has(upper) && !(network && KEEP_NETWORK.test(upper))) continue;
+    env[name] = value;
+  }
+  return { ...env, GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1', ...extra };
+}
+
+// A private folder of this process: an empty hooks folder, and an empty folder to start `gh` in. Removed on exit.
+let own = null;
+function ownFolder() {
+  if (own && existsSync(own)) return own;
+  own = mkdtempSync(join(tmpdir(), 'agentsutra-git-'));
+  mkdirSync(join(own, 'no-hooks')); mkdirSync(join(own, 'no-repo'));
+  const made = own;
+  process.once('exit', () => { try { rmSync(made, { recursive: true, force: true }); } catch { /* gone */ } });
+  return own;
+}
+function emptyFolder(name) {
+  const path = join(ownFolder(), name);
+  mkdirSync(path, { recursive: true });
+  if (readdirSync(path).length) throw new Error('the folder ' + path + ' should be empty; remove what is in it');
+  return path;
+}
+export const emptyHooks = () => emptyFolder('no-hooks');
+// Where `gh` is started: an empty folder with nothing above it that Git may look at (GIT_CEILING_DIRECTORIES).
+export const neutralFolder = () => emptyFolder('no-repo');
+export const ghEnv = extra => ({ ...gitEnv({}, { network: true }), GIT_CEILING_DIRECTORIES: ownFolder(), ...extra });
+
+// The settings every call carries. `hooks` is an empty folder; see emptyHooks.
+export function safeSettings(hooks) {
+  return ['core.hooksPath=' + hooks, 'core.fsmonitor=false', 'core.untrackedCache=false', 'core.pager=cat', 'core.editor=:', 'sequence.editor=:',
+    'commit.gpgSign=false', 'tag.gpgSign=false', 'push.gpgSign=false', 'merge.verifySignatures=false', 'log.showSignature=false',
+    'submodule.recurse=false', 'fetch.recurseSubmodules=false', 'push.recurseSubmodules=no', 'gc.auto=0', 'maintenance.auto=false'];
+}
+const asArgs = list => list.flatMap(setting => ['-c', setting]);
+const localArgs = () => ['--no-pager', ...asArgs([...safeSettings(emptyHooks()), 'credential.helper=', 'protocol.allow=never'])];
+// Push, fetch and ls-remote keep the person's own credential helper and SSH from their global config and environment.
+// Only the usual transports are allowed: no `ext::` command and no remote helper that is not one of them.
+const networkArgs = () => ['--no-pager', ...asArgs([...safeSettings(emptyHooks()), 'protocol.allow=never',
+  ...['https', 'http', 'ssh', 'git', 'file'].map(name => 'protocol.' + name + '.allow=always')])];
+
+// ---- which repository belongs to which folder ---------------------------------------------------------------------
+// folder (real path) -> { repo: { gitDir, commonDir, top } } or { none: reason }. A call in a folder uses the entry
+// of the nearest recorded folder at or above it. Keys are real paths, so a link inside a session folder that points
+// somewhere else leads to a folder with no entry, and Git is not run there.
+const places = new Map();
+const pending = new Set();
+const real = value => { try { return realpathSync.native(value); } catch { return resolve(value); } };
+const inside = (parent, child) => { const rel = relative(parent, child); return rel === '' || (!!rel && !rel.startsWith('..') && !isAbsolute(rel)); };
+
+function remember(folder, place) { places.set(real(folder), place); }
+export function forgetFolder(folder) { places.delete(real(folder)); }
+export function placeOf(folder) {
+  if (!folder) return null;
+  let at = real(folder);
+  for (;;) {
+    const found = places.get(at);
+    if (found) return found;
+    const up = dirname(at);
+    if (up === at) return null;
+    at = up;
+  }
+}
+// The GIT_DIR and GIT_WORK_TREE for a folder, or null when the app has no repository for it.
+export function repoEnv(folder) {
+  const repo = placeOf(folder)?.repo;
+  return repo ? { GIT_DIR: repo.gitDir, GIT_WORK_TREE: repo.top } : null;
+}
+// Settles when every recording started so far has finished. Git calls wait for it.
+export async function gitReady() { while (pending.size) await Promise.allSettled([...pending]); }
+function track(promise) { pending.add(promise); promise.finally(() => pending.delete(promise)).catch(() => {}); return promise; }
+
+const NOT_RECORDED = 'AgentSutra has no record of a Git repository for this folder, so it does not run Git there.';
+export const APPEARED_NOTE = 'A Git folder appeared in this session\'s folder after it started. AgentSutra does not use it.';
+const REASONS = {
+  'not-git': 'This folder was not in a Git repository when it was added, so AgentSutra does not run Git there.',
+  invalid: 'The .git entry in this session\'s folder does not point to the project\'s repository, so the app will not run Git there. Restore the file, or remove the folder.',
+  include: 'This repository\'s Git config includes a file from inside its own working folder, which an agent or a container could change, so AgentSutra does not run Git there.'
+};
+export const reasonOf = folder => { const place = placeOf(folder); return place?.repo ? null : REASONS[place?.none] || NOT_RECORDED; };
+// Whether something that looks like a Git folder is in `folder` although the app has none recorded for it.
+export function gitAppeared(folder) {
+  if (placeOf(folder)?.repo) return false;
+  try {
+    const stat = lstatSync(join(folder, '.git'));
+    return !(stat.isDirectory() && !readdirSync(join(folder, '.git')).length);   // an empty folder is the sandbox's own overlay
+  } catch { return false; }
+}
+
+// Runs Git in `cwd` for the repository recorded for it. A folder without a recorded repository gets a failed result and
+// nothing is run, unless `discover` is set: then Git looks for the repository itself, with the same settings. Only
+// folders the app made itself, or that the person chose as a project, are ever discovered.
+export async function git(cwd, args, { network = false, discover = false, env, ...options } = {}) {
+  if (!discover) await gitReady();   // a discovery is part of a recording, which must not wait for itself
+  const where = repoEnv(cwd);
+  if (!where && !discover) return { code: 128, stdout: options.binary ? Buffer.alloc(0) : '', stderr: 'fatal: ' + reasonOf(cwd), refused: true };
+  let settings;
+  try { settings = network ? networkArgs() : localArgs(); } catch (error) { return { code: null, stdout: '', stderr: String(error.message) }; }
+  if (!discover && HOOKING.has(subcommand(args))) {
+    const named = await namedHooks(cwd);
+    if (named) return { code: 128, stdout: options.binary ? Buffer.alloc(0) : '', stderr: 'fatal: ' + namedHooksMessage(named), refused: true };
+  }
+  return run('git', [...settings, ...args], { cwd, env: gitEnv({ ...env, ...where }, { network }), ...options });
+}
+// Commands that can run a hook, including `reference-transaction` for any change to a branch or tag.
+const HOOKING = new Set(['am', 'branch', 'checkout', 'cherry-pick', 'commit', 'fetch', 'gc', 'merge', 'pull', 'push', 'rebase', 'reset', 'revert', 'stash', 'switch', 'tag', 'update-ref', 'worktree']);
+const subcommand = args => { for (let i = 0; i < args.length; i++) { if (args[i] === '-c') { i++; continue; } if (!args[i].startsWith('-')) return args[i]; } return ''; };
+const namedHooksMessage = named => 'This repository\'s Git config names hooks (' + named.slice(0, 80) + '), which could run a program, so AgentSutra will not run this Git command. Run it from a terminal.';
+// The same, waiting for the result: for bench/, which makes and owns its repositories and runs synchronously.
+export function gitSync(cwd, args, { discover = false, env, ...options } = {}) {
+  const where = repoEnv(cwd);
+  if (!where && !discover) throw new Error(reasonOf(cwd));
+  return execFileSync('git', [...localArgs(), ...args], { cwd, env: gitEnv({ ...env, ...where }), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...options });
+}
 const must = async (cwd, args, options) => {
   const result = await git(cwd, args, options);
   if (result.code !== 0) throw new Error((result.stderr || result.stdout || 'git failed').trim().split('\n').slice(-3).join(' '));
   return result.stdout;
 };
 
+// Newer Git can run hooks named in config (`hook.<name>.command`), which core.hooksPath does not switch off. Commands that
+// would run hooks are refused in a repository whose config names any (in git() above, and with a 409 where a person
+// clicked a button). Git 2.43 and older never run them.
+export async function namedHooks(cwd) {
+  const found = await git(cwd, ['config', '-z', '--name-only', '--get-regexp', '^hook\\.']);
+  return found.code === 0 ? found.stdout.split('\0').filter(Boolean).join(', ') : '';
+}
+async function refuseNamedHooks(cwd) {
+  const named = await namedHooks(cwd);
+  if (named) throw new HttpError(409, namedHooksMessage(named));
+}
+
+// Finds the repository of a folder the person chose (a new project), with every program-running setting switched off.
+async function detect(path) {
+  const found = await git(path, ['rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir', '--show-toplevel'], { discover: true, timeout: 30000 });
+  const [gitDir, commonDir, top] = found.code === 0 ? found.stdout.split('\n') : [];
+  return top ? { gitDir: real(gitDir), commonDir: real(commonDir), top: real(top) } : null;
+}
+const validRecord = repo => !!repo && ['gitDir', 'commonDir', 'top'].every(key => typeof repo[key] === 'string' && isAbsolute(repo[key]));
+
+// A config file of the repository that includes a file from inside the working folder (outside the Git folder) would let
+// whoever can write that folder define a filter or a file watcher. Read from the files, without running Git.
+function includesWorkTree(repo) {
+  for (const file of [join(repo.commonDir, 'config'), join(repo.gitDir, 'config.worktree'), join(repo.commonDir, 'config.worktree')]) {
+    let text;
+    try { text = readFileSync(file, 'utf8'); } catch { continue; }
+    let section = '';
+    for (const line of text.split(/\r?\n/)) {
+      const head = /^\s*\[([^\]]*)\]/.exec(line);
+      if (head) { section = head[1].trim().split(/\s+/)[0].toLowerCase(); continue; }
+      const entry = /^\s*path\s*=\s*(.*)$/i.exec(line);
+      if (!entry || !(section === 'include' || section === 'includeif')) continue;
+      const value = entry[1].trim().replace(/^"(.*)"$/, '$1');
+      const target = value.startsWith('~/') ? join(homedir(), value.slice(2)) : resolve(dirname(file), value);
+      const full = real(target);
+      if ((inside(repo.top, full) || inside(repo.top, target)) && !inside(repo.commonDir, full) && !inside(repo.gitDir, full)) return true;
+    }
+  }
+  return false;
+}
+function rememberRepo(folder, repo) {
+  const place = includesWorkTree(repo) ? { none: 'include' } : { repo };
+  remember(folder, place);
+  if (!places.has(repo.top)) remember(repo.top, place);   // the main working folder: where worktrees are made and merged
+  return place;
+}
+
+// Records the repository of a project: from what was saved, or by looking once (a new project, or one saved before the
+// app kept this record). A folder that is not in a repository is recorded as having none, and keeps that state.
+// Sets `project.git` and `project.repo`; returns true when it changed them.
+export function adoptProject(project) {
+  return track((async () => {
+    if (validRecord(project.repo)) { rememberRepo(project.path, project.repo); return false; }
+    if (project.git === false) { remember(project.path, { none: 'not-git' }); return false; }
+    if (!existsSync(project.path)) return false;   // looked for again at the next start
+    const repo = await detect(project.path);
+    if (repo) { rememberRepo(project.path, repo); project.repo = repo; project.git = true; }
+    else { remember(project.path, { none: 'not-git' }); project.git = false; delete project.repo; }
+    return true;
+  })());
+}
+
+// A worktree's `.git` must be a plain file that points exactly one level under the project's `<common dir>/worktrees/`,
+// and that folder must point back at it. Checked by reading files: Git is not run in the worktree for this.
+function worktreeRepo(tree) {
+  const owner = placeOf(tree.repo)?.repo;
+  if (!owner) return null;
+  try {
+    const entry = join(tree.path, '.git');
+    if (!lstatSync(entry).isFile()) return null;
+    const pointer = /^gitdir: (.+)$/m.exec(readFileSync(entry, 'utf8'))?.[1]?.trim();
+    if (!pointer) return null;
+    const gitDir = real(resolve(tree.path, pointer));
+    const sub = relative(join(owner.commonDir, 'worktrees'), gitDir);
+    if (!sub || sub.startsWith('..') || isAbsolute(sub) || /[\\/]/.test(sub)) return null;
+    if (real(dirname(readFileSync(join(gitDir, 'gitdir'), 'utf8').trim())) !== real(tree.path)) return null;
+    return { gitDir, commonDir: owner.commonDir, top: real(tree.path) };
+  } catch { return null; }
+}
+// Records a session's worktree. One that fails the check is recorded as having no Git, with a note, and nothing is run there.
+export function adoptWorktree(tree) {
+  if (!tree?.path || tree.removed || !existsSync(tree.path)) return null;
+  const repo = worktreeRepo(tree);
+  remember(tree.path, repo ? { repo } : { none: 'invalid' });
+  return repo;
+}
+// At start: every project, then every session's worktree. `save` is called when a project's record was added.
+export function adoptAll(projects, metas, save) {
+  return track((async () => {
+    const changed = await Promise.all(projects.map(project => adoptProject(project).catch(() => false)));
+    if (changed.some(Boolean)) save();
+    for (const meta of metas) if (meta.worktree && !meta.worktree.removed) adoptWorktree(meta.worktree);
+  })());
+}
+
+// Before the app makes a patch from a worktree: its `.git` must still point where it pointed when it was recorded.
+// Git would not use another one (see above), but a changed `.git` is a sign that something is wrong, and is refused.
+export function assertOwnGitdir(repo, tree) {
+  const recorded = placeOf(tree)?.repo;
+  const now = worktreeRepo({ path: tree, repo });
+  if (!recorded || !now || now.gitDir !== recorded.gitDir) throw new HttpError(409, REASONS.invalid);
+}
+
+// Before push, fetch or ls-remote. Git is told which repository to use (see above), so the config in force is the
+// repository's real one, which a container cannot write (docs/sandbox.md) and the app's file tools do not write. Its
+// ssh command, credential helper, URL rewrites and proxy are the person's and are used, as in a terminal. What is refused
+// when the repository's own config sets it: settings with which the push itself starts a program on this computer
+// that no ordinary setup needs (the receive-pack or upload-pack program, which runs here for a remote that is a folder,
+// a proxy program for git://, a remote helper chosen by name) and transport rules, which the app sets itself (networkArgs).
+const NETWORK_KEYS = [/^remote\..+\.(receivepack|uploadpack|vcs)$/, /^core\.gitproxy$/, /^protocol\./];
+export async function assertSafeRemoteConfig(cwd) {
+  await refuseNamedHooks(cwd);
+  const listed = await git(cwd, ['config', '--list', '--show-scope', '--name-only', '-z', '--includes']);
+  if (listed.code !== 0) throw new HttpError(409, 'Git could not read this repository\'s settings: ' + ((listed.stderr || '').trim().split('\n').pop() || 'unknown error'));
+  const fields = listed.stdout.split('\0');
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    const [scope, key] = [fields[i], fields[i + 1].toLowerCase()];
+    if ((scope === 'local' || scope === 'worktree') && NETWORK_KEYS.some(pattern => pattern.test(key))) {
+      throw new HttpError(409, 'This repository\'s own Git config sets ' + key.slice(0, 120) + ', which makes Git start a program or choose how it connects, so AgentSutra will not push with it. Push from a terminal, or remove the setting with "git config --unset ' + key.slice(0, 120) + '".');
+    }
+  }
+}
+
 export async function repoInfo(path) {
   const top = await git(path, ['rev-parse', '--show-toplevel']);
-  if (top.code !== 0) return { git: false };
+  if (top.code !== 0) {
+    const why = placeOf(path)?.none;
+    const note = why === 'invalid' || why === 'include' ? REASONS[why] : gitAppeared(path) ? APPEARED_NOTE : null;
+    return { git: false, ...(note ? { note } : {}) };
+  }
   const [branch, head, status] = await Promise.all([
-    git(path, ['rev-parse', '--abbrev-ref', 'HEAD']), git(path, ['rev-parse', 'HEAD']), git(path, ['status', '--porcelain'])
+    git(path, ['rev-parse', '--abbrev-ref', 'HEAD']), git(path, ['rev-parse', 'HEAD']), git(path, ['status', '--porcelain', '--ignore-submodules=all'])
   ]);
   return {
     git: true,
@@ -25,18 +297,19 @@ export async function repoInfo(path) {
   };
 }
 
-// A private checkout on its own branch, so parallel agents never share files.
+// A private checkout on its own branch, so parallel agents never share files. The new folder is recorded at once.
 export async function addWorktree(repo, path, branch, base) {
+  await refuseNamedHooks(repo);
   await must(repo, ['worktree', 'add', '-b', branch, path, base]);
+  if (!adoptWorktree({ path, repo })) throw new Error('Git made the worktree ' + path + ', but its .git file does not point into the project\'s repository.');
 }
 
 // Whether a folder is a linked worktree of this repository: its own .git file points into the repository,
 // or, when an earlier removal already deleted that file, the repository still lists the folder.
 async function isWorktreeOf(repo, path) {
-  const common = await git(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
-  if (common.code !== 0) return false;
-  const real = value => { try { return realpathSync.native(value); } catch { return resolve(value); } };
-  const records = join(real(common.stdout.trim()), 'worktrees');
+  const common = placeOf(repo)?.repo?.commonDir;
+  if (!common) return false;
+  const records = join(common, 'worktrees');
   let pointer = null;
   try { pointer = /^gitdir: (.+)$/m.exec(readFileSync(join(path, '.git'), 'utf8')); } catch { /* no .git file */ }
   if (pointer) {
@@ -59,6 +332,7 @@ export async function removeWorktree(repo, path, branch) {
   if (linked && existsSync(path)) await rm(path, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 }).catch(() => {});
   // While the folder is still there the repository keeps listing it, so a second attempt knows it is a worktree.
   if (linked && existsSync(path)) throw new Error('The folder ' + path + ' could not be removed. A program may still be using it, or some of its files may not be yours to delete. Close anything that has it open, then try again.');
+  forgetFolder(path);
   await git(repo, ['worktree', 'prune']);
   if (branch) await git(repo, ['branch', '-D', branch]);
 }
@@ -101,11 +375,11 @@ export function splitPatch(text) {
 // What changed in `cwd` since `base`: commits, uncommitted edits and new files.
 export async function diff(cwd, base) {
   const info = await repoInfo(cwd);
-  if (!info.git) return { git: false, files: [], additions: 0, deletions: 0 };
+  if (!info.git) return { git: false, files: [], additions: 0, deletions: 0, ...(info.note ? { note: info.note } : {}) };
   const range = base || (info.head ? 'HEAD' : null);
   const files = [];
   if (range) {
-    const args = ['-c', 'core.quotepath=off', 'diff', '--no-color', '--no-ext-diff', '-M', range];
+    const args = ['-c', 'core.quotepath=off', 'diff', '--no-color', '--no-ext-diff', '--no-textconv', '--ignore-submodules=all', '-M', range];
     const [patch, numstat] = await Promise.all([git(cwd, [...args]), git(cwd, [...args, '--numstat'])]);
     const stats = parseNumstat(numstat.stdout);
     for (const file of splitPatch(patch.stdout)) {
@@ -145,7 +419,9 @@ function untrackedFile(cwd, path) {
   return file;
 }
 
+// Hooks do not run: the app's own commit never runs a pre-commit or commit-msg hook (see docs/review.md).
 export async function commitAll(cwd, message) {
+  await refuseNamedHooks(cwd);
   await must(cwd, ['add', '-A']);
   const staged = await git(cwd, ['diff', '--cached', '--quiet']);
   if (staged.code === 0) return { committed: false };
@@ -161,11 +437,12 @@ async function identity(cwd) {
 // Bring a session branch into the project's checked-out branch. Refuses to
 // touch a project with uncommitted changes so nothing of the user's is lost.
 export async function mergeBranch(repo, branch) {
-  const status = await must(repo, ['status', '--porcelain', '--untracked-files=no']);
+  await refuseNamedHooks(repo);
+  const status = await must(repo, ['status', '--porcelain', '--untracked-files=no', '--ignore-submodules=all']);
   if (status.trim()) throw new Error('The project has uncommitted changes. Commit or stash them, then merge again.');
   const result = await git(repo, [...(await identity(repo)), 'merge', '--no-ff', '--no-edit', branch]);
   if (result.code !== 0) {
-    const conflicted = (await git(repo, ['diff', '--name-only', '--diff-filter=U'])).stdout.trim();
+    const conflicted = (await git(repo, ['diff', '--name-only', '--no-ext-diff', '--no-textconv', '--diff-filter=U'])).stdout.trim();
     await git(repo, ['merge', '--abort']);
     if (conflicted) throw new Error('Merge stopped on conflicts in ' + conflicted.split('\n').slice(0, 3).join(', ') + ' and was rolled back. Merge ' + branch + ' by hand to resolve them.');
     throw new Error('Git could not merge ' + branch + ': ' + ((result.stderr || result.stdout).trim().split('\n')[0] || 'unknown error'));
@@ -186,9 +463,9 @@ export const isWorktreePresent = path => existsSync(join(path, '.git'));
 // and the size of the change, without building any patch text.
 export async function worktreeStatus(cwd, base) {
   const [status, ahead, numstat] = await Promise.all([
-    git(cwd, ['status', '--porcelain', '--untracked-files=all']),
+    git(cwd, ['status', '--porcelain', '--untracked-files=all', '--ignore-submodules=all']),
     base ? git(cwd, ['rev-list', '--count', base + '..HEAD']) : null,
-    base ? git(cwd, ['diff', '--numstat', base]) : null
+    base ? git(cwd, ['diff', '--numstat', '--no-ext-diff', '--no-textconv', '--ignore-submodules=all', base]) : null
   ]);
   let additions = 0, deletions = 0;
   for (const line of (numstat?.stdout || '').split('\n')) {

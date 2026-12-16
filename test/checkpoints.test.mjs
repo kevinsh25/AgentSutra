@@ -431,6 +431,7 @@ test('comparison runs and hand-offs still work with checkpoints on', async t => 
 
 // ---- Directly on core/checkpoints.mjs, with a stand-in for the hub -------------------------------------------------
 const { createCheckpoints } = await import('../core/checkpoints.mjs');
+const { adoptProject } = await import('../core/git.mjs');
 const posix = windows ? 'the marker programs and links are POSIX shell scripts and symbolic links' : false;
 const linux = process.platform !== 'linux' ? 'only Linux file systems accept names that are not valid UTF-8' : false;
 const bytesOf = path => readFileSync(path).toString('base64');
@@ -439,6 +440,7 @@ function direct(t, cwd, limits) {
   const root = tempDir(t, 'sutra-store-');
   const store = { root, sessionDir: id => { const d = join(root, 'sessions', id); mkdirSync(d, { recursive: true }); return d; } };
   const session = { meta: { id: 's1', cwd }, permissions: new Set() };
+  adoptProject({ path: cwd });   // the hub records each project's repository; Git calls wait for it
   const items = [];
   const cp = createCheckpoints({ store, get: () => session, leaving() {}, publishing() {}, upsert: (s, item) => items.push(item), touch: (s, patch) => Object.assign(s.meta, patch), blocked: () => null, items: () => items, limits });
   const take = async (itemId = 'u' + (items.length + 1)) => { items.push({ id: itemId, text: 'Message ' + itemId }); const result = await cp.take(session.meta, { itemId }); assert.ok(result.record, JSON.stringify(result)); return result.record.id; };
