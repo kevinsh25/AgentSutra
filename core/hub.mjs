@@ -1,9 +1,12 @@
 import { mkdirSync, realpathSync } from 'node:fs';
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { createChecks, parseCheck } from './checks.mjs';
+import { createComments } from './comments.mjs';
 import * as git from './git.mjs';
 import { enabledServers } from './mcp.mjs';
 import { applyPatch, patchName, sha256, snapshotPatch } from './patch.mjs';
+import { createPublish } from './publish.mjs';
+import { createPull } from './pull.mjs';
 import { HttpError, clip, isDirectory, newId, now, record, slug, titleFrom } from './util.mjs';
 
 export const MODES = ['ask', 'auto-edit', 'plan', 'full'];
@@ -582,7 +585,15 @@ export function createHub({ store, providers }) {
     return created;
   }
 
+  // Comments on diff lines, publishing a branch, and the pull request's status; see core/comments.mjs, publish.mjs, pull.mjs.
+  const review = {
+    ...createComments({ store, get, leaving, diff: sessionDiff, send }),
+    ...createPublish({ get, leaving, checks, touch, note: (session, text) => emitter(session).info(text) }),
+    ...createPull({ get })
+  };
+
   return {
+    review,
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     broadcast,
     sessions: () => [...sessions.values()].map(s => s.meta),

@@ -12,6 +12,7 @@ import { createProviders } from './providers/index.mjs';
 import { compareRoutes } from './routes/compare.mjs';
 import { dashboardRoutes } from './routes/dashboard.mjs';
 import { modelRoutes } from './routes/models.mjs';
+import { reviewRoutes } from './routes/review.mjs';
 import { createScheduler } from './scheduler.mjs';
 import { createStore } from './store.mjs';
 import { HttpError, VERSION, isDirectory, record } from './util.mjs';
@@ -154,7 +155,7 @@ export async function startServer({ port = 4517, host = '127.0.0.1', home, demo 
     const id = parts[1], sub = parts[3];
 
     // Feature areas keep their routes in their own modules.
-    for (const handle of [dashboardRoutes, modelRoutes, compareRoutes]) {
+    for (const handle of [dashboardRoutes, modelRoutes, compareRoutes, reviewRoutes]) {
       const answer = await handle({ route, method, parts, id, sub, body, url, store, hub, providers, scheduler });
       if (answer?.bytes) {   // a file download
         response.writeHead(answer.status || 200, { ...answer.headers, 'cache-control': 'no-store', 'content-length': answer.bytes.length });
