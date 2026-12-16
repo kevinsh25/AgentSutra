@@ -84,7 +84,8 @@ test('Claude Code: switching to auto-edit mid-session stops the prompts, and Sto
 
 test('Codex: a turn per process, resumed by thread id, with its sandbox chosen by mode', async t => {
   const { begin, call, until } = await appWith(t, 'codex', 'codex');
-  const session = await begin('Record this with Codex', { mode: 'auto-edit' });
+  // A Codex without an app-server cannot ask, so Ask first and Auto-edit are refused for it (see test/codex-approvals.test.mjs).
+  const session = await begin('Record this with Codex', { mode: 'full' });
   let view = await until(session.id, idle);
   assert.deepEqual(view.items.map(item => item.type), ['user', 'thinking', 'tool', 'tool', 'assistant']);
   const [command, change] = view.items.filter(item => item.type === 'tool');
