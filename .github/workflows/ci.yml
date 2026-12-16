@@ -1,7 +1,7 @@
 name: AgentSutra CI
 on:
   push:
-    branches: [main, claude/youthful-lovelace-tt7pzt]
+    branches: [main]
   pull_request:
     branches: [main]
 permissions:
