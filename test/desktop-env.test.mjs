@@ -34,7 +34,9 @@ test('agentEnv never sets ELECTRON_RUN_AS_NODE, but a spawn of the Electron bina
   assert.equal((await run(process.execPath, ['-e', code], { env: agentEnv() })).stdout, '1');
   assert.equal((await run(process.execPath, ['-e', code])).stdout, '1');
   // Any other program keeps the agent's environment untouched.
-  assert.equal((await run('/bin/sh', ['-c', 'printf "%s" "${ELECTRON_RUN_AS_NODE:-unset}"'], { env: agentEnv() })).stdout, 'unset');
+  if (process.platform !== 'win32') {
+    assert.equal((await run('/bin/sh', ['-c', 'printf "%s" "${ELECTRON_RUN_AS_NODE:-unset}"'], { env: agentEnv() })).stdout, 'unset');
+  }
   asElectron(t, false);
   assert.equal((await run(process.execPath, ['-e', code], { env: agentEnv() })).stdout, 'undefined');
 });

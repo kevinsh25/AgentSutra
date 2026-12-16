@@ -1,5 +1,5 @@
-import { mkdirSync } from 'node:fs';
-import { basename, join, relative, resolve } from 'node:path';
+import { mkdirSync, realpathSync } from 'node:fs';
+import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import * as git from './git.mjs';
 import { enabledServers } from './mcp.mjs';
 import { HttpError, clip, isDirectory, newId, now, slug, titleFrom } from './util.mjs';
@@ -8,6 +8,15 @@ export const MODES = ['ask', 'auto-edit', 'plan', 'full'];
 
 // The hub owns projects and sessions. Each session talks to one agent through
 // a driver, and every change is broadcast to the open browser tabs.
+// Where a project folder sits inside its repository. Git reports the real folder,
+// while the project keeps the path as typed, and the two can spell one place
+// differently: /var is a link on macOS, and Windows has short names like RUNNER~1.
+function within(root, path) {
+  const real = value => { try { return realpathSync.native(value); } catch { return resolve(value); } };
+  const sub = relative(real(root), real(path));
+  return sub.startsWith('..') || isAbsolute(sub) ? '' : sub;
+}
+
 export function createHub({ store, providers }) {
   const listeners = new Set();
   const sessions = new Map();   // id -> runtime
@@ -286,7 +295,7 @@ export function createHub({ store, providers }) {
         creating.add(path);   // so a cleanup does not take the half-built folder for a leftover
         try { await git.addWorktree(info.root, path, branch, info.head); } catch (error) { creating.delete(path); throw error; }
         meta.worktree = { path, branch, base: info.head, baseBranch: info.branch, repo: info.root };
-        meta.cwd = join(path, relative(info.root, target.path));
+        meta.cwd = join(path, within(info.root, target.path));
       } else if (info.git) {
         meta.baseHead = info.head || undefined;
       }
