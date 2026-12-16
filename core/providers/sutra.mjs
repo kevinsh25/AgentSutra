@@ -5,7 +5,8 @@ import { DEFAULT_MODEL, anthropicAvailable, anthropicBackend } from '../sutra/an
 import { openaiAvailable, openaiBackend } from '../sutra/openai.mjs';
 import { TOOLS, createToolbox, validateInput } from '../sutra/tools.mjs';
 import { attachmentParts } from '../attachments.mjs';
-import { THRESHOLD, chooseCut, estimate, isContextError, replacement, summarise, windowOf } from '../sutra/compact.mjs';
+import { compactHistory, due, estimate, isContextError, windowOf } from '../sutra/compact.mjs';
+import { dropImages, isRefusal, limitImages } from '../sutra/images.mjs';
 import { clip, newId, writeAtomic } from '../util.mjs';
 import { extraHeaders, resolveKey } from '../models.mjs';
 import { createSecrets, redact } from '../secrets.mjs';
@@ -209,26 +210,11 @@ export function openSutra(ctx, definition) {
     return last?.input ? last.input + last.output + estimate(history.messages.slice(last.count + 1)) : estimate([history.system, history.tools, history.messages]);
   }
 
-  // Replaces the older part of the stored history with a summary. The transcript is untouched and so are the
-  // system prompt, skills and memory. Returns whether the history shrank; a failure leaves it exactly as it was.
+  // See compactHistory: a failure leaves the history as it was, a pass that frees little is dropped.
   async function compact(signal, usage) {
-    const cut = chooseCut(history.api, history.messages, windowTokens);
-    if (!cut) return false;
-    try {
-      const made = await summarise({ backend, api: history.api, older: history.messages.slice(0, cut), window: windowTokens, signal, guarded });
-      usage.inputTokens += made.usage.inputTokens;
-      usage.outputTokens += made.usage.outputTokens;
-      history.messages = replacement(history.api, made.text, history.messages.slice(cut));
-    } catch (error) {
-      if (signal.aborted) throw error;
-      emit.info('Could not summarise the earlier messages (' + String(error.message).replace(/\s+/g, ' ').slice(0, 300) + '). The conversation was left as it was.');
-      return false;
-    }
-    history.size = null;
-    history.compactedAt = history.messages.length;
+    const done = await compactHistory({ history, backend, window: windowTokens, signal, usage, guarded, emit, full: fullness() });
     save();
-    emit.info('Earlier messages were summarised to keep the conversation within the model\'s context window. The full conversation stays visible here.');
-    return true;
+    return done;
   }
 
   return {
@@ -247,18 +233,19 @@ export function openSutra(ctx, definition) {
         for (let step = 0; step < MAX_STEPS; step++) {
           if (step) bind();
           // A request that was already nearly full is not sent as it is: the older part is summarised first.
-          if (fullness() > windowTokens * THRESHOLD && (history.compactedAt == null || history.messages.length >= history.compactedAt + 4)) await compact(signal, usage);
+          if (due(history, windowTokens, fullness())) { await compact(signal, usage); bind(); }
           let result, shrunk = false;
           for (;;) {
             const prefix = run + ':' + (++requests) + ':';
-            const open = new Set();
+            const open = new Set(), started = [];
             let reply = null, failure = null;
             try {
               reply = await guarded(() => backend.turn({
-                system: history.system, tools: history.tools, messages: history.messages, signal,
+                system: history.system, tools: history.tools, messages: limitImages(history.messages), signal,
                 onText: (index, delta) => { open.add(prefix + index); emit.text(prefix + index, delta); },
                 onThinking: (index, delta) => { open.add(prefix + 't' + index); emit.thinking(prefix + 't' + index, delta); },
                 onToolStart: (id, name) => {
+                  started.push(id);
                   const tool = history.tools.find(entry => entry.name === name);
                   emit.tool({ id, name, kind: tool?.kind || 'other', title: tool?.kind === 'mcp' ? tool.server + ' · ' + tool.tool : name, status: 'pending' });
                 }
@@ -267,7 +254,12 @@ export function openSutra(ctx, definition) {
             for (const id of open) emit.done(id);
             // The service says the conversation is too big: summarise once and send the request again.
             if (failure ? isContextError(failure) : reply.stop === 'context') {
-              if (!shrunk && !signal.aborted && await compact(signal, usage)) { shrunk = true; continue; }
+              if (!shrunk && !signal.aborted && await compact(signal, usage)) {
+                // The reply that was cut off stays out of the saved history, so it leaves the transcript too.
+                for (const id of open) emit.done(id, '');
+                for (const id of started) emit.tool({ id, status: 'cancelled' });
+                shrunk = true; bind(); continue;
+              }
               if (failure) throw failure;
             }
             if (failure) throw failure;
@@ -300,6 +292,14 @@ export function openSutra(ctx, definition) {
           if (signal.aborted) break;
           if (step === MAX_STEPS - 1) emit.info('Paused after ' + MAX_STEPS + ' steps. Send a message to continue.');
         }
+      } catch (error) {
+        // A service that refuses the picture would refuse every later message too, so the picture is taken out.
+        const removed = !signal.aborted && isRefusal(error) && !isContextError(error) ? dropImages(history.api, history.messages) : 0;
+        if (removed) {
+          save();
+          emit.info('The model service refused the request, so ' + (removed === 1 ? 'the image' : removed + ' images') + ' attached to your last message ' + (removed === 1 ? 'was' : 'were') + ' removed from the conversation. Text files stay. Send the message again without ' + (removed === 1 ? 'it' : 'them') + ', or with a smaller one, or choose a model that reads images.');
+        }
+        throw error;
       } finally {
         emit.usage(usage);
         controller = null;
