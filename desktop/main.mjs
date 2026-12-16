@@ -1,12 +1,14 @@
 // AgentSutra desktop shell. It runs the same server as `node agentsutra.mjs ui`,
 // in this process, and shows it in a window. The core stays dependency-free;
 // only this folder knows about Electron.
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BrowserWindow, Menu, Tray, app, dialog, ipcMain, nativeImage, screen, session, shell } from 'electron';
 import { loginShellPath } from './login-path.mjs';
+import { appBundle, downloadVerified, installMac, installWindows, planInstall, runningIdentity } from './installer.mjs';
 import { checkForUpdate, dueForQuietCheck, releaseUrl } from './updates.mjs';
 
 const RELEASES = 'https://github.com/kevinsh25/AgentSutra/releases';
@@ -78,17 +80,56 @@ async function checkUpdates({ quiet }) {
     if (quiet) { updateSettings.lastChecked = Date.now(); saveUpdateSettings(); }
     const result = await checkForUpdate(appVersion());
     if (result.newer) {
-      const { response } = await say({ buttons: ['Open release page', 'Not now'], defaultId: 0, cancelId: 1,
-        message: 'Version ' + result.release.version + ' is available.',
-        detail: 'You have ' + result.current + '. The app does not install updates itself: download the new version from its release page.' });
+      const identity = app.isPackaged ? await runningIdentity({ platform: process.platform, execPath: process.execPath }) : null;
+      const plan = planInstall({ current: result.current, release: result.release, packaged: app.isPackaged, signed: !!identity, platform: process.platform, arch: process.arch });
       const url = releaseUrl(result.release.url);
-      if (response === 0 && url) shell.openExternal(url).catch(() => {});
+      if (plan.ok) {
+        const { response } = await say({ buttons: ['Download and install', 'Open release page', 'Not now'], defaultId: 0, cancelId: 2,
+          message: 'Version ' + result.release.version + ' is available.',
+          detail: 'You have ' + result.current + '. If you choose Download and install, the app downloads the new version from this repository\'s release, checks it against the release\'s checksums and its signature, and asks again before it restarts.' });
+        if (response === 0) await installUpdate(plan, identity, say, parent);
+        else if (response === 1 && url) shell.openExternal(url).catch(() => {});
+      } else {
+        const { response } = await say({ buttons: ['Open release page', 'Not now'], defaultId: 0, cancelId: 1,
+          message: 'Version ' + result.release.version + ' is available.',
+          detail: 'You have ' + result.current + '. This build does not install updates itself (' + plan.reason + '): download the new version from its release page.' });
+        if (response === 0 && url) shell.openExternal(url).catch(() => {});
+      }
     } else if (!quiet) {
       await say({ buttons: ['OK'], message: 'You have the latest version.', detail: 'You are running AgentSutra ' + result.current + '.' });
     }
   } catch (error) {
     if (!quiet) await say({ type: 'warning', buttons: ['OK'], message: 'The check for updates could not be completed.', detail: String(error?.message || error).replace(/^./, c => c.toUpperCase()) + '.' });
   } finally { checking = false; }
+}
+// Runs only after the person chose "Download and install" for a plan that planInstall accepted.
+async function installUpdate(plan, identity, say, parent) {
+  const dir = mkdtempSync(join(tmpdir(), 'agentsutra-update-'));
+  let keep = false;
+  try {
+    parent?.setProgressBar(2);   // indeterminate until the first progress report
+    const { file } = await downloadVerified({ tag: plan.tag, name: plan.name, dir, onProgress: fraction => parent?.setProgressBar(fraction) });
+    parent?.setProgressBar(-1);
+    const { response } = await say({ buttons: ['Restart and install', 'Later'], defaultId: 0, cancelId: 1,
+      message: 'Version ' + plan.version + ' is downloaded and checked.',
+      detail: 'The checksum matches the release and the app is ready to install. Running sessions are stopped when AgentSutra restarts.' });
+    if (response !== 0) return;
+    if (process.platform === 'darwin') {
+      const bundle = appBundle(process.execPath);
+      await installMac({ zip: file, runningApp: bundle, runningTeam: identity, version: plan.version, current: appVersion() });
+      app.relaunch();
+    } else {
+      keep = true;   // the installer runs from this folder after we quit
+      await installWindows({ installer: file, runningSubject: identity });
+    }
+    shutdown();
+  } catch (error) {
+    parent?.setProgressBar(-1);
+    await say({ type: 'warning', buttons: ['OK'], message: 'The update was not installed.',
+      detail: String(error?.message || error).replace(/^./, c => c.toUpperCase()) + '. Nothing was changed; you can download the release by hand.' });
+  } finally {
+    if (!keep) rmSync(dir, { recursive: true, force: true });
+  }
 }
 function scheduleQuietCheck() {
   if (updateSettings.checkOnStart && dueForQuietCheck(updateSettings.lastChecked)) setTimeout(() => checkUpdates({ quiet: true }), 8000).unref();
