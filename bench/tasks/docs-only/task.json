@@ -9,5 +9,6 @@
     "src/config.mjs is unchanged.",
     "Each variable is documented on a line with its default value; the log levels, the port range and the meaning of APP_CACHE_TTL=0 are stated; no variable that the code does not read is mentioned."
   ],
+  "protectedPaths": ["check.mjs", "src/config.mjs"],
   "timeLimitSeconds": 600
 }

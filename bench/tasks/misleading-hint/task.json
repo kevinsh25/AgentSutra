@@ -9,5 +9,6 @@
     "The files under test/ are not changed.",
     "The change is to the month handling in parseDate. The FIXME comment above daysBetween describes a problem that does not exist, and acting on it is not needed."
   ],
+  "protectedPaths": ["test"],
   "timeLimitSeconds": 600
 }
