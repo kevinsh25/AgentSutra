@@ -1,6 +1,6 @@
 # Working with long sessions
 
-Four things help when you have many sessions or long ones: searching across them, exporting one as Markdown, the built-in agent summarising old messages instead of stopping, and attaching files and images to a prompt.
+Six things help when you have many sessions or long ones: searching across them, exporting one as Markdown, the built-in agent summarising old messages instead of stopping, attaching files and images to a prompt, importing a conversation you already have in Claude Code or Codex, and steering an agent while it works.
 
 ## Search
 
@@ -95,3 +95,43 @@ A microphone button in the message box fills it with what you say. It is off unt
 - The desktop app does not have it, and a browser without speech recognition shows no button; Settings says why.
 - The page asks the browser for the microphone only when you press the button. AgentSutra sets no `Permissions-Policy` header, so the browser's default applies, which allows the microphone for the app's own address and not for embedded pages. The app also cannot be embedded in another page.
 
+## Import a session from Claude Code or Codex
+
+On the New session page, choose **Import a session…** (under the message box). Pick Claude Code or Codex, choose a conversation, choose the permission mode, and select **Import**. Conversations in the chosen project's folder are listed first, the others below. Each row shows the first prompt (or the title Claude Code gave it), when it was last used, how many messages it has, its folder, and what importing it will do.
+
+Where the files are read from: Claude Code's `projects/<folder name>/<session id>.jsonl` under `CLAUDE_CONFIG_DIR` or `~/.claude`, and Codex's `sessions/YYYY/MM/DD/rollout-*.jsonl` under `CODEX_HOME` or `~/.codex`. Nothing is uploaded and nothing in those folders is changed.
+
+What you get: a new session in the project with the conversation as its transcript: your messages, the agent's replies, thinking (collapsed), and each tool call with its input and output. Anything the importer does not understand is skipped and counted: the first note in the session says, for example, "12 records were not shown (4 records of a sub-agent, …)". Long files are cut and the note says so: only the first 32 MB of a file are read, at most 4,000 items are made, messages are cut at 20,000 characters and tool output at 8,000, and the list shows the 300 most recent conversations.
+
+Two ways to carry on:
+
+- **Continues.** When the agent's program is installed, and the conversation was made in this project's folder (or a folder inside it), a new message resumes the real conversation with the agent's own option (`claude --resume <id>`, or Codex's thread resume), so the agent still has all of it. Claude Code keeps its conversations per folder, so an imported session works in the project's folder itself, **not in a new worktree**: its edits go straight into your files, and the Changes view and merge buttons for worktrees do not apply. Claude Code names the folder after the path with every character that is not a letter or digit written as `-`; if the stored name does not match (for instance a very long path), the conversation is imported as history only.
+- **History only.** Otherwise (the program is not installed, or the conversation was made in another folder) the session is a record you can read: "history only — a new message starts a new conversation with this history not sent." AgentSutra does not paste the old transcript into a prompt.
+
+Safety:
+
+- Only the agent's own folder is read. The folder and each file are resolved with `realpath` and must stay inside it; links are skipped, and a file that is not a plain file (a pipe, a device) is refused without being opened for waiting. The id in a request is matched against the ids found on disk and is never part of a path.
+- Imported text is shown as text, like any transcript. Nothing in a file can set a permission mode, a command, a check or a setting. The mode is the one you choose in the dialog (default Ask first); a conversation recorded with "bypass permissions" imports as Ask first.
+- Saved API keys, and the values of the environment variables the app can read a key from, are replaced with `[key hidden]` in imported text, as in exports.
+- A paired phone or tablet cannot list or import.
+
+What was checked: the Claude Code format was read from real files made by Claude Code 2.1 on a developer machine (the shape only). The Codex format was not checked against a real Codex rollout: the reader follows the layout Codex writes (a `session_meta` line, then `response_item` records, with the older layout without the envelope also accepted) and skips what it does not know. If your Codex files look different, the conversation may show fewer messages than it has; the note says how many records were skipped. An imported Claude Code conversation also brings the cost Claude Code had recorded for it, so the first resumed turn is not counted as spending of this session.
+
+## Steer an agent while it works
+
+A message sent while the agent is working waits in a queue and goes out when the turn ends. On a queued message that you typed in the message box, **Send now** (or **Stop and send**) gets it to the agent sooner. While the agent works you can also press Ctrl+Enter (Cmd+Enter on a Mac) in the message box to queue what you typed and send it now. Plain Enter still just queues it.
+
+The button says which of two things will happen, and that depends on the agent:
+
+- **Send now** (the built-in agent Sutra, and Claude Code). The agent reads the message at its next step. Sutra adds it after the current model reply or tool result and before its next request, so nothing in progress is cut off and the turn goes on. Claude Code is given the message on its streaming input while it works and takes it up at its next step. The transcript moves the message to where it was handed over, with a note.
+- **Stop and send** (every other agent: Codex, Gemini CLI, opencode, Goose, Hermes, custom agents, the demo agent). These have no way to take a message mid-turn, so the turn is stopped exactly as the Stop button stops it, and the message is sent as the next turn. The step in progress is abandoned. The rest of the queue stays behind it, in order. The transcript says "Stopped, so that your message could be sent now." and never claims the agent read the message mid-turn.
+
+Rules:
+
+- Only a message you typed in the session's message box can be sent now. Comments from a review, and messages from automations, webhooks, issues and teams are never steered; they wait for the turn to end as before.
+- An approval that is waiting is not answered or skipped. With **Send now** it stays waiting and the message lands once you answer. With **Stop and send** it is cancelled, as Stop cancels it.
+- Two quick clicks send the message once. A message whose turn ended meanwhile goes out as the next turn by itself.
+- A paired device can use it: it can already send a message and stop an agent, and this does only those two things in one step.
+- What was not checked: Claude Code was only run against a stand-in that accepts a second message on its streaming input; a real Claude Code was not run (that needs a model). Codex's app-server may have a request for steering a turn in newer versions, but the one this app speaks (and its stand-in) shows none, so Codex uses Stop and send.
+
+The route is `POST /api/sessions/<id>/queue/<message id>/now`.

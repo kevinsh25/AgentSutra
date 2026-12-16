@@ -1,7 +1,7 @@
 import { html, useEffect, useRef, useState } from '/vendor/preact-htm.mjs';
 import { ChangesPanel, showDiff } from '/diff.mjs';
 import { api, attempt, go, loadSession, useStore } from '/store.mjs';
-import { Composer, Transcript } from '/transcript.mjs';
+import { Composer, Transcript, steerNow, steerOf } from '/transcript.mjs';
 import { exportSession } from '/views/search.mjs';
 import { CommandsButton, CommandsPanel } from '/views/commands.mjs';
 import { FilesButton, FilesPanel } from '/views/files.mjs';
@@ -17,6 +17,16 @@ export function useSessionItems(id) {
 
 export function sendMessage(id, text, attachments = []) {
   return attempt(() => api('POST', 'sessions/' + id + '/messages', { text, ...(attachments.length ? { attachments } : {}) }));
+}
+
+// Queue the text, then send it now: the server answers the first call before the message is in the transcript, so it is looked up.
+export async function sendNow(id, text, attachments = []) {
+  const sent = await sendMessage(id, text, attachments);
+  if (!sent) return false;
+  const view = await attempt(() => api('GET', 'sessions/' + id));
+  const item = view && [...view.items].reverse().find(entry => entry.type === 'user' && entry.queued && entry.typed && entry.text === text);
+  if (item) await steerNow(id, item.id);   // not queued any more: the turn had just ended and it was sent the ordinary way
+  return true;
 }
 
 export const interruptSession = id => attempt(() => api('POST', 'sessions/' + id + '/interrupt', {}));
@@ -112,9 +122,10 @@ export function SessionView({ id }) {
       ${commands && html`<${CommandsPanel} session=${session} onClose=${() => setCommands(false)} />`}
       <div class="composer-dock">
         ${session.closed ? html`<div class="notice notice-info">This session is closed because its worktree was removed. The transcript is kept for reference.</div>`
-          : html`<${Composer} autofocus busy=${working} placeholder=${working ? 'Add a follow-up; it is sent when the agent finishes…' : 'Reply to ' + provider.label + '…'}
+          : html`<${Composer} autofocus busy=${working} placeholder=${working ? 'Add a follow-up; it is sent when the agent finishes. Ctrl or Cmd+Enter sends it now…' : 'Reply to ' + provider.label + '…'}
               attach=${provider.kind === 'sutra' ? { sessionId: id } : { unsupported: provider.label }}
-              onSend=${(text, attachments) => sendMessage(id, text, attachments)} onStop=${() => interruptSession(id)}>
+              onSend=${(text, attachments) => sendMessage(id, text, attachments)} onSendNow=${(text, attachments) => sendNow(id, text, attachments)}
+              sendNowLabel=${steerOf(provider) === 'inject' ? 'Send now' : 'Stop and send'} onStop=${() => interruptSession(id)}>
             <${ModeSelect} value=${session.mode} onChange=${mode => setSessionMode(id, mode)} />
             <input class="input input-sm mono" list=${'models-' + id} placeholder="Model (default)" defaultValue=${session.model} key=${session.model}
               onChange=${event => update({ model: event.target.value.trim() })} aria-label="Model" disabled=${working} />

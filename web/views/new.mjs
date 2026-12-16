@@ -2,6 +2,7 @@ import { html, useEffect, useState } from '/vendor/preact-htm.mjs';
 import { api, attempt, go, useStore } from '/store.mjs';
 import { Composer } from '/transcript.mjs';
 import { CheckSettings } from '/views/candidate.mjs';
+import { ImportDialog } from '/views/import.mjs';
 import { IssuePicker } from '/views/issues.mjs';
 import { Button, FolderPicker, Icon, ModeSelect, ProviderMark } from '/ui.mjs';
 import { TeamSetup } from '/views/team.mjs';
@@ -24,6 +25,7 @@ export function NewSession() {
   const [checking, setChecking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [fill, setFill] = useState(null);
+  const [importing, setImporting] = useState(false);
   const [team, setTeam] = useState(() => remembered('team') === true);   // a lead agent that starts and directs workers, see views/team.mjs
 
   const project = projects.find(entry => entry.id === projectId) || projects[0];
@@ -111,10 +113,12 @@ export function NewSession() {
         ${!several && html`<input class="input input-sm mono" list="models" placeholder="Model (default)" value=${model} onInput=${event => setModel(event.target.value)} aria-label="Model" />
           <datalist id="models">${(single?.models || []).map(name => html`<option value=${name} />`)}</datalist>`}
       <//>
+      ${project && !team && html`<p class="hint import-link"><button type="button" class="link-btn" onClick=${() => setImporting(true)}>Import a session…</button> from Claude Code or Codex, and carry on where you left off.</p>`}
       ${dirty > 0 && (several || (isolate && canIsolate)) && html`<p class="hint">${project.name} has ${dirty} uncommitted ${dirty === 1 ? 'change' : 'changes'}. A worktree starts from the last commit, so the agent will not see ${dirty === 1 ? 'it' : 'them'}. Commit first${several ? '' : ', or turn Worktree off to work in the folder directly'}.</p>`}
       ${single?.id === 'codex' && html`<p class="hint">Codex runs in its own sandbox here and cannot ask for approval, so “Ask first” and “Auto-edit” both mean it may write inside the workspace only.</p>`}
       ${mode === 'full' && html`<p class="hint warn"><${Icon} name="alert" size=${13} /> Full access lets the agent edit files and run any command without asking.</p>`}`}
     </div>
+    ${importing && project && html`<${ImportDialog} project=${project} onClose=${() => setImporting(false)} />`}
     ${checking && project && html`<${CheckSettings} project=${project} onClose=${() => setChecking(false)} />`}
     ${picker && html`<${FolderPicker} start=${project?.path || home} onPick=${addProject} onClose=${() => setPicker(false)} />`}
   </main>`;
