@@ -12,6 +12,7 @@ import { enabledServers, probeAll, readManifest, writeManifest } from './mcp.mjs
 import { createProviders } from './providers/index.mjs';
 import { commandsRoutes } from './routes/commands.mjs';
 import { compareRoutes } from './routes/compare.mjs';
+import { automationRoutes } from './routes/automations.mjs';
 import { dashboardRoutes } from './routes/dashboard.mjs';
 import { modelRoutes } from './routes/models.mjs';
 import { remoteRoutes } from './routes/remote.mjs';
@@ -19,7 +20,9 @@ import { createRemote, deviceDecision, eventForDevice } from './remote.mjs';
 import { sessionRoutes } from './routes/sessions.mjs';
 import { reviewRoutes } from './routes/review.mjs';
 import { createScheduler } from './scheduler.mjs';
+import { removeInstance, writeInstance } from './service.mjs';
 import { createStore } from './store.mjs';
+import { parseLimits } from './usage.mjs';
 import { HttpError, VERSION, isDirectory, record } from './util.mjs';
 
 const webRoot = fileURLToPath(new URL('../web/', import.meta.url));
@@ -127,6 +130,7 @@ export async function startServer({ port = 4517, host = '127.0.0.1', home, demo 
     if (['ask', 'auto-edit', 'plan', 'full'].includes(patch.defaultMode)) settings.defaultMode = patch.defaultMode;
     if (typeof patch.isolateByDefault === 'boolean') settings.isolateByDefault = patch.isolateByDefault;
     if (typeof patch.shareMcp === 'boolean') settings.shareMcp = patch.shareMcp;
+    if (patch.limits !== undefined) settings.limits = parseLimits(patch.limits, settings.limits);
     if (record(patch.agents)) {
       for (const [id, value] of Object.entries(patch.agents)) {
         if (!/^[a-z][a-z0-9_-]{0,31}$/.test(id) || !record(value)) continue;
@@ -176,7 +180,7 @@ export async function startServer({ port = 4517, host = '127.0.0.1', home, demo 
     const shown = reply => !device || !record(reply) ? reply : reply.worktree ? remote.sessionForDevice(reply) : record(reply.session) ? { ...reply, session: remote.sessionForDevice(reply.session) } : reply;
 
     // Feature areas keep their routes in their own modules.
-    for (const handle of [dashboardRoutes, modelRoutes, compareRoutes, commandsRoutes, sessionRoutes, reviewRoutes, remoteRoutes]) {
+    for (const handle of [automationRoutes, dashboardRoutes, modelRoutes, compareRoutes, commandsRoutes, sessionRoutes, reviewRoutes, remoteRoutes]) {
       const answer = await handle({ route, method, parts, id, sub, body, url, store, hub, providers, scheduler, remote, device });
       if (answer?.bytes) {   // a file download
         response.writeHead(answer.status || 200, { ...answer.headers, 'cache-control': 'no-store', 'content-length': answer.bytes.length });
@@ -337,11 +341,13 @@ export async function startServer({ port = 4517, host = '127.0.0.1', home, demo 
   remote?.listening(address.port, tunnel?.address().port);
   const shown = host === '::1' ? '[::1]' : host === '0.0.0.0' ? '127.0.0.1' : host;
   scheduler.start();
+  writeInstance(store.root, { port: address.port, token, scheme: remote?.tls ? 'https' : 'http', host });   // for `agentsutra link`: a secret, see core/service.mjs
   return {
     url: (remote?.tls ? 'https://localhost' : 'http://' + shown) + ':' + address.port + '/?token=' + token,
     port: address.port, tunnelPort: tunnel?.address().port, token, hub, store, providers, scheduler, remote,
     async close() {
       clearInterval(beat);
+      removeInstance(store.root, token);
       remote?.close();
       scheduler.stop();
       const agentsGone = hub.shutdown();

@@ -1,6 +1,7 @@
 import { html, useCallback, useEffect, useMemo, useRef, useState } from '/vendor/preact-htm.mjs';
 import { api, attempt, toast, useStore } from '/store.mjs';
 import { CheckChip, CheckSettings, PickedChip, commandLine } from '/views/candidate.mjs';
+import { UsagePanel } from '/views/usage.mjs';
 import { Button, Confirm, Empty, Icon, ProviderMark, StatusDot, ago } from '/ui.mjs';
 
 const BUCKETS = [
@@ -314,6 +315,8 @@ export function DashboardView() {
       <${Tile} label="Worktree disk use" value=${(unknown && !total ? '…' : (unknown ? '≥ ' : '') + formatBytes(total))}
         hint=${plural(rows.length, 'worktree') + (orphans.length ? ' + ' + plural(orphans.length, 'leftover folder') : '')} onClick=${() => go('dash-worktrees')} />
     </div>
+
+    <${UsagePanel} />
 
     <h2 class="dash-h">Sessions</h2>
     <div class="dash-board">${BUCKETS.map(bucket => html`<${Column} key=${bucket.id} bucket=${bucket} entries=${columns[bucket.id]} projects=${projects} providers=${providers} flash=${flash === bucket.id} />`)}</div>
