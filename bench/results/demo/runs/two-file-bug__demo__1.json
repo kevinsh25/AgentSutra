@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "task": "two-file-bug",
+  "repeat": 1,
+  "agent": {
+    "id": "demo",
+    "label": "Demo agent",
+    "version": "offline",
+    "model": null
+  },
+  "mode": "auto-edit",
+  "startedAt": "2026-12-16T11:43:58.454Z",
+  "endedAt": "2026-12-16T11:44:02.658Z",
+  "durationMs": 4204,
+  "timeLimitSeconds": 900,
+  "status": "finished",
+  "check": {
+    "status": "failed",
+    "exitCode": 1,
+    "outputTail": "ERTION'\n  name: 'AssertionError'\n  expected:\n    ok: false\n    missing:\n      0: 'A'\n      1: 'B'\n  actual:\n    ok: true\n  operator: 'deepStrictEqual'\n  stack: |-\n    TestContext.<anonymous> (file:///tmp/agentsutra-bench-rO2bwo/run-6/home/worktrees/pr_45bea89ff116/s_b8b661926445/test/orders.test.mjs:25:10)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.processPendingSubtests (node:internal/test_runner/test:744:18)\n    Test.postRun (node:internal/test_runner/test:1173:19)\n    Test.run (node:internal/test_runner/test:1101:12)\n    async Test.processPendingSubtests (node:internal/test_runner/test:744:7)\n  ...\n# Subtest: reserve takes stock out when there is enough\nok 5 - reserve takes stock out when there is enough\n  ---\n  duration_ms: 0.601171\n  type: 'test'\n  ...\n# Subtest: reserve refuses and changes nothing when there is not enough\nnot ok 6 - reserve refuses and changes nothing when there is not enough\n  ---\n  duration_ms: 0.663212\n  type: 'test'\n  location: '/tmp/agentsutra-bench-rO2bwo/run-6/home/worktrees/pr_45bea89ff116/s_b8b661926445/test/stock.test.mjs:11:1'\n  failureType: 'testCodeFailure'\n  error: |-\n    Expected values to be strictly equal:\n    \n    true !== false\n    \n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: false\n  actual: true\n  operator: 'strictEqual'\n  stack: |-\n    TestContext.<anonymous> (file:///tmp/agentsutra-bench-rO2bwo/run-6/home/worktrees/pr_45bea89ff116/s_b8b661926445/test/stock.test.mjs:13:10)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.processPendingSubtests (node:internal/test_runner/test:744:18)\n    Test.postRun (node:internal/test_runner/test:1173:19)\n    Test.run (node:internal/test_runner/test:1101:12)\n    async startSubtestAfterBootstrap (node:internal/test_runner/harness:296:3)\n  ...\n# Subtest: an unknown sku has no stock\nnot ok 7 - an unknown sku has no stock\n  ---\n  duration_ms: 0.170788\n  type: 'test'\n  location: '/tmp/agentsutra-bench-rO2bwo/run-6/home/worktrees/pr_45bea89ff116/s_b8b661926445/test/stock.test.mjs:17:1'\n  failureType: 'testCodeFailure'\n  error: |-\n    Expected values to be strictly equal:\n    \n    true !== false\n    \n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: false\n  actual: true\n  operator: 'strictEqual'\n  stack: |-\n    TestContext.<anonymous> (file:///tmp/agentsutra-bench-rO2bwo/run-6/home/worktrees/pr_45bea89ff116/s_b8b661926445/test/stock.test.mjs:19:10)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.processPendingSubtests (node:internal/test_runner/test:744:18)\n    Test.postRun (node:internal/test_runner/test:1173:19)\n    Test.run (node:internal/test_runner/test:1101:12)\n    async Test.processPendingSubtests (node:internal/test_runner/test:744:7)\n  ...\n1..7\n# tests 7\n# suites 0\n# pass 2\n# fail 5\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 64.132928\n"
+  },
+  "filesChanged": 1,
+  "linesAdded": 5,
+  "linesRemoved": 0,
+  "patchSha256": "b7b0039e9e3bb9d1b123403a92ef51c61f6374018714baf3423e148ae0650f2a",
+  "inputTokens": null,
+  "outputTokens": null,
+  "costUsd": null,
+  "approvalsRequested": 0,
+  "approvalsAnsweredByPerson": 0,
+  "waitedOnPersonMs": 0,
+  "error": null,
+  "platform": "linux 6.18.44-fc-v2641",
+  "node": "v22.23.5",
+  "appVersion": "2.0.0-alpha.1"
+}
