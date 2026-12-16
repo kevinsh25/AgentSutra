@@ -865,7 +865,11 @@ async function silentServer(t) {
   cleanup(t, () => new Promise(resolve => { for (const socket of sockets) socket.destroy(); server.close(resolve); }));
   return server.address().port;
 }
-const processesMentioning = text => execFileSync('ps', ['-eo', 'pid=,args='], { encoding: 'utf8' }).split('\n').filter(line => line.includes(text));
+// Every process with its command line: `ps` where there is one, the process table through PowerShell on Windows.
+const processList = () => process.platform === 'win32'
+  ? execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) parent $($_.ParentProcessId) $($_.Name) $($_.CommandLine)" }'], { encoding: 'utf8' }).split(/\r?\n/).filter(line => !line.includes('Get-CimInstance'))
+  : execFileSync('ps', ['-eo', 'pid=,args='], { encoding: 'utf8' }).split('\n');
+const processesMentioning = text => processList().filter(line => line.includes(text));
 
 test('when the push runs out of time, the helpers Git started are ended too', async t => {
   const port = await silentServer(t);
@@ -877,11 +881,9 @@ test('when the push runs out of time, the helpers Git started are ended too', as
   const session = { meta: { id: 's_hang', title: 'Hang', worktree: { path: tree, branch: 'sutra/hang', base: git(repo, 'rev-parse', 'HEAD'), baseBranch: 'main' } }, busy: false };
   const { publish } = createPublish({ get: () => session, leaving() {}, checks: { running: () => false }, touch() {}, note() {}, diff: async () => ({ files: [] }), pushSeconds: 1 });
   await assert.rejects(publish('s_hang', {}), error => error.status === 409 && /did not finish within 1 seconds, so the push was stopped/.test(error.message));
-  if (process.platform === 'win32') {
-    t.diagnostic('Windows has no ps; the process tree is ended with taskkill, and this run only checks that the push was stopped.');
-    return;
-  }
-  await waitFor(() => processesMentioning('127.0.0.1:' + port).length === 0, 5000).catch(() => assert.fail('Git started these and they are still running:\n' + processesMentioning('127.0.0.1:' + port).join('\n')));
+  // On Windows the tree is ended by taskkill, which takes a moment longer.
+  await waitFor(() => processesMentioning('127.0.0.1:' + port).length === 0, 15000).catch(() => assert.fail('Git started these and they are still running:\n' + processesMentioning('127.0.0.1:' + port).join('\n')
+    + '\nEvery git process:\n' + processList().filter(line => /\bgit/i.test(line)).join('\n')));
   assert.equal(session.publishing, false, 'the lock is released');
 });
 
