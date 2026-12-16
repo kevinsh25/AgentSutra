@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { join } from 'node:path';
-import { startApp, tempDir } from './helpers.mjs';
+import { cleanup, startApp, tempDir } from './helpers.mjs';
 import { LIMITS } from '../core/search.mjs';
 
 let n = 0;
@@ -79,9 +79,38 @@ test('search shows at most three snippets, marks every word and hides saved keys
   assert.equal(result.snippets.length, 3);
   assert.equal(result.snippets[0].text.length <= LIMITS.width, true);
   assert.ok(result.snippets.some(snippet => /beta/.test(snippet.text)), 'the message holding both words is preferred');
-  const withKey = (await find(kit, 'sk-live')).results[0].snippets[0];
+  const withKey = (await find(kit, 'again')).results[0].snippets[0];
   assert.doesNotMatch(JSON.stringify(withKey), /SECRET-1234/);
   assert.match(withKey.text, /\[key hidden\]/);
+});
+
+test('a key at the edge of an excerpt is not shown in part, and a search cannot be used to find a key', async t => {
+  const key = 'sk-live-SECRET-1234-abcdef';
+  const padding = 'x '.repeat(60);
+  const kit = await seeded(t, [{ title: 'Keys', items: [
+    // the key starts a few characters inside the 170-character excerpt that begins 60 characters before "needle"
+    reply(padding.slice(0, 50) + ' needle ' + 'y'.repeat(100) + ' ' + key + ' end'),
+    user('the title and prompt hold ' + key)] }]);
+  writeFileSync(join(kit.home, 'secrets.json'), JSON.stringify({ 'm-x': key }));
+  const found = await find(kit, 'needle');
+  for (const snippet of found.results[0].snippets) assert.doesNotMatch(snippet.text, /sk-live|SECRET|1234|abcdef/, snippet.text);
+  // Words of 6 or more characters that are part of a key match nothing, whole or in pieces.
+  for (const word of ['sk-live', 'SECRET', 'secret-1234', 'abcdef', key.toUpperCase()]) assert.deepEqual((await find(kit, word)).results, [], word);
+  assert.equal((await find(kit, 'needle secret')).results.length, 0, 'in a search with other words too');
+  // Short pieces and other words search as before.
+  assert.equal((await find(kit, 'sk-l')).results.length, 0, 'it is no longer in the text that is searched');
+  assert.equal((await find(kit, 'needle end')).results.length, 1);
+  assert.equal((await find(kit, 'hidden')).results.length, 1, 'the replacement text itself can be found');
+});
+
+test('the keys the app falls back to are hidden in search as well', async t => {
+  const before = process.env.OPENAI_API_KEY;
+  cleanup(t, () => { if (before === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = before; });
+  process.env.OPENAI_API_KEY = 'oai-default-KEY-2222';
+  const kit = await seeded(t, [{ title: 'Default', items: [reply('here is oai-default-KEY-2222 and more words')] }]);
+  const found = await find(kit, 'more words');
+  assert.doesNotMatch(JSON.stringify(found), /oai-default/);
+  assert.deepEqual((await find(kit, 'default-key')).results, []);
 });
 
 test('search stays bounded: results are capped and big transcripts are read in part', async t => {

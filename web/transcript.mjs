@@ -212,8 +212,9 @@ export function Composer({ placeholder, busy, onSend, onStop, children, autofocu
   const ready = (text.trim() || files.list.length) && !disabled && !files.busy;
   const submit = async () => {
     if (!ready) return;
-    const ok = await onSend(text.trim(), files.list.map(file => file.id));
-    if (ok !== false) { setText(''); files.clear(); }
+    const ids = files.list.map(file => file.id);
+    const ok = await onSend(text.trim(), ids);
+    if (ok !== false) { setText(''); files.clear(ids); }
   };
   const take = list => {
     if (!list.length) return false;

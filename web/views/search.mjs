@@ -6,12 +6,14 @@ import { Icon, ago } from '/ui.mjs';
 export const openSearch = () => dispatchEvent(new Event('sutra-search'));
 const typing = target => target?.closest?.('input, textarea, select, [contenteditable]');
 
-// "/" and Cmd or Ctrl+K open the search from anywhere except a text field (Cmd or Ctrl+K works there too).
+// "/" and Cmd+K (Ctrl+K elsewhere) open the search from anywhere except a text field (the chord works there too).
+// On a Mac, Ctrl+K in a text field deletes to the end of the line, so it is left alone.
+const mac = /mac|iphone|ipad/i.test(navigator.userAgentData?.platform || navigator.platform || '');
 export function useSearchKeys() {
   useEffect(() => {
     const key = event => {
       const k = event.key.toLowerCase();
-      if ((event.metaKey || event.ctrlKey) && k === 'k') { event.preventDefault(); openSearch(); }
+      if ((mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey) && k === 'k') { event.preventDefault(); openSearch(); }
       else if (k === '/' && !event.metaKey && !event.ctrlKey && !event.altKey && !typing(event.target)) { event.preventDefault(); openSearch(); }
     };
     addEventListener('keydown', key);

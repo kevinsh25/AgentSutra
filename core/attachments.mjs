@@ -1,13 +1,16 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HttpError, newId } from './util.mjs';
 
 // Files attached to a prompt for the built-in agent. They live in the session's
 // own folder, named by a random id and never by what the sender called them.
-export const LIMITS = { files: 5, image: 5 * 1024 * 1024, text: 256 * 1024, total: 15 * 1024 * 1024, perSession: 200 };
+// An image is sent to the model as base64, and the services accept at most 5 MB of that, so a picture can be
+// three quarters of it: 3.75 MB.
+export const LIMITS = { files: 5, image: 5 * 1024 * 1024 * 3 / 4, text: 256 * 1024, total: 15 * 1024 * 1024, perSession: 200, uploads: 3 };
 const ID = /^a_[0-9a-f]{12}$/;
 const UNSUPPORTED = 'That file type is not supported. Attach a PNG, JPEG, GIF or WebP image, or a plain text file.';
 
+const mb = bytes => bytes / 1024 / 1024 + ' MB';
 const startsWith = (bytes, signature, at = 0) => signature.every((byte, index) => bytes[at + index] === byte);
 
 // What a file is, judged by its first bytes. The name and the type the browser stated are never used.
@@ -35,14 +38,14 @@ const folder = dir => join(dir, 'attachments');
 
 export function saveAttachment(dir, { name, data }) {
   if (typeof data !== 'string' || !data) throw new HttpError(400, 'Send the file as base64 text in "data".');
-  if (data.length > Math.ceil(LIMITS.image * 4 / 3) + 8) throw new HttpError(413, 'That file is larger than ' + LIMITS.image / 1024 / 1024 + ' MB. Attach a smaller one.');
+  if (data.length > Math.ceil(LIMITS.image * 4 / 3) + 8) throw new HttpError(413, 'That file is too large. Images can be up to ' + mb(LIMITS.image) + ' (the services accept 5 MB once encoded) and text files up to ' + LIMITS.text / 1024 + ' KB.');
   if (!/^[A-Za-z0-9+/]+={0,2}$/.test(data)) throw new HttpError(400, 'The file data is not valid base64.');
   const bytes = Buffer.from(data, 'base64');
   if (!bytes.length) throw new HttpError(400, 'That file is empty.');
   const found = sniff(bytes);
   if (!found) throw new HttpError(415, UNSUPPORTED);
   const limit = found.kind === 'image' ? LIMITS.image : LIMITS.text;
-  if (bytes.length > limit) throw new HttpError(413, 'That ' + found.kind + ' file is larger than ' + (limit >= 1024 * 1024 ? limit / 1024 / 1024 + ' MB' : limit / 1024 + ' KB') + '. Attach a smaller one.');
+  if (bytes.length > limit) throw new HttpError(413, 'That ' + found.kind + ' file is larger than ' + (limit >= 1024 * 1024 ? mb(limit) : limit / 1024 + ' KB') + '. Attach a smaller one.');
   const target = folder(dir);
   mkdirSync(target, { recursive: true, mode: 0o700 });
   if (readdirSync(target).length >= LIMITS.perSession * 2) throw new HttpError(409, 'This session already has ' + LIMITS.perSession + ' attachments. Start a new session to attach more.');
@@ -54,12 +57,28 @@ export function saveAttachment(dir, { name, data }) {
   return meta;
 }
 
+// Uploads are read into memory, so only a few are read at once.
+let reading = 0;
+export async function readingUpload(read) {
+  if (reading >= LIMITS.uploads) throw new HttpError(429, 'Too many uploads at once. Try again in a moment.');
+  reading++;
+  try { return await read(); } finally { reading--; }
+}
+
 export function loadAttachment(dir, id) {
   if (typeof id !== 'string' || !ID.test(id) || !existsSync(join(folder(dir), id))) return null;
   try {
     const meta = JSON.parse(readFileSync(join(folder(dir), id + '.json'), 'utf8'));
     return { meta, bytes: readFileSync(join(folder(dir), id)) };
   } catch { return null; }
+}
+
+// Removes an attachment that no message has used. `sent` says whether one has.
+export function removeAttachment(dir, id, sent) {
+  if (typeof id !== 'string' || !ID.test(id) || !existsSync(join(folder(dir), id))) throw new HttpError(404, 'That attachment no longer exists.');
+  if (sent) throw new HttpError(409, 'That file was sent in a message, so it stays with the conversation.');
+  rmSync(join(folder(dir), id), { force: true });
+  rmSync(join(folder(dir), id + '.json'), { force: true });
 }
 
 // The metadata of the attachments a message names, or a refusal that says what to change.
