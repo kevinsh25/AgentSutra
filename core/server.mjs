@@ -50,7 +50,7 @@ export async function startServer(options = {}) {
   try { return await run(options, store, lock); } catch (error) { lock.release(); throw error; }
 }
 
-async function run({ port = 4517, host = '127.0.0.1', demo = false, token = randomBytes(24).toString('base64url'), remote: remoteSettings, recheckMs, tunnelPort, commandLimitMs, followMs, checkpointLimits, allowSharedHome = false }, store, lock) {
+async function run({ port = 4517, host = '127.0.0.1', demo = false, token = randomBytes(24).toString('base64url'), remote: remoteSettings, recheckMs, tunnelPort, commandLimitMs, followMs, checkpointLimits, teamOptions, allowSharedHome = false }, store, lock) {
   await openKeys(store.root);   // keys kept in the system keychain are read once here, so the rest of the app stays synchronous
   // Off unless asked for (see core/remote.mjs). With it off, none of the code below behaves differently.
   const remote = remoteSettings ? createRemote({ root: store.root, recheckMs, ...remoteSettings }) : null;
@@ -61,7 +61,7 @@ async function run({ port = 4517, host = '127.0.0.1', demo = false, token = rand
   hub.terminals.addSecret(token);   // the launch token is never given to a terminal's shell
   const scheduler = createScheduler({ store, hub });
   const hooks = createHooks({ scheduler, root: store.root });
-  const teams = createTeams({ store, hub, providers, address: () => 'http://' + (host === '::1' ? '[::1]' : '127.0.0.1') + ':' + server.address().port });
+  const teams = createTeams({ ...teamOptions, store, hub, providers, address: () => 'http://' + (host === '::1' ? '[::1]' : '127.0.0.1') + ':' + server.address().port });
   const streams = new Set();
   const deviceStreams = new Set();   // these get only what core/remote.mjs lets a device see
 
@@ -380,10 +380,11 @@ async function run({ port = 4517, host = '127.0.0.1', demo = false, token = rand
   scheduler.start();
   return {
     url: (remote?.tls ? 'https://localhost' : 'http://' + shown) + ':' + address.port + '/?token=' + token,
-    port: address.port, tunnelPort: tunnel?.address().port, token, hub, store, providers, scheduler, remote,
+    port: address.port, tunnelPort: tunnel?.address().port, token, hub, store, providers, scheduler, remote, teams,
     async close() {
       try {
         clearInterval(beat);
+        teams.close();
         removeInstance(store.root, token);
         remote?.close();
         scheduler.stop();

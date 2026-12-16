@@ -71,7 +71,7 @@ const visibleAndFocused = () => document.visibilityState === 'visible' && docume
 function lookingAt(session) {
   if (!visibleAndFocused()) return false;
   const route = parseRoute();
-  return (route.view === 's' && route.id === session.id) || (route.view === 'g' && !!session.groupId && route.id === session.groupId);
+  return (route.view === 's' && route.id === session.id) || (route.view === 'g' && !!session.groupId && route.id === session.groupId) || (route.view === 't' && !!session.teamId && route.id === session.teamId);
 }
 
 // Notification centres keep their text, so a command line (which may hold a secret) is never put in one.

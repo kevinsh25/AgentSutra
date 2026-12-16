@@ -4,9 +4,12 @@
 //   { mcp: [server names], env: { the environment it gave the team MCP program }, results: [...] }
 // A step is { tool, args, as } (strings "$name" in args become the id saved under that name), or
 // { until: ["$a", ...], states: [...] }, which calls wait and list_workers until those workers are in one of the states.
+// Two more steps: { leak: true } prints the team capability into the transcript the way `env` run by the lead would,
+// and { hold: true } writes the report and then keeps the turn open until the session is cancelled or the file
+// `<out>.release` exists, so a test can call the team tools while the lead is in a turn. `say` replaces the reply.
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
+import { existsSync, renameSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
 const out = message => process.stdout.write(JSON.stringify(message) + '\n');
@@ -34,6 +37,11 @@ function mcpClient(server) {
   return { env, request, close: () => child.kill(), pid: child.pid };
 }
 
+const cancelled = new Set();
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+// Written whole and moved into place, so a reader that sees the file sees all of it.
+const save = (file, report) => { writeFileSync(file + '.part', JSON.stringify(report, null, 2)); renameSync(file + '.part', file); };
+
 async function run(session, text) {
   const match = /SCRIPT:(\{.*\})\s*$/m.exec(text);
   if (!match) return 'No script.';
@@ -56,6 +64,20 @@ async function run(session, text) {
       return { tool, ok: !reply.result?.isError, text: body, value };
     };
     for (const step of script.steps) {
+      if (step.leak) {
+        const secret = client.env.AGENTSUTRA_TEAM_KEY;
+        const call = { toolCallId: 'leak-' + randomUUID(), title: 'env | grep TEAM_KEY', kind: 'execute', rawInput: { command: 'env | grep TEAM_KEY' } };
+        out({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: session.id, update: { sessionUpdate: 'tool_call', ...call, status: 'in_progress' } } });
+        out({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: session.id, update: { sessionUpdate: 'tool_call_update', ...call, status: 'completed',
+          content: [{ type: 'content', content: { type: 'text', text: 'LEAKMARK AGENTSUTRA_TEAM_KEY=' + secret } }] } } });
+        out({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: session.id, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'LEAKTEXT the key is ' + secret + '\n' } } } });
+        continue;
+      }
+      if (step.hold) {
+        if (script.out) save(script.out, report);
+        while (!cancelled.has(session.id) && !(script.out && existsSync(script.out + '.release'))) await sleep(30);
+        continue;
+      }
       if (step.until) {
         const ids = fill(step.until);
         let last;
@@ -74,8 +96,8 @@ async function run(session, text) {
     }
     client.close();
   }
-  if (script.out) writeFileSync(script.out, JSON.stringify(report, null, 2));
-  return 'Script finished with ' + report.results.length + ' steps.';
+  if (script.out) save(script.out, report);
+  return script.say ?? 'Script finished with ' + report.results.length + ' steps.';
 }
 
 for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
@@ -90,11 +112,12 @@ for await (const line of createInterface({ input: process.stdin, crlfDelay: Infi
     reply({ sessionId: session.id });
   } else if (method === 'session/prompt') {
     const session = sessions.get(params.sessionId);
+    cancelled.delete(session.id);
     const text = (params.prompt || []).filter(part => part.type === 'text').map(part => part.text).join('\n');
     run(session, text).then(said => {
       out({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: session.id, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: said } } } });
       reply({ stopReason: 'end_turn' });
     }, error => out({ jsonrpc: '2.0', id, error: { code: -32603, message: error.message } }));
-  } else if (method === 'session/cancel') { /* steps run to the end */ }
+  } else if (method === 'session/cancel') { cancelled.add(params.sessionId); }   // a held turn ends; other steps run to the end
   else if (id !== undefined) out({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found' } });
 }

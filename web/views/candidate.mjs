@@ -29,7 +29,7 @@ export function PickedChip({ session }) {
 }
 
 export function PickButton({ session }) {
-  if (!session.groupId) return null;
+  if (!session.groupId || session.teamRole === 'lead') return null;   // the lead of a team is not a result to pick
   const toggle = () => attempt(() => api('POST', 'sessions/' + session.id + '/pick', { picked: !session.picked }));
   return html`<div class="pick">
     <${Button} size="sm" kind=${session.picked ? 'active' : 'default'} icon="check" aria-pressed=${!!session.picked} onClick=${toggle}>${session.picked ? 'Picked' : 'Pick this one'}<//>
@@ -103,7 +103,7 @@ function HandoffDialog({ session, onClose }) {
     setBusy(true);
     const result = await attempt(() => api('POST', 'sessions/' + session.id + '/handoff', { provider, model: model.trim(), mode, prompt }));
     setBusy(false);
-    if (result) { onClose(); go('g/' + result.session.groupId); }
+    if (result) { onClose(); go(result.session.groupId ? 'g/' + result.session.groupId : 's/' + result.session.id); }
   };
   return html`<${Modal} title="Hand off to another agent" onClose=${onClose}>
     <form onSubmit=${submit}>

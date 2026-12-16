@@ -6,23 +6,30 @@ import * as git from './git.mjs';
 import { MODES } from './hub.mjs';
 import { snapshotPatch } from './patch.mjs';
 import { isLoopbackAddress } from './remote.mjs';
-import { redact } from './secrets.mjs';
+import { addLiveSecret, redact } from './secrets.mjs';
 import { nameOf } from './sutra/subagents.mjs';
-import { limitReason } from './usage.mjs';
+import { limitReason, parseLimits } from './usage.mjs';
 import { HttpError, clip, newId, now, record, titleFrom } from './util.mjs';
 
 // Team runs: one agent (the lead) starts other sessions (workers), watches them and reads their results through
 // six MCP tools. The tools are a small program (cli/team-mcp.mjs) that the app adds to the lead's session only.
-// It reaches the app over loopback with a capability made for that one team: a random secret kept in memory here,
-// never in state.json, a transcript, an export or a log. The capability opens only /api/team-mcp/<team>/<action>,
+// It reaches the app over loopback with a capability made for that one team: a random secret kept in memory here
+// and never saved to state.json. While the team lives it is also one of the values removed wherever saved keys
+// are removed (core/secrets.mjs): transcript items as they are written and sent, exports, search, command output.
+// The terminal is exempt: its screen is not read by the app. The capability opens only /api/team-mcp/<team>/<action>,
 // and those routes accept nothing else. The lead is not trusted: it may have read a hostile file. Everything it
 // sends is checked against what the person chose when the team started; it can start, read, message, wait on and
 // stop this team's workers, and nothing more. Workers are ordinary sessions: their permission requests go to the
 // person, they count toward usage and the spending limits, and nothing is merged, published or picked by an agent.
+// Workers are not given the team tools, but that is a matter of what the app hands them, not a wall: a worker with
+// shell access runs as the same user and could find the capability (in the lead's environment) and call the
+// tools. What it could then do is bounded by the team's limits: workers in total and at a time, the messages the
+// lead may send, the optional spending cap, and the agents and mode the person chose. A team ends by itself when
+// the lead is idle and no worker is left running, and then the capability is gone.
 
 const entry = fileURLToPath(new URL('../agentsutra.mjs', import.meta.url));
 export const SERVER_NAME = 'agentsutra_team';
-export const LIMITS = { concurrent: [3, 8], total: [8, 24], waitSeconds: 100, prompt: 100000, message: 4000, files: 200, agents: 20, goal: 100000 };
+export const LIMITS = { concurrent: [3, 8], total: [8, 24], messages: 200, waitSeconds: 100, prompt: 100000, message: 4000, files: 200, agents: 20, goal: 100000 };
 export const ACTIONS = ['start_worker', 'list_workers', 'read_worker', 'message_worker', 'wait', 'stop_worker'];
 const RANK = { plan: 0, ask: 1, 'auto-edit': 2, full: 3 };   // from the most careful permission mode to the least
 const LOOPBACK_NAMES = new Set(['localhost', '127.0.0.1', '::1']);
@@ -37,6 +44,7 @@ export function leadSupport(provider) {
   return { ok: true, note: provider.kind === 'acp' ? 'Gets the team tools only if the agent starts the MCP servers it is given.' : undefined };
 }
 
+const SETTLE_MS = 10000;   // how long the lead must be idle with no worker left running before the team ends
 const WORKER_PREFACE = 'This task was written by another agent, the lead of a team the person started in AgentSutra. You work alone in this folder, your own Git worktree. Do not merge, push or publish anything: the person reviews your changes. When you finish, end with a short summary of what you changed and anything left undone.\n\n';
 const LEAD_NOTE = 'Message from the team lead:\n\n';
 
@@ -47,7 +55,8 @@ function leadPrompt(team, goal, labels) {
     '- Give each worker a self-contained prompt: it has none of this conversation. Use `after` when a worker needs the changes of other workers; it then starts once they have finished, with their changes applied.\n' +
     '- Use wait instead of calling list_workers in a loop.\n' +
     '- You cannot merge, commit to the project, publish or pick a result. The person reviews each worker and decides. Propose; do not claim that anything was merged.\n' +
-    '- Workers may use: ' + agents + '. At most ' + team.limits.concurrent + ' at a time and ' + team.limits.total + ' in total. Their permission mode is ' + team.limits.mode + '; their permission requests go to the person.\n' +
+    '- Workers may use: ' + agents + '. At most ' + team.limits.concurrent + ' at a time and ' + team.limits.total + ' in total. Their permission mode is ' + team.limits.mode + '; their permission requests go to the person. You may send at most ' + team.limits.messages + ' messages to workers' + (team.limits.budgetUsd ? ' and the team\'s reported cost may not pass $' + team.limits.budgetUsd.toFixed(2) : '') + '.\n' +
+    '- The team ends when you have finished your turn and no worker is left running. Do not end your turn while a worker you need is still working: call wait.\n' +
     '- When the workers are done, end with a summary for the person: which worker did what, what the results show, and which results you propose to keep.\n\nThe person\'s goal:\n\n' + goal;
 }
 
@@ -57,9 +66,12 @@ const int = (value, [fallback, max], label) => {
   return value;
 };
 
-export function createTeams({ store, hub, providers, address }) {
+export function createTeams({ store, hub, providers, address, settleMs = SETTLE_MS, waitSeconds = LIMITS.waitSeconds }) {
   if (!Array.isArray(store.state.teams)) store.state.teams = [];
   const keys = new Map();        // team id -> capability; in memory only, gone when the app stops
+  const unseal = new Map();      // team id -> removes the capability from the values hidden everywhere, see core/secrets.mjs
+  const settling = new Map();    // team id -> timer: the lead is idle and no worker is left running
+  const seen = new Map();        // session id -> the last status seen, to tell a new turn from a change inside one
   const prompts = new Map();     // worker id -> its prompt, while it waits to start
   const launching = new Map();   // team id -> workers being created right now
   const waiters = new Set();
@@ -77,6 +89,8 @@ export function createTeams({ store, hub, providers, address }) {
   }
   if (changed) store.save();
 
+  const grant = team => { const key = randomBytes(32).toString('base64url'); keys.set(team.id, key); unseal.set(team.id, addLiveSecret(key)); };
+  const revoke = id => { keys.delete(id); unseal.get(id)?.(); unseal.delete(id); };
   const teamOf = id => store.state.teams.find(team => team.id === id);
   const metaOf = id => id ? hub.sessions().find(meta => meta.id === id) : undefined;
   const save = () => { store.save(); hub.broadcast({ type: 'team' }); };
@@ -99,6 +113,12 @@ export function createTeams({ store, hub, providers, address }) {
     if (meta.stopped || worker.state === 'stopped') return 'stopped';
     return 'finished';
   }
+  const busy = meta => meta?.status === 'running' || meta?.status === 'waiting';
+  const inTurn = team => busy(metaOf(team.leadId));
+  const spent = team => +[team.leadId, ...team.workers.map(worker => worker.sessionId)].reduce((sum, id) => {
+    const cost = metaOf(id)?.usage?.costUsd;
+    return sum + (typeof cost === 'number' && Number.isFinite(cost) && cost > 0 ? cost : 0);
+  }, 0).toFixed(6);
   const active = team => team.workers.filter(worker => ['working', 'needs_person'].includes(stateOf(worker))).length + (launching.get(team.id) || 0);
   const noteOf = worker => {
     if (worker.note) return worker.note;
@@ -128,13 +148,13 @@ export function createTeams({ store, hub, providers, address }) {
   }
 
   // ---- the lead's MCP server ------------------------------------------------------------
-  // Added by the hub to the lead's session only, while its team runs. Workers never get it: depth is one.
+  // Added by the hub to the lead's session only, while its team runs. The app does not hand it to workers.
   hub.setTeamServer(meta => {
     if (meta.teamRole !== 'lead') return null;
     const team = teamOf(meta.teamId);
     if (!team || team.status !== 'running' || team.leadId !== meta.id || !keys.has(team.id)) return null;
     const launch = { command: process.execPath, args: [entry, 'team-mcp'] };
-    return { name: SERVER_NAME, ...launch, launch, cwd: dirname(entry), envVars: [], timeoutSec: LIMITS.waitSeconds + 30,
+    return { name: SERVER_NAME, ...launch, launch, cwd: dirname(entry), envVars: [], timeoutSec: waitSeconds + 30,
       env: { AGENTSUTRA_TEAM_URL: address(), AGENTSUTRA_TEAM_ID: team.id, AGENTSUTRA_TEAM_KEY: keys.get(team.id) } };
   });
 
@@ -161,22 +181,24 @@ export function createTeams({ store, hub, providers, address }) {
     }
     const concurrent = int(body.concurrent, LIMITS.concurrent, 'The most workers at a time');
     const total = int(body.total, LIMITS.total, 'The most workers in total');
+    const messages = int(body.messages, [Math.min(3 * total, LIMITS.messages), LIMITS.messages], 'The most messages to workers');
+    const budgetUsd = body.budgetUsd === undefined || body.budgetUsd === null || body.budgetUsd === '' ? null : parseLimits({ dailyUsd: body.budgetUsd }).dailyUsd;
     const info = await git.repoInfo(project.path);
     if (!(info.git && info.head)) throw new HttpError(409, 'A team needs a Git repository with at least one commit, so the lead and each worker get their own worktree.');
 
     const team = {
       id: newId('t_'), projectId: project.id, title: titleFrom(body.goal), goal: clip(body.goal.trim(), 4000), status: 'running', createdAt: now(),
       repo: info.root, base: info.head, baseBranch: info.branch,
-      limits: { agents: [...new Set(agents)], concurrent, total: Math.max(total, 1), mode: workerMode }, workers: []
+      limits: { agents: [...new Set(agents)], concurrent, total: Math.max(total, 1), messages, budgetUsd, mode: workerMode }, messages: 0, workers: []
     };
     store.state.teams.push(team);
-    keys.set(team.id, randomBytes(32).toString('base64url'));
+    grant(team);
     let meta;
     try {
       meta = await hub.branchSession({ projectId: project.id, tree: { repo: info.root, base: info.head, baseBranch: info.branch }, title: team.title,
         provider: provider.id, model: typeof lead.model === 'string' ? lead.model : '', mode: body.mode, extra: { groupId: team.id, teamId: team.id, teamRole: 'lead' } });
     } catch (error) {
-      keys.delete(team.id);
+      revoke(team.id);
       store.state.teams = store.state.teams.filter(entry => entry !== team);
       store.save();
       throw error instanceof HttpError ? error : new HttpError(409, error.message);
@@ -199,7 +221,16 @@ export function createTeams({ store, hub, providers, address }) {
     if (!worker) throw new HttpError(404, 'This team has no worker ' + (typeof id === 'string' ? nameOf(id) : 'with that id') + '. Call list_workers to see the ids.');
     return worker;
   };
-  const running = team => { if (team.status !== 'running') throw new HttpError(409, 'The team was stopped.'); };
+  const running = team => {
+    if (team.status === 'finished') throw new HttpError(409, 'The team has ended. Start a new team to do more.');
+    if (team.status !== 'running') throw new HttpError(409, 'The team was stopped.');
+  };
+  const budget = team => {
+    const used = spent(team);
+    if (team.limits.budgetUsd && used >= team.limits.budgetUsd) {
+      throw new HttpError(409, 'The team\'s spending cap is reached ($' + used.toFixed(2) + ' of $' + team.limits.budgetUsd.toFixed(2) + ' reported). No worker can be started or messaged until the person starts a new team.');
+    }
+  };
   const spending = () => {
     const reason = limitReason(store.state.settings.limits, hub.sessions(), now());
     if (reason) throw new HttpError(409, reason + ' No worker can be started or messaged until the person raises the limit.');
@@ -225,6 +256,7 @@ export function createTeams({ store, hub, providers, address }) {
     const preds = after.map(id => workerOf(team, id));
     if (team.workers.length >= team.limits.total) throw new HttpError(409, 'This team has started ' + team.workers.length + ' workers, the most the person allows in total.');
     spending();
+    budget(team);
     for (const pred of preds) {
       const state = stateOf(pred);
       if (state === 'failed' || state === 'stopped') throw new HttpError(409, 'Worker ' + pred.id + ' ended as ' + state + ', so a worker that waits for it would never start.');
@@ -251,12 +283,13 @@ export function createTeams({ store, hub, providers, address }) {
       const lead = metaOf(team.leadId);
       if (!lead) throw new HttpError(409, 'The lead\'s session was deleted.');
       spending();
+      budget(team);
       const patches = [];
       for (const id of worker.after) {
         const pred = workerOf(team, id);
         const meta = metaOf(pred.sessionId);
         if (!meta?.worktree || meta.worktree.removed) throw new HttpError(409, 'Worker ' + pred.id + ' (' + pred.title + ') has no folder any more, so its changes cannot be applied.');
-        const { bytes } = await snapshotPatch(meta.worktree.path, meta.worktree.base);
+        const { bytes } = await snapshotPatch(meta.worktree.path, meta.worktree.base, meta.worktree.repo);
         if (bytes.length) { patches.push(bytes); sources.push(pred); }
       }
       const mode = RANK[team.limits.mode] <= RANK[lead.mode] ? team.limits.mode : lead.mode;   // never more permissive than the lead is now
@@ -284,6 +317,7 @@ export function createTeams({ store, hub, providers, address }) {
       launching.set(team.id, (launching.get(team.id) || 1) - 1);
       save();
       wake(team);
+      consider(team);
     }
   }
 
@@ -327,9 +361,12 @@ export function createTeams({ store, hub, providers, address }) {
     const meta = metaOf(worker.sessionId);
     if (!meta) throw new HttpError(409, 'This worker has no session' + (worker.sessionId ? ' any more.' : ' yet.'));
     if (meta.status !== 'idle' && meta.status !== 'error') throw new HttpError(409, 'This worker is busy. Call wait until it has finished, then send the message.');
+    if ((team.messages || 0) >= team.limits.messages) throw new HttpError(409, 'You have sent ' + (team.messages || 0) + ' messages to workers, the most the person allows for this team. The limit is reached: do not send more. Read the workers\' results and end with your summary.');
     slot(team);
     spending();
+    budget(team);
     worker.state = 'started';
+    team.messages = (team.messages || 0) + 1;
     hub.send(meta.id, LEAD_NOTE + body.text.trim());
     save();
     return { id: worker.id, state: stateOf(worker) };
@@ -337,6 +374,7 @@ export function createTeams({ store, hub, providers, address }) {
 
   async function stopWorker(team, id) {
     const worker = workerOf(team, id);
+    let note;
     if (worker.state === 'waiting') {
       worker.state = 'stopped';
       worker.note = 'Stopped before it started.';
@@ -344,18 +382,25 @@ export function createTeams({ store, hub, providers, address }) {
     } else if (worker.state === 'launching') {
       worker.cancelled = true;   // launch() sees it once the worktree is made, and does not send the task
     } else if (worker.sessionId) {
-      worker.state = 'stopped';
-      if (metaOf(worker.sessionId)) await hub.interrupt(worker.sessionId);
+      // Only a worker that is in a turn is marked stopped. One that has finished stays as it is: the mark would
+      // outlast its next turn. A new turn clears the mark (see the subscription below).
+      const meta = metaOf(worker.sessionId);
+      if (busy(meta)) {
+        worker.state = 'stopped';
+        seen.set(meta.id, meta.status);
+        await hub.interrupt(meta.id);
+      } else note = 'This worker is not working (it is ' + stateOf(worker) + '), so there was nothing to stop.';
     }
     save();
     wake(team);
-    return { id: worker.id, state: stateOf(worker) };
+    consider(team);
+    return { id: worker.id, state: stateOf(worker), ...(note ? { note } : {}) };
   }
 
   // Returns when any of the named workers (or any worker) changes state, the team stops, or the time runs out.
   function wait(team, body, response) {
     only(body, ['ids', 'seconds'], 'wait');
-    const seconds = body.seconds === undefined ? 30 : body.seconds;
+    const seconds = body.seconds === undefined ? Math.min(30, waitSeconds) : body.seconds;
     if (typeof seconds !== 'number' || !(seconds > 0)) throw new HttpError(400, 'seconds must be a number above zero.');
     const ids = body.ids === undefined ? team.workers.map(worker => worker.id) : body.ids;
     if (!Array.isArray(ids)) throw new HttpError(400, 'ids must be a list of worker ids.');
@@ -370,25 +415,29 @@ export function createTeams({ store, hub, providers, address }) {
         clearTimeout(timer);
         resolveWait({ changed: reason === 'changed', teamStopped: team.status !== 'running' || undefined, workers: await Promise.all(watched.map(worker => summary(team, worker))) });
       };
-      waiter.check = () => { if (team.status !== 'running' || states() !== before) done('changed'); };
-      const timer = setTimeout(() => done('time'), Math.min(seconds, LIMITS.waitSeconds) * 1000);
+      waiter.check = () => { if (team.status !== 'running' || !inTurn(team) || states() !== before) done('changed'); };
+      const timer = setTimeout(() => done('time'), Math.min(seconds, waitSeconds) * 1000);
       waiters.add(waiter);
-      response.on('close', () => { if (waiters.has(waiter)) { waiters.delete(waiter); clearTimeout(timer); } });
+      // The caller went away (the MCP program ended, or its request timed out): nothing is left to answer.
+      response.on('close', () => { if (waiters.has(waiter)) { waiters.delete(waiter); clearTimeout(timer); resolveWait(null); } });
       waiter.check();
     });
   }
   function wake(team) { for (const waiter of [...waiters]) if (waiter.team === team) waiter.check(); }
 
-  // ---- stopping ---------------------------------------------------------------------------
+  // ---- stopping and ending ----------------------------------------------------------------
   // The capability stops working at once and waiting workers are not started. The person's stop also ends every
-  // agent of the team; when the lead's session is deleted, the workers carry on until the person stops them.
-  async function stop(team, note, { agents = true } = {}) {
-    keys.delete(team.id);
+  // agent of the team; when the lead's session is deleted or closed, or the team ends by itself, the workers
+  // carry on until the person stops them. 'finished' is a team that ended without the person stopping it.
+  async function stop(team, note, { agents = true, status = 'stopped' } = {}) {
+    revoke(team.id);
+    clearTimeout(settling.get(team.id));
+    settling.delete(team.id);
     if (team.status === 'running') {
-      team.status = 'stopped';
+      team.status = status;
       team.stoppedAt = now();
       team.note = note;
-      for (const worker of team.workers) if (worker.state === 'waiting') { worker.state = 'stopped'; worker.note = 'Not started: the team was stopped.'; prompts.delete(worker.id); }
+      for (const worker of team.workers) if (worker.state === 'waiting') { worker.state = 'stopped'; worker.note = 'Not started: the team ' + (status === 'finished' ? 'ended' : 'was stopped') + '.'; prompts.delete(worker.id); }
     }
     save();
     wake(team);
@@ -398,17 +447,50 @@ export function createTeams({ store, hub, providers, address }) {
       }
     }
   }
+  const finish = (team, note) => stop(team, note, { agents: false, status: 'finished' });
+
+  // The team ends when the lead has been idle, with no worker working, waiting for you or waiting to start, for a
+  // short settle time. Someone who messages the lead afterwards does not reopen it: the tools are gone, and the
+  // lead says so when it tries one. A new team is a new team.
+  const quiet = team => {
+    if (team.status !== 'running') return false;
+    const lead = metaOf(team.leadId);
+    if (!lead || busy(lead) || (launching.get(team.id) || 0) > 0) return false;
+    return team.workers.every(worker => ['finished', 'failed', 'stopped'].includes(stateOf(worker)));
+  };
+  function consider(team) {
+    const timer = settling.get(team.id);
+    if (!quiet(team)) { clearTimeout(timer); settling.delete(team.id); return; }
+    if (timer) return;
+    const next = setTimeout(() => {
+      settling.delete(team.id);
+      if (quiet(team)) finish(team, 'The lead finished its turn and no worker was left running, so the team ended. Its tools are gone; a new team is a new team.').catch(() => {});
+    }, settleMs);
+    next.unref?.();
+    settling.set(team.id, next);
+  }
 
   hub.subscribe(event => {
     if (event.type === 'session' && event.session?.teamId) {
       const team = teamOf(event.session.teamId);
-      if (team) { advance(team); wake(team); }
+      const meta = event.session;
+      const before = seen.get(meta.id);
+      seen.set(meta.id, meta.status);
+      if (team) {
+        // A worker that was stopped and then gets a new turn (the person messaged it) is no longer stopped.
+        const worker = team.workers.find(entry => entry.sessionId === meta.id);
+        if (worker?.state === 'stopped' && meta.status === 'running' && before !== 'running' && before !== 'waiting') { worker.state = 'started'; save(); }
+        if (meta.teamRole === 'lead' && meta.closed && team.status === 'running') finish(team, 'The lead\'s session was closed, so the team ended.');
+        advance(team); wake(team); consider(team);
+      }
     } else if (event.type === 'session.deleted') {
+      seen.delete(event.sessionId);
       for (const team of [...store.state.teams]) {
         if (team.leadId === event.sessionId) stop(team, 'The lead\'s session was deleted.', { agents: false });
-        else if (team.workers.some(worker => worker.sessionId === event.sessionId)) { save(); wake(team); }
+        else if (team.workers.some(worker => worker.sessionId === event.sessionId)) { save(); wake(team); consider(team); }
         // A team whose sessions are all gone has nothing left to show.
         if (!metaOf(team.leadId) && team.workers.every(worker => !metaOf(worker.sessionId))) {
+          revoke(team.id);
           store.state.teams = store.state.teams.filter(entry => entry !== team);
           save();
         }
@@ -425,7 +507,7 @@ export function createTeams({ store, hub, providers, address }) {
       return { ...out, sessionId: meta ? meta.id : undefined, check: meta?.check ? { status: meta.check.status, exitCode: meta.check.exitCode } : null, pending };
     }));
     const { repo, ...shown } = team;
-    return { ...shown, active: active(team), workers };
+    return { ...shown, active: active(team), spentUsd: spent(team), workers };
   }
 
   // ---- the capability's own routes --------------------------------------------------------------
@@ -450,8 +532,10 @@ export function createTeams({ store, hub, providers, address }) {
     const [, , , teamId, action] = parts;
     const team = parts.length === 5 ? teamOf(teamId) : null;
     const given = /^Bearer (\S+)$/.exec(request.headers.authorization || '')?.[1];
-    if (!team || !sameKey(given, keys.get(team.id))) throw new HttpError(401, 'This team capability is not valid. The team may have been stopped.');
+    if (!team || !sameKey(given, keys.get(team.id))) throw new HttpError(401, 'The team tools are gone: this team was stopped or has ended, or the app restarted. Tell the person; a new team is a new team.');
     if (!ACTIONS.includes(action)) throw new HttpError(404, 'No such team tool.');
+    // The tools work only while the lead is in a turn. A call that arrives when it is not comes from something else.
+    if (!inTurn(team)) throw new HttpError(409, 'The lead is not working on a turn right now, so the team tools are closed. Message the lead to start a turn.');
     const body = await readBody(request, 512 * 1024);
     let result;
     switch (action) {
@@ -482,6 +566,8 @@ export function createTeams({ store, hub, providers, address }) {
     stopWorker: async (id, workerId) => { const team = get(id); await stopWorker(team, workerId); return view(team); },
     leads: () => providers.list().map(provider => ({ id: provider.id, ...leadSupport(provider) })),
     // For tests and shutdown: whether the team's capability still exists.
-    hasKey: id => keys.has(id)
+    hasKey: id => keys.has(id),
+    waiting: () => waiters.size,
+    close() { for (const timer of settling.values()) clearTimeout(timer); settling.clear(); }
   };
 }
