@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DEVICE_ROUTES } from '../core/remote.mjs';
-import { PAGES, buildActions, filterActions, wantsSearch } from '../web/palette-logic.mjs';
+import { PAGES, arrange, buildActions, filterActions, wantsSearch } from '../web/palette-logic.mjs';
 import { collect, dictationStatus, errorText, joinSpoken, recognitionClass } from '../web/dictation-logic.mjs';
 import { readFileSync } from 'node:fs';
 
@@ -67,7 +67,7 @@ test('a paired device is offered only what the server lets a device do', () => {
 
 test('typing narrows the actions; ">" shows actions only; plain words still mean search', () => {
   const list = buildActions({ session: session() });
-  assert.equal(filterActions(list, '').actions.length, list.length);
+  assert.equal(filterActions(list, '').actions.length, list.filter(action => !action.changes).length);
   assert.equal(filterActions(list, '').only, false);
   assert.deepEqual(ids(filterActions(list, 'sett').actions), ['go:settings']);
   assert.deepEqual(ids(filterActions(list, 'EXPORT markdown').actions), ['session:export']);
@@ -109,4 +109,34 @@ test('dictation only builds text for the box; it does not send anything', () => 
   assert.match(errorText('weird'), /stopped \(weird\)/);
   const source = readFileSync(new URL('../web/dictation.mjs', import.meta.url), 'utf8');
   assert.ok(!/fetch\(|XMLHttpRequest|sendBeacon|WebSocket|api\(|MediaRecorder|getUserMedia/.test(source), 'the dictation code records and sends nothing');
+});
+
+test('actions that change something appear only after ">", and search results come before the rest', () => {
+  const list = buildActions({ session: session() });
+  const plain = ids(filterActions(list, '').actions);
+  for (const id of ['session:mode:full', 'session:mode:plan', 'session:commit']) assert.ok(!plain.includes(id), id + ' is not offered without ">"');
+  assert.ok(plain.includes('session:export') && plain.includes('go:settings') && plain.includes('session:changes'), 'navigation stays');
+  // A word typed to search must not reach a mode change, commit or stop.
+  for (const word of ['full', 'save', 'git', 'mode', 'plan', 'permission']) {
+    assert.ok(!ids(filterActions(list, word).actions).some(id => /mode:|commit/.test(id)), word);
+  }
+  assert.ok(!ids(filterActions(buildActions({ session: session({ status: 'running' }) }), 'stop').actions).includes('session:stop'));
+  const withPrefix = ids(filterActions(list, '> full').actions);
+  assert.deepEqual(withPrefix, ['session:mode:full']);
+  assert.ok(ids(filterActions(list, '>').actions).includes('session:commit'));
+  // Results first, so Enter on the first item opens a session; with ">" only actions.
+  const actions = filterActions(list, 'save').actions;
+  const order = arrange({ actions, results: [{ id: 'r1' }], only: false });
+  assert.equal(order[0].kind, 'result');
+  assert.ok(order.slice(1).every(item => item.kind === 'action'));
+  const only = arrange({ actions: filterActions(list, '> full').actions, results: [{ id: 'r1' }], only: true });
+  assert.ok(only.every(item => item.kind === 'action'));
+});
+
+test('the palette waits for the search before Enter runs anything, and the mode menu asks for no confirmation to compare with', () => {
+  const view = readFileSync(new URL('../web/views/search.mjs', import.meta.url), 'utf8');
+  assert.match(view, /if \(waiting\)/);
+  // The composer's mode menu changes the mode with no dialog (web/views/session.mjs), so the palette, which calls the same function, asks for none either.
+  const session_ = readFileSync(new URL('../web/views/session.mjs', import.meta.url), 'utf8');
+  assert.match(session_, /<\$\{ModeSelect\} value=\$\{session.mode\} onChange=\$\{mode => setSessionMode\(id, mode\)\}/);
 });

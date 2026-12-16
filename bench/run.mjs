@@ -11,7 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { parseCheck } from '../core/checks.mjs';
 import { snapshotPatch, sha256 } from '../core/patch.mjs';
-import { createSecrets, redact } from '../core/secrets.mjs';
+import { createSecrets, openKeys, redact } from '../core/secrets.mjs';
 import { MODES } from '../core/hub.mjs';
 import { VERSION } from '../core/util.mjs';
 
@@ -83,7 +83,10 @@ function pathForms(path) {
 // Saved keys, the values of environment variables whose names say they hold a secret, anything shaped like a key,
 // and folders: the OS temp folder, the home folder and this checkout always, and whatever `extra` lists as
 // [path, placeholder] pairs (the runner adds each run's temporary folders). A record then names no user and no machine layout.
-export function makeRedactor(home = process.env.AGENTSUTRA_HOME || join(homedir(), '.agentsutra'), env = process.env, extra = []) {
+const defaultHome = () => process.env.AGENTSUTRA_HOME || join(homedir(), '.agentsutra');
+// With the keys kept in the system keychain they exist in this process only after `openKeys`; without it `all()`
+// throws, so call `await openKeys(home)` first (the runner does).
+export function makeRedactor(home = defaultHome(), env = process.env, extra = []) {
   const keys = [...createSecrets(home).all()];
   for (const [name, value] of Object.entries(env)) if (/key|token|secret|password/i.test(name) && typeof value === 'string' && value.length >= 8) keys.push(value);
   const fixed = [[tmpdir(), '<tmp>'], [homedir(), '<home>'], [KIT_DIR, '<kit>']];
@@ -447,6 +450,7 @@ export async function runBenchmark(options, hooks = {}) {
   const backstop = () => { try { rmSync(root, { recursive: true, force: true }); } catch { /* the finally block below tries again */ } };
   process.on('exit', backstop);
   const places = [[root, '<work>']];
+  await openKeys(defaultHome());
   const redactor = makeRedactor(undefined, undefined, places);
   const info = { kit: KIT_MARKER, schema: 1, startedAt: new Date().toISOString(), endedAt: null, appVersion: VERSION, platform: platform() + ' ' + release(), node: process.version,
     agents, tasks: chosen.map(task => task.name), mode, repeat, allowApprovals, timeLimit, complete: false };
