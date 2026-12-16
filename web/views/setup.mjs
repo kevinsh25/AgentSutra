@@ -16,6 +16,7 @@ export function setupSummary(setup) {
     case 'passed': return 'Setup finished in ' + (seconds < 120 ? seconds + ' s' : Math.round(seconds / 60) + ' min');
     case 'failed': return 'Setup failed: the program ended with exit code ' + setup.exitCode;
     case 'stopped': return 'Setup was stopped before it finished';
+    case 'held': return 'Setup has not run: this worktree contains changes made by another agent';
     default: return setup.timedOut ? 'Setup ran past its time limit and was stopped' : 'Setup could not be started';
   }
 }
@@ -56,10 +57,11 @@ export function SetupBlock({ session }) {
       <${Button} size="sm" icon="stop" busy=${busy === 'stop'} onClick=${() => act('stop', 'DELETE')}>Stop setup<//>
       <span class="muted small">Messages wait here until setup has finished.</span></div>`}
     ${!running && unsettled && html`<div class="setup-choice" role="group" aria-label="Setup did not finish">
-      <p>${hasFolder ? 'Nothing is sent to the agent until you choose. Run setup again, or continue without it.' : 'This session\'s worktree is gone, so setup cannot run again.'}</p>
+      ${setup.status === 'held' && html`<p>${setup.reason || 'This worktree contains changes made by another agent; setup would run them.'} Look at the changes first if you want to be sure.</p>`}
+      <p>${hasFolder ? (setup.status === 'held' ? 'Nothing is sent to the agent until you choose. Run setup, or continue without it.' : 'Nothing is sent to the agent until you choose. Run setup again, or continue without it.') : 'This session\'s worktree is gone, so setup cannot run again.'}</p>
       ${device && html`<p class="muted small">Run it again or continue on the computer.</p>`}
       ${hasFolder && !device && html`<div class="row wrap">
-        <${Button} kind="primary" icon="refresh" busy=${busy === 'retry'} disabled=${!!busy} onClick=${() => act('retry', 'POST', { action: 'retry' })}>Run setup again<//>
+        <${Button} kind="primary" icon="refresh" busy=${busy === 'retry'} disabled=${!!busy} onClick=${() => act('retry', 'POST', { action: 'retry' })}>${setup.status === 'held' ? 'Run setup' : 'Run setup again'}<//>
         <${Button} icon="play" busy=${busy === 'continue'} disabled=${!!busy} onClick=${() => act('continue', 'POST', { action: 'continue' })}>Continue without setup<//></div>`}
     </div>`}
     ${setup.continued && setup.status !== 'passed' && html`<p class="muted small">You chose to continue without it.</p>`}

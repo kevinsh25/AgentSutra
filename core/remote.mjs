@@ -74,6 +74,17 @@ const sessionForDevice = s => {
   const shown = rest.setup ? { ...rest, setup: { ...rest.setup, command: undefined, args: undefined } } : rest;
   return !shown.worktree ? shown : { ...shown, worktree: { ...shown.worktree, repo: undefined, path: undefined } };
 };
+// A reply to a device, whichever route made it: whatever is, or holds, a session's meta goes through sessionForDevice. It is decided by
+// the shape (an object with an id and a projectId), not by the route, so a new route or a session without a worktree cannot leak
+// what a worktree-only check would have missed. Lists, and the wrappers { session } and { sessions }, are followed.
+export function replyForDevice(reply) {
+  if (Array.isArray(reply)) return reply.map(replyForDevice);
+  if (!record(reply)) return reply;
+  if (typeof reply.id === 'string' && typeof reply.projectId === 'string') return sessionForDevice(reply);
+  const out = { ...reply };
+  for (const key of ['session', 'sessions']) if (key in out) out[key] = replyForDevice(out[key]);
+  return out;
+}
 // Events a device stream may carry. Anything not listed is dropped, so a new kind of event is closed to devices too.
 const DEVICE_EVENTS = {
   hello: e => e, session: e => ({ ...e, session: sessionForDevice(e.session) }), 'session.deleted': e => e, item: e => e, delta: e => e, turn: e => e, state: e => e,
@@ -417,7 +428,7 @@ export function createRemote({ root, publicHost, tlsCert, tlsKey, recheckMs = 50
         providers: state.providers.map(agentForDevice), projects: state.projects.map(projectForDevice), sessions: state.sessions.map(session => sandboxed.has(session.projectId) ? { ...sessionForDevice(session), sandboxed: true } : sessionForDevice(session)),
         remote: { enabled: true, device: device.name } };
     },
-    sessionForDevice,
+    sessionForDevice, replyForDevice,
     close() { clearInterval(timer); endStreams(); }
   };
 }

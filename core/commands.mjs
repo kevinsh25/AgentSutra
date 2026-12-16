@@ -84,7 +84,7 @@ const alive = pid => { try { process.kill(pid, 0); return true; } catch (error) 
 // the browser: nothing in this module reads a command from a transcript, a diff or anything an agent wrote.
 // That includes the history file, which an agent with a shell can write: what it holds is only ever shown.
 // The lines offered for recall are kept in memory, per session, for lines run through `start` in this process.
-export function createCommands({ store, get, leaving, broadcast, sandbox, limitMs = COMMAND_LIMIT_MS }) {
+export function createCommands({ store, get, leaving, broadcast, sandbox, env: makeEnv = agentEnv, limitMs = COMMAND_LIMIT_MS }) {   // makeEnv: the environment without the app's own secrets, see cleanEnv in core/proc.mjs
   const runs = new Map();    // session id -> the running command
   const typed = new Map();   // session id -> lines run in this process, oldest first (never read from disk)
 
@@ -212,7 +212,7 @@ export function createCommands({ store, get, leaving, broadcast, sandbox, limitM
 
     runs.set(id, { ...run, gone, stop: halt, snapshot });
     const shell = shellFor(line, process.env);
-    const env = agentEnv({ NO_COLOR: '1', TERM: 'dumb', ...shell.env });
+    const env = makeEnv({ NO_COLOR: '1', TERM: 'dumb', ...shell.env });
     if (boxed) {
       // Only the container runs it. If the sandbox cannot start, the command is refused and nothing runs here.
       child = sandbox.launch(meta, { shell: line });

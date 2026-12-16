@@ -11,6 +11,22 @@ export function agentEnv(extra = {}) {
   return env;
 }
 
+// The environment for a program the person asked the app to run (the terminal, the Commands panel, a check, a setup
+// command, an action): their own, with what AgentSutra uses for itself taken out. That is anything named for the app's
+// model key, the launch token and a team's capability if they are ever in the environment, and any variable that holds a
+// key saved in the app or a key an environment variable named by a connection holds. `extra` is the app's own values for
+// this program (PORT, TERM) and is added afterwards. This is the one place the list is kept.
+const OWN = /^(AGENTSUTRA_(MODEL_KEY|TOKEN|LAUNCH\w*|KEY\w*|TEAM_(KEY|URL|ID))|SUTRA_(KEY|TOKEN)\w*)$/;
+export function cleanEnv(extra = {}, secrets = []) {
+  const env = agentEnv();
+  const hide = secrets.filter(value => typeof value === 'string' && value.length >= 4);
+  for (const [key, value] of Object.entries(env)) {
+    if (OWN.test(key) || hide.some(secret => String(value).includes(secret))) delete env[key];
+  }
+  for (const [key, value] of Object.entries(extra)) if (value !== undefined && value !== null) env[key] = value; else delete env[key];
+  return env;
+}
+
 // Inside Electron, process.execPath is the Electron binary. A child that starts it
 // (the demo agent, the MCP launcher) must run as plain Node, not open a window.
 // Only that child gets the flag, so an agent's own Electron projects are untouched.

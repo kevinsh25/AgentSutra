@@ -2,7 +2,7 @@
 // The logic lives in core/hub.mjs; the token, Host and Origin checks happen before any route runs.
 export async function compareRoutes({ route, id, body, hub }) {
   switch (route) {
-    case 'PATCH projects/:id': return { body: hub.updateProject(id, body) };
+    case 'PATCH projects/:id': return { body: await hub.updateProject(id, body) };
     case 'GET sessions/:id/check': return { body: hub.checkOutput(id) };
     case 'POST sessions/:id/check': return { status: 202, body: await hub.startCheck(id) };
     case 'DELETE sessions/:id/check': return { body: await hub.stopCheck(id) };

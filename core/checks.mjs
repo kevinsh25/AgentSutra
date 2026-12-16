@@ -1,6 +1,7 @@
 import { chmodSync, existsSync, readFileSync, rmSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { agentEnv, killGroup, spawnProgram } from './proc.mjs';
+import { safePath } from './service.mjs';
 import { savedKeys } from './export.mjs';
 import { redact } from './secrets.mjs';
 import { HttpError, isDirectory, now, record, which, writeAtomic } from './util.mjs';
@@ -48,14 +49,14 @@ export function hideKeys(store, text, cut = false, keys = savedKeys(store)) {
 }
 
 // Runs a project's check in a session folder and keeps the result in the session's meta and data folder.
-export const createChecks = ({ store, touch, sandbox }) => createRunner({ store, touch, sandbox, key: 'check', noun: 'check' });
+export const createChecks = ({ store, touch, sandbox, env }) => createRunner({ store, touch, sandbox, env, key: 'check', noun: 'check' });
 
 // Runs one of a project's programs in a session folder. The result is kept in the session's meta under `key`,
 // and the output in `<key>.log` in its data folder. `noun` is what the program is called in messages.
 // A runner keeps one run per session, or, when programs are started with a `slot`, one per session and slot
 // (a project's actions: each has its own result and its own log, `<key>-<slot>.log`).
 // With a sandbox the program runs in the project's container, by the same code path the check uses.
-export function createRunner({ store, touch, key, noun, sandbox }) {
+export function createRunner({ store, touch, key, noun, sandbox, env: makeEnv = agentEnv }) {   // makeEnv: the environment a program gets, without the app's own secrets (see cleanEnv in core/proc.mjs)
   const runs = new Map();   // session id (and slot) -> { stop, gone, output }
   const at = (id, slot) => slot ? id + ':' + slot : id;
 
@@ -72,7 +73,7 @@ export function createRunner({ store, touch, key, noun, sandbox }) {
   // (`timeoutSeconds` null) runs until it ends or is stopped.
   function start(session, program, extra = {}, options = {}) {
     const { meta } = session;
-    const { slot = null, env: more = {}, port = null } = options;
+    const { slot = null, env: more = {}, port = null, info = null } = options;   // `info` is what the caller wants to know about a run that is going on (an action's name and program)
     const keep = options.keep || (result => touch(session, { [key]: result }));
     const id = at(meta.id, slot);
     if (runs.has(id)) throw new HttpError(409, 'The ' + noun + ' is already running.');
@@ -80,7 +81,7 @@ export function createRunner({ store, touch, key, noun, sandbox }) {
     let stopRequested = false, timedOut = false, finished = false;
     let release;
     const gone = new Promise(resolve => { release = resolve; });
-    const run = { gone, output: () => hidden(buffer, cut), stop() { stopRequested = true; return halt(); } };
+    const run = { gone, slot, info, sessionId: meta.id, output: () => hidden(buffer, cut), stop() { stopRequested = true; return halt(); } };
     runs.set(id, run);
     const startedAt = now();
     try { rmSync(outputPath(meta.id, slot), { force: true }); } catch { /* the earlier output stays until this run ends */ }
@@ -151,8 +152,23 @@ export function createRunner({ store, touch, key, noun, sandbox }) {
       return gone;
     }
 
+    // The program is looked up in the person's PATH without its empty and relative entries and started by the absolute path found:
+    // the working folder is one an agent writes to, and an empty entry would make `execvp` run ./name from it. A program that is
+    // not installed is refused here instead. Windows never looks in the working folder (see programFile in core/proc.mjs).
+    const env = makeEnv(more);
+    let file = program.command;
+    if (process.platform !== 'win32') {
+      const path = safePath(env.PATH || '');
+      env.PATH = path;
+      file = isAbsolute(file) || file.includes('/') ? file : which(file, { ...env, PATH: path });
+      if (!file) {
+        add('Could not start ' + program.command + ': it was not found on your PATH. Install it, or give its full path in the project\'s settings.\n');
+        finish('error', null);
+        return gone;
+      }
+    }
     try {
-      child = spawnProgram(program.command, program.args, { cwd: meta.cwd, env: agentEnv(more), stdin: 'ignore', group: true });
+      child = spawnProgram(file, program.args, { cwd: meta.cwd, env, stdin: 'ignore', group: true });
     } catch (error) {
       add('Could not start ' + program.command + ': ' + error.message + '\n');
       finish('error', null);
@@ -188,6 +204,8 @@ export function createRunner({ store, touch, key, noun, sandbox }) {
     start,
     // Settles once the program has gone. Until then Windows will not let its folder be removed.
     stop: (session, slot) => runs.get(at(session.meta.id, slot))?.stop() ?? Promise.resolve(),
+    // The programs running for a session, by slot, with what their caller recorded about each. Looked at by what runs, not by what is configured now.
+    slots: session => [...runs.values()].filter(run => run.slot && run.sessionId === session.meta.id).map(run => ({ slot: run.slot, info: run.info })),
     // Every program of the session, whatever its slot.
     stopSession: session => Promise.all([...runs].filter(([id]) => id === session.meta.id || id.startsWith(session.meta.id + ':')).map(([, run]) => run.stop())),
     anyRunning: session => [...runs.keys()].some(id => id === session.meta.id || id.startsWith(session.meta.id + ':')),

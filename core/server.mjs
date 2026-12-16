@@ -61,7 +61,7 @@ async function run({ port = 4517, host = '127.0.0.1', demo = false, token = rand
   const providers = createProviders({ store, demo });
   await providers.detect();
   const hub = createHub({ store, providers, commandLimitMs, followMs, checkpointLimits });
-  hub.terminals.addSecret(token);   // the launch token is never given to a terminal's shell
+  hub.addSecret(token);   // the launch token is never given to a terminal's shell, a command, a check, a setup or an action
   const scheduler = createScheduler({ store, hub });
   const hooks = createHooks({ scheduler, root: store.root });
   const teams = createTeams({ ...teamOptions, store, hub, providers, address: () => 'http://' + (host === '::1' ? '[::1]' : '127.0.0.1') + ':' + server.address().port });
@@ -201,7 +201,7 @@ async function run({ port = 4517, host = '127.0.0.1', demo = false, token = rand
     if (device) remote.gate(route, body);
     const id = parts[1], sub = parts[3];
     // A device gets a session without the folders core/remote.mjs keeps from it, whichever reply carries it.
-    const shown = reply => !device || !record(reply) ? reply : reply.worktree ? remote.sessionForDevice(reply) : record(reply.session) ? { ...reply, session: remote.sessionForDevice(reply.session) } : reply;
+    const shown = reply => device ? remote.replyForDevice(reply) : reply;
 
     // Feature areas keep their routes in their own modules.
     for (const handle of [automationRoutes, importRoutes, issueRoutes, dashboardRoutes, modelRoutes, keysRoutes, compareRoutes, actionsRoutes, commandsRoutes, checkpointRoutes, filesRoutes, terminalRoutes, sessionRoutes, reviewRoutes, remoteRoutes, teamRoutes, sandboxRoutes]) {

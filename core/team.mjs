@@ -127,6 +127,7 @@ export function createTeams({ store, hub, providers, address, settleMs = SETTLE_
     if (worker.note) return worker.note;
     const meta = worker.sessionId && metaOf(worker.sessionId);
     if (worker.sessionId && !meta) return 'Its session was deleted.';
+    if (meta && setupUnsettled(meta) && meta.setup.reason) return meta.setup.reason;
     if (meta?.status === 'error' && meta.lastError) return clip(hide(meta.lastError), 300);
     return undefined;
   };
@@ -363,7 +364,7 @@ export function createTeams({ store, hub, providers, address, settleMs = SETTLE_
     if (body.text.length > LIMITS.prompt) throw new HttpError(413, 'That message is too long.');
     const meta = metaOf(worker.sessionId);
     if (!meta) throw new HttpError(409, 'This worker has no session' + (worker.sessionId ? ' any more.' : ' yet.'));
-    if (setupUnsettled(meta)) throw new HttpError(409, 'This worker is waiting for its setup command' + (meta.setup.status === 'running' ? ' to finish.' : ', which did not finish. Only the person can run it again or continue without it.') + ' Call wait, then try again.');
+    if (setupUnsettled(meta)) throw new HttpError(409, 'This worker is waiting for its setup command' + (meta.setup.status === 'running' ? ' to finish.' : meta.setup.status === 'held' ? ', which did not run because this worktree contains changes made by another agent. Only the person can run it or continue without it.' : ', which did not finish. Only the person can run it again or continue without it.') + ' Call wait, then try again.');
     if (meta.status !== 'idle' && meta.status !== 'error') throw new HttpError(409, 'This worker is busy. Call wait until it has finished, then send the message.');
     if ((team.messages || 0) >= team.limits.messages) throw new HttpError(409, 'You have sent ' + (team.messages || 0) + ' messages to workers, the most the person allows for this team. The limit is reached: do not send more. Read the workers\' results and end with your summary.');
     slot(team);
@@ -508,7 +509,7 @@ export function createTeams({ store, hub, providers, address, settleMs = SETTLE_
       const out = await summary(team, worker);
       const meta = metaOf(worker.sessionId);
       const stuck = meta && setupUnsettled(meta) && meta.setup.status !== 'running';
-      const pending = stuck ? ['Setup did not finish. Run it again or continue without it.']
+      const pending = stuck ? [meta.setup.status === 'held' ? 'Setup did not run: this worktree contains changes made by another agent. Run setup or continue without it.' : 'Setup did not finish. Run it again or continue without it.']
         : meta?.status === 'waiting' ? hub.session(meta.id).items.filter(item => item.type === 'permission' && item.status === 'pending').map(item => clip(String(item.title || 'A permission request'), 200)) : [];
       return { ...out, sessionId: meta ? meta.id : undefined, check: meta?.check ? { status: meta.check.status, exitCode: meta.check.exitCode } : null, pending };
     }));
