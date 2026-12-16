@@ -361,7 +361,8 @@ test('the patch applies to a fresh checkout of the base and the brief digest mat
   assert.equal(brief.check, null);
 
   const fresh = join(tempDir(t, 'sutra-fresh-'), 'checkout');
-  git(repo, 'clone', '-q', repo, fresh);
+  // A clone does not inherit the repository's settings, and Git for Windows would check files out with CRLF.
+  git(repo, 'clone', '-q', '-c', 'core.autocrlf=false', repo, fresh);
   git(fresh, 'checkout', '-q', brief.base);
   const file = join(tempDir(t, 'sutra-patch-'), 'change.patch');
   writeFileSync(file, bytes);
