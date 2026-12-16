@@ -482,8 +482,8 @@ cat > "$MCP_DIR/config.json" << 'EOF'
       "command": "~/.mcp_orchestrator/servers/gohighlevel/server",
       "args": [],
       "env": {
-        "GHL_API_KEY": "pit-4d70abe4-5a44-48f1-a485-bf0c2f28fda3",
-        "GHL_LOCATION_ID": "ZOaXmBfvz6jJhBCHu3iN"
+        "GHL_API_KEY": "your-gohighlevel-token-here",
+        "GHL_LOCATION_ID": "your-location-id-here"
       },
       "category": "CRM & Marketing",
       "enabled": true
@@ -492,7 +492,7 @@ cat > "$MCP_DIR/config.json" << 'EOF'
       "command": "npx",
       "args": ["@modelcontextprotocol/server-github"],
       "env": {
-        "GITHUB_PERSONAL_ACCESS_TOKEN": "github_pat_11BH4PRGI0PcJZe6tWnVhJ_your_actual_token_here"
+        "GITHUB_PERSONAL_ACCESS_TOKEN": "your-github-token-here"
       },
       "category": "Development",
       "enabled": true
@@ -508,7 +508,7 @@ cat > "$MCP_DIR/config.json" << 'EOF'
       "command": "npx",
       "args": ["@modelcontextprotocol/server-brave-search"],
       "env": {
-        "BRAVE_API_KEY": "BSAhPx-yBOE4UJGcfxvwfBbN1pZGEgzc4"
+        "BRAVE_API_KEY": "your-brave-api-key-here"
       },
       "category": "Search",
       "enabled": true

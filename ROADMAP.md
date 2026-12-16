@@ -28,6 +28,7 @@ These were on this page and are now in the app. Each has limits, listed in its g
 - Reaching the app from a phone or another computer, with pairing ([guide](docs/remote.md)).
 - Automations without the window, cron schedules, run history, limits and a usage summary ([guide](docs/automations.md)).
 - Fixtures, a runner and a report for reproducible comparisons ([guide](docs/benchmarks.md)).
+- The original Go catalogue folded into the shared manifest, with a preview, a backup and an undo ([guide](docs/catalogue.md)). Still open: a working-folder setting per server in the manifest.
 
 ## What we still lack
 

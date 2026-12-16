@@ -186,6 +186,7 @@ The original manifest commands are unchanged and work without the app.
 | `probe FILE [--json]` | Start each enabled server, negotiate MCP, list its tools and shut it down |
 | `export FILE TARGET` | Print client settings that start each server through the launcher. Targets: `codex`, `claude`, `claude-code`, `vscode`, `gemini`, `antigravity`, `opencode`, `hermes`, `kiro`, `zed` |
 | `run FILE NAME` | Launch one server for a host over stdio |
+| `catalogue preview`, `import`, `undo`, `diff TARGET` | Add the servers of the original Go catalogue (`~/.mcp_orchestrator`) to a manifest, switched off, with a backup and an undo, and show what `export` would change in a client's settings file. See [the catalogue guide](docs/catalogue.md) |
 
 ```sh
 node agentsutra.mjs probe examples/demo.json
@@ -206,12 +207,12 @@ See the [client guide](CLIENT_INSTALLATION_GUIDE.md) for manifest details. The a
 - The Commands panel is not a terminal. A program that needs input or a TTY will not work in it.
 - The desktop installers are unsigned and do not update themselves. The macOS and Windows installers build, but have not been started yet. There is no phone app.
 - Run either the desktop app or `agentsutra ui` on one data folder, not both at once.
-- The earlier [Go backend](mcp_orchestrator) and [macOS app](mcp_orchestrator_ui) for the MCP catalogue remain in the repository as separate, experimental components.
+- The earlier [Go backend](mcp_orchestrator) and [macOS app](mcp_orchestrator_ui) for the MCP catalogue remain in the repository as separate, experimental components. `catalogue import` brings their servers into the shared manifest, but cannot carry over a server's working folder or any secret value: it lists the variable names for you to set.
 
 ## Project
 
 - [Roadmap](ROADMAP.md) and [release notes](CHANGELOG.md)
-- Guides: [agents](docs/agents.md), [the built-in agent](docs/sutra.md), [models and keys](docs/models.md), [checks, picks and hand-offs](docs/compare.md), [review and pull requests](docs/review.md), [search, export, long conversations and attachments](docs/sessions.md), [commands panel](docs/commands.md), [dashboard](docs/dashboard.md), [automations and running in the background](docs/automations.md), [remote access](docs/remote.md), [benchmarks](docs/benchmarks.md), [desktop app](docs/desktop.md) and [Studio](docs/studio.md)
+- Guides: [agents](docs/agents.md), [the built-in agent](docs/sutra.md), [models and keys](docs/models.md), [checks, picks and hand-offs](docs/compare.md), [review and pull requests](docs/review.md), [search, export, long conversations and attachments](docs/sessions.md), [commands panel](docs/commands.md), [dashboard](docs/dashboard.md), [automations and running in the background](docs/automations.md), [remote access](docs/remote.md), [benchmarks](docs/benchmarks.md), [importing the Go catalogue](docs/catalogue.md), [desktop app](docs/desktop.md) and [Studio](docs/studio.md)
 - [Contributing](CONTRIBUTING.md): the whole test suite runs offline with `npm test`
 - [Third-party notices](THIRD_PARTY_NOTICES.md) for the two small libraries bundled with the web interface
 
