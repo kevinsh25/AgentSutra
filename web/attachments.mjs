@@ -3,7 +3,7 @@ import { api, toast } from '/store.mjs';
 import { Icon } from '/ui.mjs';
 
 // Files attached to a prompt for the built-in agent: the limits mirror core/attachments.mjs, which checks them again.
-const LIMITS = { files: 5, image: 5 * 1024 * 1024, text: 256 * 1024 };
+const LIMITS = { files: 5, image: 5 * 1024 * 1024 * 3 / 4, text: 256 * 1024 };
 export const ACCEPT = 'image/png,image/jpeg,image/gif,image/webp,text/*,.md,.json,.csv,.log,.svg,.yaml,.yml,.toml,.js,.mjs,.ts,.tsx,.jsx,.py,.go,.rs,.sh';
 export const sizeText = bytes => bytes < 1024 ? bytes + ' B' : bytes < 1048576 ? Math.round(bytes / 1024) + ' KB' : (bytes / 1048576).toFixed(1) + ' MB';
 export const attachmentUrl = (sessionId, id) => '/api/sessions/' + sessionId + '/attachments/' + id;
@@ -25,7 +25,7 @@ export function useAttachments(sessionId) {
     for (const file of [...files]) {
       if (current.current.length >= LIMITS.files) { toast('You can attach up to ' + LIMITS.files + ' files to a message.', 'error'); break; }
       const imageLike = /^image\//.test(file.type);
-      if (file.size > (imageLike ? LIMITS.image : LIMITS.text)) { toast(file.name + ' is larger than ' + (imageLike ? '5 MB' : '256 KB') + '. Attach a smaller one.', 'error'); continue; }
+      if (file.size > (imageLike ? LIMITS.image : LIMITS.text)) { toast(file.name + ' is larger than ' + (imageLike ? '3.75 MB' : '256 KB') + '. Attach a smaller one.', 'error'); continue; }
       if (!file.size) { toast(file.name + ' is empty.', 'error'); continue; }
       setBusy(n => n + 1);
       try {
@@ -39,8 +39,11 @@ export function useAttachments(sessionId) {
       } finally { setBusy(n => n - 1); }
     }
   }
-  const remove = id => { current.current = current.current.filter(file => file.id !== id); setList(previous => previous.filter(file => file.id !== id)); };
-  const clear = () => setList([]);
+  // Taking a chip away also removes the file from the session's folder (the server refuses once a message has used it).
+  const drop = ids => { current.current = current.current.filter(file => !ids.includes(file.id)); setList(previous => previous.filter(file => !ids.includes(file.id))); };
+  const remove = id => { drop([id]); api('DELETE', 'sessions/' + sessionId + '/attachments/' + id).catch(() => {}); };
+  // After a send: only the files that went with the message, not one that finished uploading meanwhile.
+  const clear = ids => drop(ids);
   return { list, busy: busy > 0, add, remove, clear };
 }
 
