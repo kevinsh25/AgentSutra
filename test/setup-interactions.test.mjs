@@ -11,6 +11,9 @@ import { createScheduler, outcomeOf } from '../core/scheduler.mjs';
 import { fakeDocker } from './docker-fake.mjs';
 import { git, idle, startApp, tempDir, tempRepo, waiting } from './helpers.mjs';
 
+// As root the sandbox runs only when the person has ticked "Run as root in the container".
+const AS_ROOT = process.platform !== 'win32' && process.getuid?.() === 0 ? { runAsRoot: true } : {};
+
 const NODE = process.execPath;
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const POSIX = { skip: process.platform === 'win32' ? 'the fake container engine runs /bin/sh' : false };
@@ -230,7 +233,7 @@ test('outcome and no-overlap rules: a run stuck in setup is not finished', async
 test('in a sandbox setup runs in the container with the same mounts and environment as a check', POSIX, async t => {
   const fake = fakeDocker(t);
   const kit = await kitWith(t, program('install'));
-  await kit.call('PATCH', 'projects/' + kit.project.id, { sandbox: { engine: 'docker', image: 'node:22' } });
+  await kit.call('PATCH', 'projects/' + kit.project.id, { sandbox: { ...AS_ROOT, engine: 'docker', image: 'node:22' } });
   const [session] = await kit.start(kit.project.id, 'Add a note', { mode: 'auto-edit' });
   const done = await kit.until(session.id, view => idle(view) && view.items.some(item => item.type === 'assistant'));
   assert.equal(done.session.setup.status, 'passed');

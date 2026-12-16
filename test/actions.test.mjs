@@ -12,6 +12,9 @@ import { engineArgs } from '../core/sandbox.mjs';
 import { fakeDocker } from './docker-fake.mjs';
 import { cleanup, git, idle, startApp, tempDir, tempRepo } from './helpers.mjs';
 
+// As root the sandbox runs only when the person has ticked "Run as root in the container".
+const AS_ROOT = process.platform !== 'win32' && process.getuid?.() === 0 ? { runAsRoot: true } : {};
+
 const POSIX = { skip: process.platform === 'win32' ? 'uses process groups and the fake container engine, which runs /bin/sh' : false };
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const NODE = process.execPath;
@@ -421,7 +424,7 @@ test('the dashboard treats a running action as busy for bulk cleanup', POSIX, as
 test('in a sandbox an action runs in the container, and its port is published on loopback only when the network is on', POSIX, async t => {
   const fake = fakeDocker(t);
   const { begin, run, stop, until, call, project, state, printed, finished } = await setup(t, [serve(), act('test', 'Test', 'pass')]);
-  await call('PATCH', 'projects/' + project.id, { sandbox: { engine: 'docker', image: 'node:22' } });
+  await call('PATCH', 'projects/' + project.id, { sandbox: { ...AS_ROOT, engine: 'docker', image: 'node:22' } });
   const session = await begin();
   await until(session.id, idle);
 
@@ -438,7 +441,7 @@ test('in a sandbox an action runs in the container, and its port is published on
   await finished(session.id, 'dev');
 
   // Network on: the one port is published on the loopback address.
-  await call('PATCH', 'projects/' + project.id, { sandbox: { engine: 'docker', image: 'node:22', network: 'on' } });
+  await call('PATCH', 'projects/' + project.id, { sandbox: { ...AS_ROOT, engine: 'docker', image: 'node:22', network: 'on' } });
   await run(session.id, 'dev');
   await printed(session.id, 'dev', /listening on \d+/);
   args = fake.runs().at(-1);

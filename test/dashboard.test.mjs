@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { bucketOf } from '../core/dashboard.mjs';
 import { git, idle, startApp, tempDir, tempRepo, waiting } from './helpers.mjs';
@@ -222,9 +222,14 @@ test('a session whose recorded path leads outside the worktrees folder is never 
 
 test('a worktree that is still being created is not a leftover, and the session then works', async t => {
   const repo = tempRepo(t);
-  // A slow post-checkout hook stands in for a big checkout.
-  writeFileSync(join(repo, '.git/hooks/post-checkout'), '#!/bin/sh\nsleep 2\n');
-  chmodSync(join(repo, '.git/hooks/post-checkout'), 0o755);
+  // A slow checkout filter from the person's own Git config stands in for a big checkout. (A hook would not do:
+  // the app's Git commands run no hooks.)
+  git(repo, 'config', 'filter.slow.smudge', 'sh -c "sleep 2; cat"');
+  git(repo, 'config', 'filter.slow.clean', 'cat');
+  writeFileSync(join(repo, '.gitattributes'), 'slow.txt filter=slow\n');
+  writeFileSync(join(repo, 'slow.txt'), 'slow\n');
+  git(repo, 'add', '.gitattributes', 'slow.txt');
+  git(repo, 'commit', '-q', '-m', 'a file that is slow to check out');
   const env = await startApp(t);
   const project = await env.call('POST', 'projects', { path: repo });
   const creating = env.call('POST', 'sessions', { projectId: project.id, agents: [{ provider: 'demo' }], mode: 'ask', isolate: true });
