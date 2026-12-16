@@ -386,7 +386,7 @@ function ownerIsAlive(owner) {
 
 // Removes agentsutra-bench-* folders in the temp folder whose owner file names a process that is gone. A folder
 // without a readable owner file is never touched, and nothing is followed through a link.
-export function sweepStale({ tmp = tmpdir(), log = () => {} } = {}) {
+export function sweepStale({ tmp = tmpdir(), log = () => {}, remove = rm } = {}) {
   const removed = [];
   let names = [];
   try { names = readdirSync(tmp); } catch { return removed; }
@@ -401,7 +401,10 @@ export function sweepStale({ tmp = tmpdir(), log = () => {} } = {}) {
       const owner = JSON.parse(readFileSync(join(path, OWNER_FILE), 'utf8'));
       if (!Number.isInteger(owner?.pid) || owner.pid < 1 || owner.pid === process.pid) continue;
       if (ownerIsAlive(owner)) { log('kept ' + name + ': process ' + owner.pid + ', which made it, is still running'); continue; }
-      rm(path);
+      // The owner file goes last. If something else cannot be removed yet (a program the killed runner started
+      // may still be writing), the folder keeps the file that lets the next sweep find it again.
+      for (const entry of readdirSync(path)) if (entry !== OWNER_FILE) remove(join(path, entry));
+      remove(path);
       removed.push(name);
       log('removed ' + name + ', left behind by a benchmark that was killed');
     } catch (error) {

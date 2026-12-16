@@ -545,6 +545,21 @@ test('folders left by a runner that is gone are swept, and nothing else is', t =
   assert.equal(readFileSync(join(precious, 'file.txt'), 'utf8'), 'keep me', 'nothing was removed through a link');
 });
 
+test('a stale folder that cannot be removed at once keeps its owner file, so the next sweep removes it', t => {
+  const tmp = tempDir(t, 'sutra-sweep-');
+  const stale = join(tmp, 'agentsutra-bench-half');
+  mkdirSync(join(stale, 'run-1', 'repo'), { recursive: true });
+  writeFileSync(join(stale, 'run-1', 'repo', 'file.txt'), 'x');
+  writeFileSync(join(stale, 'owner.json'), JSON.stringify({ pid: 2 ** 30, startedAt: 1 }));
+  const said = [];
+  const busy = () => { throw Object.assign(new Error('not empty'), { code: 'ENOTEMPTY' }); };
+  assert.deepEqual(sweepStale({ tmp, log: line => said.push(line), remove: busy }), []);
+  assert.ok(existsSync(join(stale, 'owner.json')), 'the owner file is still there');
+  assert.match(said.join('\n'), /kept agentsutra-bench-half: ENOTEMPTY/);
+  assert.deepEqual(sweepStale({ tmp }), ['agentsutra-bench-half']);
+  assert.ok(!existsSync(stale));
+});
+
 test('a runner started by the CLI writes an owner file, leaves no folder after SIGTERM and SIGHUP, and is swept after SIGKILL', { timeout: 120000, skip: process.platform === 'win32' && 'signals other than a hard kill are not delivered the same way on Windows' }, async t => {
   const tmp = tempDir(t, 'sutra-signal-');
   const where = { ...env, TMPDIR: tmp, TEMP: tmp, TMP: tmp, AGENTSUTRA_HOME: join(tmp, 'nohome') };
