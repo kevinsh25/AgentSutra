@@ -129,6 +129,10 @@ function fields(body) {
     if (typeof body.enabled !== 'boolean') throw new HttpError(400, 'The enabled flag must be true or false.');
     out.enabled = body.enabled;
   }
+  if (body.agentTool !== undefined) {
+    if (typeof body.agentTool !== 'boolean') throw new HttpError(400, 'The agentTool flag must be true or false.');
+    out.agentTool = body.agentTool;
+  }
   return out;
 }
 
@@ -147,7 +151,7 @@ export function createConnection(body, existing) {
   do id = 'm-' + stem + '-' + randomBytes(4).toString('hex'); while (taken.has(id));
   return {
     id, preset: base.id, label, api: given.api || base.api, baseUrl: given.baseUrl ?? base.baseUrl,
-    model: given.model ?? '', keyVar: given.keyVar ?? base.keyVar ?? '', auth: given.auth || base.auth || 'bearer', enabled: given.enabled !== false
+    model: given.model ?? '', keyVar: given.keyVar ?? base.keyVar ?? '', auth: given.auth || base.auth || 'bearer', enabled: given.enabled !== false, agentTool: given.agentTool === true
   };
 }
 
