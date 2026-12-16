@@ -288,6 +288,8 @@ export function createPullWrite({ store, get, leaving, touch, note, pull, publis
     if (p.state !== 'open') return;
     f = session.meta.followUp;
     if (!f?.on || !idle(session)) return;
+    // The mode can change while GitHub is being read, so it is checked again before anything is sent.
+    if (session.meta.mode === 'full' && !f.fullAccessOk) return stopWith(session, id, 'the permission mode is now Full access, which you did not confirm for follow-up.');
     // The round count belongs to the session, not to a pull request: closing and reopening cannot start it again.
     if (!f.pull) { f = { ...f, pull: p.number }; touch(session, { followUp: f }); }
     else if (f.pull !== p.number) return stopWith(session, id, 'the pull request for this branch changed from #' + f.pull + ' to #' + p.number + '. Turn follow-up on again if you want it for the new one.');
