@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { describeRemote, githubLink, plain, validBranch } from './forge.mjs';
 import { killTree, spawnProgram } from './proc.mjs';
 import { git } from './publish.mjs';
@@ -48,6 +49,11 @@ function checkOf(entry) {
   return { name, status, url: link };
 }
 
+// Who wrote it, in GitHub's words, and a key that names the comment so it is never sent twice.
+const ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR', 'CONTRIBUTOR', 'FIRST_TIME_CONTRIBUTOR', 'FIRST_TIMER', 'MANNEQUIN', 'NONE']);
+const associationOf = value => ASSOCIATIONS.has(String(value).toUpperCase()) ? String(value).toUpperCase() : '';
+const keyOf = (kind, raw, author, body) => kind + ':' + (typeof raw.id === 'string' || Number.isInteger(raw.id) ? String(raw.id).slice(0, 100) : createHash('sha256').update(author + '\0' + body).digest('hex').slice(0, 24));
+
 const person = value => plain(record(value) ? value.login || value.name || '' : '', 80) || 'someone';
 
 export function normalizePull(raw, inline = []) {
@@ -58,13 +64,16 @@ export function normalizePull(raw, inline = []) {
     .sort((a, b) => (rank[a.status] ?? 3) - (rank[b.status] ?? 3));
   const checks = every.slice(0, MAX_CHECKS);
   const reviews = (Array.isArray(raw.reviews) ? raw.reviews : []).slice(-30).filter(record)
-    .map(review => ({ author: person(review.author), state: plain(String(review.state || ''), 40).toLowerCase().replace(/_/g, ' '), body: plain(review.body, 2000) }))
+    .map(review => ({ author: person(review.author), state: plain(String(review.state || ''), 40).toLowerCase().replace(/_/g, ' '), body: plain(review.body, 2000),
+      association: associationOf(review.authorAssociation), key: keyOf('review', review, person(review.author), plain(review.body, 2000)) }))
     .filter(review => review.body || review.state === 'changes requested');
   const comments = (Array.isArray(raw.comments) ? raw.comments : []).slice(-30).filter(record)
-    .map(comment => ({ author: person(comment.author), body: plain(comment.body, 2000) })).filter(comment => comment.body);
+    .map(comment => ({ author: person(comment.author), body: plain(comment.body, 2000), association: associationOf(comment.authorAssociation),
+      key: keyOf('comment', comment, person(comment.author), plain(comment.body, 2000)) })).filter(comment => comment.body);
   // The newest 50 come first from the API; they are shown oldest first, like the rest of the conversation.
   const lines = (Array.isArray(inline) ? inline : []).slice(0, 50).reverse().filter(record)
-    .map(comment => ({ author: person(comment.user), body: plain(comment.body, 2000), path: plain(comment.path, 300), line: Number.isInteger(comment.line) ? comment.line : Number.isInteger(comment.original_line) ? comment.original_line : null }))
+    .map(comment => ({ author: person(comment.user), body: plain(comment.body, 2000), path: plain(comment.path, 300), line: Number.isInteger(comment.line) ? comment.line : Number.isInteger(comment.original_line) ? comment.original_line : null,
+      association: associationOf(comment.author_association), key: keyOf('inline', comment, person(comment.user), plain(comment.body, 2000)) }))
     .filter(comment => comment.body);
   const count = status => every.filter(check => check.status === status).length;
   return {

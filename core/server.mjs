@@ -41,13 +41,13 @@ export async function startServer(options = {}) {
   try { return await run(options, store, lock); } catch (error) { lock.release(); throw error; }
 }
 
-async function run({ port = 4517, host = '127.0.0.1', demo = false, token = randomBytes(24).toString('base64url'), remote: remoteSettings, recheckMs, tunnelPort, commandLimitMs, allowSharedHome = false }, store, lock) {
+async function run({ port = 4517, host = '127.0.0.1', demo = false, token = randomBytes(24).toString('base64url'), remote: remoteSettings, recheckMs, tunnelPort, commandLimitMs, followMs, allowSharedHome = false }, store, lock) {
   // Off unless asked for (see core/remote.mjs). With it off, none of the code below behaves differently.
   const remote = remoteSettings ? createRemote({ root: store.root, recheckMs, ...remoteSettings }) : null;
   if (remote?.publicHost && !['127.0.0.1', 'localhost', '::1'].includes(host)) throw new Error('With a public host the app listens on this computer only.');
   const providers = createProviders({ store, demo });
   await providers.detect();
-  const hub = createHub({ store, providers, commandLimitMs });
+  const hub = createHub({ store, providers, commandLimitMs, followMs });
   const scheduler = createScheduler({ store, hub });
   const streams = new Set();
   const deviceStreams = new Set();   // these get only what core/remote.mjs lets a device see

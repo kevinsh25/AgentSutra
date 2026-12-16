@@ -11,6 +11,11 @@ export async function reviewRoutes({ route, id, sub, body, hub }) {
     case 'GET sessions/:id/publish': return { body: await review.plan(id) };
     case 'POST sessions/:id/publish': return { body: await review.publish(id, body) };
     case 'GET sessions/:id/pull': return { body: await review.pull(id) };
+    // Writing to GitHub on the person's click. None of these is in DEVICE_ROUTES, so a paired device is refused before it gets here.
+    case 'GET sessions/:id/pull/:id': if (sub === 'draft') return { body: await review.pullDraft(id) }; break;
+    case 'POST sessions/:id/pull': return { status: 201, body: await review.pullCreate(id, body) };
+    case 'POST sessions/:id/pull/:id': if (sub === 'merge') return { body: await review.pullMerge(id, body) }; break;
+    case 'POST sessions/:id/follow-up': return { body: review.followSet(id, body) };
   }
   return undefined;
 }
