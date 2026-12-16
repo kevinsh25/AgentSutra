@@ -12,25 +12,26 @@ const { startServer } = await import('../core/server.mjs');
 export const demoAgent = fileURLToPath(new URL('../examples/demo-agent.mjs', import.meta.url));
 export const launcher = fileURLToPath(new URL('../agentsutra.mjs', import.meta.url));
 
-// Clean-up steps run last-added first, like deferred calls: the app closes and its agents leave
-// before the folders they were using are removed. Windows refuses to delete a folder a process is in.
+// Clean-up steps run last-added first, like deferred calls, and folders are removed after everything
+// else whatever the order they were made in: the app closes and its agents leave before the folders
+// they were using go. Windows refuses to delete a folder a process is in.
 const steps = new WeakMap();
-export function cleanup(t, step) {
+export function cleanup(t, step, { folder = false } = {}) {
   if (!steps.has(t)) {
-    const list = [];
-    steps.set(t, list);
+    const lists = { steps: [], folders: [] };
+    steps.set(t, lists);
     t.after(async () => {
       let first;
-      for (const run of list.reverse()) { try { await run(); } catch (error) { first ??= error; } }
+      for (const run of [...lists.steps.reverse(), ...lists.folders.reverse()]) { try { await run(); } catch (error) { first ??= error; } }
       if (first) throw first;
     });
   }
-  steps.get(t).push(step);
+  steps.get(t)[folder ? 'folders' : 'steps'].push(step);
 }
 
 export function tempDir(t, prefix = 'sutra-test-') {
   const dir = mkdtempSync(join(tmpdir(), prefix));
-  cleanup(t, () => rmSync(dir, { force: true, recursive: true, maxRetries: 10, retryDelay: 100 }));
+  cleanup(t, () => rmSync(dir, { force: true, recursive: true, maxRetries: 10, retryDelay: 100 }), { folder: true });
   return dir;
 }
 

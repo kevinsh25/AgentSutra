@@ -22,14 +22,15 @@ function ambient(t, values) {
 }
 
 async function setup(t) {
+  // Folders first: clean-up runs last-in first-out, and on Windows a folder cannot be removed while an agent started in it is alive.
+  const repo = tempRepo(t), dir = tempDir(t);
   const kit = await startApp(t);
-  const dir = tempDir(t);
   const logs = { claude: join(dir, 'claude.log'), codex: join(dir, 'codex.log') };
   await kit.call('PUT', 'settings', { agents: {
     claude: { command: process.execPath, args: [fake, 'claude', logs.claude] },
     codex: { command: process.execPath, args: [fake, 'codex', logs.codex], appServer: true }
   } });
-  const project = await kit.call('POST', 'projects', { path: tempRepo(t) });
+  const project = await kit.call('POST', 'projects', { path: repo });
   const entries = name => existsSync(logs[name]) ? readFileSync(logs[name], 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)) : [];
   const connect = async (body, key = KEY_A) => {
     const created = await kit.call('POST', 'models', { preset: body.api === 'openai' ? 'custom-openai' : 'custom-anthropic', label: 'Service', model: 'the-model', ...body });
