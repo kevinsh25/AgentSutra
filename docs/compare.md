@@ -2,6 +2,8 @@
 
 When several agents work on one task, the app can run the same check on each result, let you mark the one you prefer, hand a candidate to another agent, and export a candidate as a patch file with a short review brief. These came from [Studio](studio.md) and now work on the sessions in the app. Hand-offs and patches need the session to run in its own worktree, and so does the automatic check, so start a comparison or turn **Worktree** on.
 
+A new worktree has nothing installed. If the check needs packages or a build, give the project a [setup command](setup.md), which runs in each new worktree before the agent starts.
+
 ## Set a check
 
 A check is one program with fixed arguments that runs in a session's folder. It is the same for every candidate in the project, so the results can be compared.
@@ -64,7 +66,7 @@ All of these use the same private link and cookie as the rest of the app. Reques
 
 | Request | What it does |
 | --- | --- |
-| `PATCH /api/projects/:id` with `{ "check": { "command", "args", "auto", "timeoutSeconds" } }` or `{ "check": null }` | Sets or removes the project's check. |
+| `PATCH /api/projects/:id` with `{ "check": { "command", "args", "auto", "timeoutSeconds" } }` or `{ "check": null }` | Sets or removes the project's check. The same request takes `setup`; see [setup commands](setup.md). |
 | `POST /api/sessions/:id/check` | Starts the check. |
 | `DELETE /api/sessions/:id/check` | Stops it. |
 | `GET /api/sessions/:id/check` | Returns `{ check, output }`. |

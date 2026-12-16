@@ -1,6 +1,6 @@
 import { html, useCallback, useEffect, useMemo, useRef, useState } from '/vendor/preact-htm.mjs';
 import { api, attempt, toast, useStore } from '/store.mjs';
-import { CheckChip, CheckSettings, PickedChip, commandLine } from '/views/candidate.mjs';
+import { CheckChip, CheckSettings, PickedChip, SetupSettings, commandLine } from '/views/candidate.mjs';
 import { Button, Confirm, Empty, Icon, ProviderMark, StatusDot, ago } from '/ui.mjs';
 
 const BUCKETS = [
@@ -231,6 +231,7 @@ export function DashboardView() {
   const [confirm, setConfirm] = useState(null);
   const [flash, setFlash] = useState('');
   const [checking, setChecking] = useState(null);
+  const [settingUp, setSettingUp] = useState(null);
   const [, tick] = useState(0);
   useEffect(() => { const timer = setInterval(() => tick(n => n + 1), 60000); return () => clearInterval(timer); }, []);
 
@@ -345,8 +346,11 @@ export function DashboardView() {
         <span class="small muted">${project.missing ? 'folder missing' : !project.git ? 'not a Git repository' : html`<code>${project.branch || 'no commits yet'}</code> · ${project.dirty ? plural(project.dirty, 'uncommitted change') : 'clean'}`}</span>
         <span class="small muted">${plural(Object.values(project.sessions).reduce((a, b) => a + b, 0), 'session')}</span>
         <span class="dash-check small">${projects.get(project.id)?.check ? html`<code class="muted" title=${commandLine(projects.get(project.id).check)}>${commandLine(projects.get(project.id).check)}</code>` : html`<span class="muted">No check</span>`}
-          <button class="btn btn-sm" onClick=${() => setChecking(project.id)}>${projects.get(project.id)?.check ? 'Edit check…' : 'Set a check…'}</button></span></div>`)}</div></section>`}
+          <button class="btn btn-sm" onClick=${() => setChecking(project.id)}>${projects.get(project.id)?.check ? 'Edit check…' : 'Set a check…'}</button></span>
+        <span class="dash-check small">${projects.get(project.id)?.setup ? html`<code class="muted" title=${commandLine(projects.get(project.id).setup)}>${commandLine(projects.get(project.id).setup)}</code>` : html`<span class="muted">No setup command</span>`}
+          <button class="btn btn-sm" onClick=${() => setSettingUp(project.id)}>${projects.get(project.id)?.setup ? 'Edit setup…' : 'Add setup…'}</button></span></div>`)}</div></section>`}
     ${checking && projects.get(checking) && html`<${CheckSettings} project=${projects.get(checking)} onClose=${() => setChecking(null)} />`}
+    ${settingUp && projects.get(settingUp) && html`<${SetupSettings} project=${projects.get(settingUp)} onClose=${() => setSettingUp(null)} />`}
     ${confirm && html`<${Confirm} title=${confirm.title} body=${confirm.body} action=${confirm.action} danger onConfirm=${confirm.run} onClose=${() => setConfirm(null)} />`}
   </div></main>`;
 }

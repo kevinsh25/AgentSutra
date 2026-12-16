@@ -1,6 +1,7 @@
 import { lstat, opendir, readdir, realpath, rm } from 'node:fs/promises';
 import { join, resolve, sep } from 'node:path';
 import { pruneWorktrees, repoInfo, repoOfWorktree, worktreeStatus } from './git.mjs';
+import { setupUnsettled } from './setup.mjs';
 import { HttpError, isDirectory, now } from './util.mjs';
 
 export const BUCKETS = ['working', 'needs-you', 'review', 'failed', 'done'];
@@ -131,9 +132,11 @@ export function createDashboard({ store, hub }) {
     } catch { return false; }
   }
 
-  function pendingRequest(id) {
+  function pendingRequest(meta) {
+    // A setup that did not finish waits for the person before anything is sent to the agent.
+    if (setupUnsettled(meta)) return { id: 'setup', title: 'Setup did not finish. Run it again or continue without it.', kind: 'setup' };
     try {
-      const { items } = hub.session(id);
+      const { items } = hub.session(meta.id);
       const item = [...items].reverse().find(entry => entry.type === 'permission' && entry.status === 'pending');
       return item ? { id: item.id, title: String(item.title || item.toolName || 'Asking for permission').slice(0, 300), kind: item.kind || 'other' } : null;
     } catch { return null; }
@@ -217,7 +220,7 @@ export function createDashboard({ store, hub }) {
         check: meta.check || null, picked: !!meta.picked,
         worktree: tree ? { branch: tree.branch, baseBranch: tree.baseBranch || null, merged: !!tree.merged,
           dirty: summary?.dirty ?? null, ahead: summary?.ahead ?? null, additions: summary?.additions ?? null, deletions: summary?.deletions ?? null } : null,
-        pending: bucket === 'needs-you' ? pendingRequest(meta.id) : null
+        pending: bucket === 'needs-you' ? pendingRequest(meta) : null
       });
     }
 

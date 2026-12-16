@@ -4,6 +4,7 @@ import { createChecks, parseCheck } from './checks.mjs';
 import * as git from './git.mjs';
 import { enabledServers } from './mcp.mjs';
 import { applyPatch, patchName, sha256, snapshotPatch } from './patch.mjs';
+import { createSetups, parseSetup, setupUnsettled } from './setup.mjs';
 import { HttpError, clip, isDirectory, newId, now, record, slug, titleFrom } from './util.mjs';
 
 export const MODES = ['ask', 'auto-edit', 'plan', 'full'];
@@ -35,6 +36,10 @@ export function createHub({ store, providers }) {
       meta.check = { ...meta.check, status: 'stopped', finishedAt: now() };
       store.saveMeta(meta);
     }
+    if (meta.setup?.status === 'running') {   // so did its setup: the person runs it again or goes on without it
+      meta.setup = { ...meta.setup, status: 'stopped', finishedAt: now() };
+      store.saveMeta(meta);
+    }
     sessions.set(meta.id, runtime(meta));
   }
 
@@ -52,6 +57,8 @@ export function createHub({ store, providers }) {
       session.items = store.loadItems(session.meta.id).sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
       session.index = new Map(session.items.map(item => [item.id, item]));
       session.seq = session.items.reduce((max, item) => Math.max(max, item.seq ?? 0), 0);
+      // A message still marked as waiting was never sent: the queue it waited in went away with the app.
+      for (const item of session.items) if (item.queued) { item.queued = false; item.dropped = true; }
     }
     return session.items;
   }
@@ -62,6 +69,7 @@ export function createHub({ store, providers }) {
     broadcast({ type: 'session', session: session.meta });
   }
   const checks = createChecks({ store, touch });
+  const setups = createSetups({ store, touch });
   function project(id) {
     const found = store.state.projects.find(p => p.id === id);
     if (!found) throw new HttpError(404, 'That project no longer exists.');
@@ -246,14 +254,14 @@ export function createHub({ store, providers }) {
       try { digest = sha256((await snapshotPatch(tree.path, tree.base)).bytes); } catch { /* unknown: a brief will then call the result outdated */ }
     }
     if (session.busy || session.removing || session.gone || session.meta.closed || checks.running(session) || !isDirectory(session.meta.cwd)) return false;
-    checks.start(session, check, digest);
+    checks.start(session, check, { digest });
     return true;
   }
   async function startCheck(id) {
     const session = get(id);
     const check = project(session.meta.projectId).check;
     leaving(session);
-    if (session.busy) throw new HttpError(409, 'Wait for the agent to finish, or stop it first.');
+    resting(session);
     if (!check) throw new HttpError(409, 'This project has no check yet. Set one from the project\'s card on the dashboard.');
     if (session.meta.closed || !isDirectory(session.meta.cwd)) throw new HttpError(409, 'This session\'s folder no longer exists, so there is nothing to check.');
     if (checks.running(session)) throw new HttpError(409, 'The check is already running.');
@@ -266,6 +274,83 @@ export function createHub({ store, providers }) {
     return session.meta;
   }
 
+  // ---- setup --------------------------------------------------------------
+  // A project's setup command runs once in a new worktree, before the agent's first turn. While it runs
+  // the session is busy, so messages wait in its queue. If it does not end cleanly the session waits for
+  // the person, who runs it again or goes on without it. Nothing reaches the agent before that answer.
+  function beginSetup(session, program) {
+    session.busy = session.preparing = true;
+    session.stopping = false;
+    touch(session, { status: 'running', pending: 0, note: undefined, lastError: undefined });
+    setups.start(session, program, { command: program.command, args: program.args }).then(result => {
+      if (!result || session.gone) return;   // the session was deleted meanwhile
+      if (session.stopping || session.removing) return endSetup(session, false);
+      if (result.status === 'passed') return endSetup(session, true);
+      touch(session, { status: 'waiting', pending: 1 });   // failed, timed out or stopped: the person chooses
+    }).catch(() => {});
+  }
+  // A message arrived for a session whose setup still needs an answer: hold it and ask.
+  function awaitSetup(session) {
+    session.busy = session.preparing = true;
+    session.stopping = false;
+    touch(session, { status: 'waiting', pending: 1, note: undefined, lastError: undefined });
+  }
+  // The setup phase is over. With `proceed` the first waiting message goes to the agent; without it the
+  // phase was stopped, and the messages that waited are not sent.
+  function endSetup(session, proceed) {
+    session.busy = session.preparing = false;
+    if (session.gone) return;
+    session.meta.pending = 0;
+    const next = proceed ? session.queue.shift() : null;
+    if (!proceed) {
+      for (const queued of session.queue.splice(0)) upsert(session, { id: queued.id, queued: false, dropped: true });
+      if (session.stopping && !session.removing) emitter(session).info('Stopped.');
+    }
+    if (next) runTurn(session, next.text, next.id);
+    else touch(session, { status: 'idle' });
+  }
+  // Leaves the setup phase without sending anything. Settles once the setup program has gone: until
+  // then Windows will not let its folder be removed. Callers set `stopping` or `removing` first.
+  function leaveSetup(session) {
+    if (session.preparing && !setups.running(session)) endSetup(session, false);   // it was waiting for an answer
+    return setups.stop(session);   // a running one ends the phase itself, as soon as its program has gone
+  }
+  // Refuses work that needs the session at rest, and says what it is busy with.
+  function resting(session) {
+    if (!session.busy) return;
+    throw new HttpError(409, !session.preparing ? 'Wait for the agent to finish, or stop it first.'
+      : setups.running(session) ? 'Wait for setup to finish, or stop it first.' : 'Setup did not finish. Run it again or continue without it first.');
+  }
+
+  // The person's answer to a setup that did not finish: run it again, or let the agent start without it.
+  function setupAction(id, { action } = {}) {
+    const session = get(id);
+    const { meta } = session;
+    leaving(session);
+    if (action !== 'retry' && action !== 'continue') throw new HttpError(400, 'Send action as "retry" or "continue".');
+    if (setups.running(session)) throw new HttpError(409, action === 'retry' ? 'Setup is already running.' : 'Setup is still running. Stop it first.');
+    if (!session.preparing) resting(session);
+    if (action === 'continue') {
+      if (!setupUnsettled(meta)) throw new HttpError(409, 'This session has no unfinished setup to continue without.');
+      touch(session, { setup: { ...meta.setup, continued: true } });
+      if (session.preparing) endSetup(session, true);
+      return meta;
+    }
+    const tree = meta.worktree;
+    if (!tree || tree.removed || meta.closed || !isDirectory(tree.path)) throw new HttpError(409, 'This session has no worktree on disk, so there is nothing to set up.');
+    const program = project(meta.projectId).setup;   // as it is now: the person may have corrected it since
+    if (!program) throw new HttpError(409, 'This project has no setup command any more. Continue without it, or set one from the project\'s card on the dashboard.');
+    if (checks.running(session)) throw new HttpError(409, 'Wait for the check to finish, or stop it first.');
+    beginSetup(session, program);
+    return meta;
+  }
+  // Ends the setup program and what it started. The session then waits for the person's answer.
+  async function stopSetup(id) {
+    const session = get(id);
+    await setups.stop(session);
+    return session.meta;
+  }
+
   function send(id, text) {
     const session = get(id);
     if (typeof text !== 'string' || !text.trim()) throw new HttpError(400, 'Write a message first.');
@@ -273,14 +358,16 @@ export function createHub({ store, providers }) {
     if (session.meta.closed) throw new HttpError(409, 'This session is closed because its worktree was removed.');
     leaving(session);
     const itemId = newId('u_');
-    if (session.busy) {
-      upsert(session, { id: itemId, type: 'user', text, queued: true });
+    if (!session.meta.titled) touch(session, { title: titleFrom(text), titled: true });
+    const hold = !session.busy && setupUnsettled(session.meta);   // an earlier setup still needs the person's answer
+    if (session.busy || hold) {
+      upsert(session, { id: itemId, type: 'user', text, queued: true, ...(hold || session.preparing ? { heldFor: 'setup' } : {}) });
       session.queue.push({ id: itemId, text });
+      if (hold) awaitSetup(session);
       return session.meta;
     }
     upsert(session, { id: itemId, type: 'user', text });
     checks.stop(session);   // runTurn waits for it to be gone
-    if (!session.meta.titled) touch(session, { title: titleFrom(text), titled: true });
     runTurn(session, text);
     return session.meta;
   }
@@ -289,6 +376,7 @@ export function createHub({ store, providers }) {
     const session = get(id);
     if (!session.busy) return session.meta;
     session.stopping = true;
+    if (session.preparing) { await leaveSetup(session); return session.meta; }
     cancelPermissions(session);
     try { await session.driver?.interrupt(); } catch { /* the driver is already gone */ }
     return session.meta;
@@ -328,12 +416,16 @@ export function createHub({ store, providers }) {
     broadcast({ type: 'projects', projects: store.state.projects });
   }
 
-  // Only the person can set a check, and it is the one thing a project patch may change.
+  // Only the person can set a check or a setup command, and they are all a project patch may change.
+  // This is the one place either is written. Nothing in a repository, a session request or an agent's
+  // output is read for them.
   function updateProject(id, patch) {
     const target = project(id);
-    if (!record(patch) || !('check' in patch)) throw new HttpError(400, 'Nothing to change.');
-    const check = parseCheck(patch.check);
-    if (check) target.check = check; else delete target.check;
+    if (!record(patch) || !('check' in patch || 'setup' in patch)) throw new HttpError(400, 'Nothing to change.');
+    const next = {};   // both are validated before either is saved
+    if ('check' in patch) next.check = parseCheck(patch.check);
+    if ('setup' in patch) next.setup = parseSetup(patch.setup);
+    for (const [key, value] of Object.entries(next)) if (value) target[key] = value; else delete target[key];
     store.save();
     broadcast({ type: 'projects', projects: store.state.projects });
     return target;
@@ -357,6 +449,7 @@ export function createHub({ store, providers }) {
     }
     const groupId = agents.length > 1 ? newId('g_') : undefined;
     const label = title || (prompt ? titleFrom(prompt) : 'New session');
+    const setup = target.setup;   // read once, so every candidate is prepared the same way
     const created = [];
     for (const agent of agents) {
       const id = newId('s_');
@@ -382,6 +475,7 @@ export function createHub({ store, providers }) {
       if (meta.worktree) creating.delete(meta.worktree.path);
       store.saveMeta(meta);
       broadcast({ type: 'session', session: meta });
+      if (setup && meta.worktree) beginSetup(session, setup);   // the prompt below then waits for it
       created.push(meta);
     }
     if (prompt && prompt.trim()) for (const meta of created) send(meta.id, prompt);
@@ -414,7 +508,7 @@ export function createHub({ store, providers }) {
     session.queue.length = 0;
     cancelPermissions(session);
     try {
-      await Promise.all([closeDriver(session), checks.stop(session)]);
+      await Promise.all([closeDriver(session), checks.stop(session), leaveSetup(session)]);
       const tree = session.meta.worktree;
       if (tree && !tree.removed) await git.removeWorktree(tree.repo, tree.path, tree.branch);
     } catch (error) {
@@ -438,7 +532,7 @@ export function createHub({ store, providers }) {
     const session = get(id);
     const meta = session.meta;
     leaving(session);
-    if (session.busy) throw new HttpError(409, 'Wait for the agent to finish, or stop it first.');
+    if (!(action === 'discard' && session.preparing)) resting(session);   // a worktree can be discarded while it is still being set up
     // A check may be writing files at this moment; committing or merging now would take them along.
     if (action !== 'discard' && checks.running(session)) throw new HttpError(409, 'Wait for the check to finish, or stop it first.');
     const tree = meta.worktree;
@@ -468,7 +562,7 @@ export function createHub({ store, providers }) {
       if (action === 'discard') {
         session.removing = true;
         try {
-          await Promise.all([closeDriver(session), checks.stop(session)]);
+          await Promise.all([closeDriver(session), checks.stop(session), leaveSetup(session)]);
           await git.removeWorktree(tree.repo, tree.path, tree.merged ? null : tree.branch);
         } finally { session.removing = false; }
         touch(session, { worktree: { ...tree, removed: true }, closed: true, archived: true });
@@ -533,7 +627,7 @@ export function createHub({ store, providers }) {
   async function handoff(id, { provider, model, mode, prompt } = {}) {
     const source = get(id);
     const meta = source.meta;
-    if (source.busy) throw new HttpError(409, 'Wait for the agent to finish, or stop it first.');
+    resting(source);
     const tree = changesOf(source);
     const agent = providers.get(provider);
     if (typeof provider !== 'string' || !agent) throw new HttpError(400, 'Choose an agent to hand this over to.');
@@ -547,7 +641,7 @@ export function createHub({ store, providers }) {
     if (!isDirectory(target.path)) throw new HttpError(409, 'The project folder is missing.');
     const { bytes } = await snapshotPatch(tree.path, tree.base);
     if (!bytes.length) throw new HttpError(409, 'This session has no changes to hand over yet.');
-    if (source.busy) throw new HttpError(409, 'Wait for the agent to finish, or stop it first.');
+    resting(source);
 
     const newSessionId = newId('s_');
     const path = join(store.worktreesDir, meta.projectId, newSessionId);
@@ -578,6 +672,7 @@ export function createHub({ store, providers }) {
     store.saveMeta(created);
     if (!meta.groupId) touch(source, { groupId });
     broadcast({ type: 'session', session: created });
+    if (target.setup) beginSetup(session, target.setup);   // on the files as handed over; the message below waits for it
     send(newSessionId, message);
     return created;
   }
@@ -594,6 +689,7 @@ export function createHub({ store, providers }) {
     diff: sessionDiff, gitAction,
     pick, handoff, patch, brief,
     startCheck, stopCheck, checkOutput: id => { const session = get(id); return { check: session.meta.check || null, output: checks.output(session) }; },
+    setupAction, stopSetup, setupOutput: id => { const session = get(id); return { setup: session.meta.setup || null, output: setups.output(session) }; },
     // Settles once every agent has gone.
     shutdown() {
       const closing = [];
@@ -601,7 +697,7 @@ export function createHub({ store, providers }) {
         session.stopping = true;
         if (session.busy) { session.meta.status = 'idle'; store.saveMeta(session.meta); }
         flush(session);
-        closing.push(closeDriver(session), checks.stop(session));
+        closing.push(closeDriver(session), checks.stop(session), leaveSetup(session));
       }
       store.flush();
       return Promise.all(closing);

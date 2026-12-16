@@ -3,6 +3,7 @@ import { ChangesPanel } from '/diff.mjs';
 import { api, attempt, go, loadSession, useStore } from '/store.mjs';
 import { Composer, Transcript } from '/transcript.mjs';
 import { CandidateActions, CheckChip, CheckOutput, ParentLine, PickButton } from '/views/candidate.mjs';
+import { setupUnsettled } from '/views/setup.mjs';
 import { Button, Confirm, Empty, Icon, ModeSelect, ProviderMark, StatusDot, tokens, useProvider } from '/ui.mjs';
 
 export function useSessionItems(id) {
@@ -86,7 +87,7 @@ export function SessionView({ id }) {
       <${Transcript} items=${items} session=${session} />
       <div class="composer-dock">
         ${session.closed ? html`<div class="notice notice-info">This session is closed because its worktree was removed. The transcript is kept for reference.</div>`
-          : html`<${Composer} autofocus busy=${working} placeholder=${working ? 'Add a follow-up; it is sent when the agent finishes…' : 'Reply to ' + provider.label + '…'}
+          : html`<${Composer} autofocus busy=${working} placeholder=${working && setupUnsettled(session) ? 'Add a message; it is sent once setup is done…' : working ? 'Add a follow-up; it is sent when the agent finishes…' : 'Reply to ' + provider.label + '…'}
               onSend=${text => sendMessage(id, text)} onStop=${() => attempt(() => api('POST', 'sessions/' + id + '/interrupt', {}))}>
             <${ModeSelect} value=${session.mode} onChange=${mode => update({ mode })} />
             <input class="input input-sm mono" list=${'models-' + id} placeholder="Model (default)" defaultValue=${session.model} key=${session.model}

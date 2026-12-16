@@ -20,6 +20,7 @@ AgentSutra becomes an app for running coding agents, not only a manager for thei
 - Desktop: the build workflow and config sign and notarise when the standard electron-builder secrets are added, and build unsigned as before when they are not. This path is untested until real certificates exist.
 - An installable web app manifest, and opt-in notifications when a session needs approval or finishes in the background.
 - Project checks: set one program with fixed arguments per project and the app runs it in each candidate's worktree, by hand or, if you turn that on, automatically after a clean turn, and shows passed, failed or stopped with the output. It runs a program on your computer without a sandbox; see [the guide](docs/compare.md).
+- Setup commands: set one program with fixed arguments per project and the app runs it in each new session worktree, hand-offs included, before the first message reaches the agent, and shows its output at the top of the session. If it fails or runs out of time the session says so and waits for you to run it again or continue without it. Only you can set it, and it runs without a sandbox; see [the guide](docs/setup.md).
 - Picking one candidate in a comparison, as a saved preference that applies nothing.
 - Hand-off: a new session in a new worktree at the original base commit with a candidate's whole change applied and left uncommitted, for the same or another agent.
 - Patch download and a review brief with a SHA-256 digest of the patch bytes, which leaves out the prompt, file names and transcript.

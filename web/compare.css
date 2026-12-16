@@ -19,3 +19,12 @@ button.chip-check { cursor: pointer; } button.chip-check:hover { border-color: v
 @media (max-width: 760px) { .column > footer .btn, .column-check .btn { min-height: 32px; } }
 .field { display: grid; gap: 5px; font-size: 13px; font-weight: 500; } .field .select { justify-self: start; max-width: 100%; }
 .dash-member-wide { flex-wrap: wrap; width: 100%; min-width: 0; }
+/* The setup block at the top of a transcript. */
+.setup { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); font-size: 13px; }
+.setup-bad { border-color: color-mix(in srgb, var(--warn) 55%, transparent); background: var(--warn-soft); }
+.setup-head { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.setup-head strong { flex: none; max-width: 100%; font-weight: 600; } .setup-ok .setup-head > .icon:first-child { color: var(--ok); } .setup-bad .setup-head > .icon:first-child { color: var(--warn); }
+.setup-command { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); background: none; border: 0; padding: 0; }
+.setup .check-output { margin: 0; max-height: 32vh; min-height: 0; }
+.setup-choice { display: grid; gap: 8px; } .setup-choice p { margin: 0; }
+@media (max-width: 760px) { .setup-head { flex-wrap: wrap; } .setup-command { flex-basis: 100%; } }

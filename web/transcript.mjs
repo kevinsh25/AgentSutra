@@ -3,6 +3,7 @@ import { InlineDiff, diffStats } from '/diff.mjs';
 import { Markdown } from '/markdown.mjs';
 import { api, attempt } from '/store.mjs';
 import { Button, Icon } from '/ui.mjs';
+import { SetupBlock } from '/views/setup.mjs';
 
 const KIND_ICON = { bash: 'terminal', read: 'file', edit: 'edit', search: 'search', web: 'globe', mcp: 'plug', task: 'bot', other: 'dots' };
 const KIND_VERB = { bash: 'Run', read: 'Read', edit: 'Edit', search: 'Search', web: 'Web', mcp: 'MCP', task: 'Subagent', other: '' };
@@ -131,7 +132,7 @@ class Item extends Component {
     switch (item.type) {
       case 'user': return html`<div class=${'msg user' + (item.queued ? ' queued' : '') + (item.dropped ? ' dropped' : '')}>
         <div class="bubble">${item.text}</div>
-        ${item.queued && html`<span class="muted small">Queued, sends when the agent finishes</span>`}
+        ${item.queued && html`<span class="muted small">${item.heldFor === 'setup' ? 'Held until setup has finished, or you continue without it' : 'Queued, sends when the agent finishes'}</span>`}
         ${item.dropped && html`<span class="muted small">Not sent: the turn was stopped</span>`}</div>`;
       case 'assistant': return item.text ? html`<div class=${'msg assistant' + (item.parentId ? ' nested' : '')}><${Markdown} text=${item.text} />${item.streaming && html`<span class="caret" />`}</div>` : null;
       case 'thinking': return html`<${Thinking} item=${item} />`;
@@ -156,9 +157,10 @@ export function Transcript({ items, session, compact }) {
   useEffect(() => { pinned.current = true; const el = ref.current; if (el) el.scrollTop = el.scrollHeight; }, [session.id]);
   const working = session.status === 'running';
   const last = items?.at(-1);
-  const quiet = working && !(last && (last.streaming || (last.type === 'tool' && (last.status === 'running' || last.status === 'pending'))));
+  const quiet = working && session.setup?.status !== 'running' && !(last && (last.streaming || (last.type === 'tool' && (last.status === 'running' || last.status === 'pending'))));
   return html`<div class=${'transcript' + (compact ? ' compact' : '')} ref=${ref} onScroll=${onScroll}>
     <div class="transcript-inner">
+      ${session.setup && html`<${SetupBlock} session=${session} />`}
       ${items === undefined ? html`<p class="muted pad">Loading…</p>`
         : items.map(item => html`<${Item} key=${item.id} item=${item} sessionId=${session.id} />`)}
       ${session.note && html`<div class="notice notice-info">${session.note}</div>`}

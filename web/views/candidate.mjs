@@ -177,42 +177,59 @@ export function CandidateActions({ session, up }) {
   </div>`;
 }
 
-// ---- the project's check --------------------------------------------------------------
-export function CheckSettings({ project, onClose }) {
-  const current = project.check;
+// ---- the project's check and its setup command ------------------------------------------
+// Both are one program with fixed arguments and a time limit, so they share a form. Only the wording differs.
+const SETTINGS = {
+  check: {
+    title: 'Check for ', saved: 'Saved the check for ', removed: 'Removed the check from ', remove: 'Remove the check', args: 'test\n--silent',
+    warn: 'The check runs a program on this computer, in each session\'s folder, with your user\'s permissions and no sandbox. It is the same for every candidate, and an agent cannot change it.',
+    limit: 'The check is stopped after this long. Between 1 and 7200.'
+  },
+  setup: {
+    title: 'Setup for ', saved: 'Saved the setup command for ', removed: 'Removed the setup command from ', remove: 'Remove the setup command', args: 'ci',
+    warn: 'The setup command runs a program on this computer, in each new worktree, with your user\'s permissions and no sandbox, before the agent is sent anything. Only you can set it, and only here. An agent cannot change it.',
+    limit: 'Setup is stopped after this long, and you are asked whether to run it again or continue without it. Between 1 and 7200.'
+  }
+};
+
+export function ProgramSettings({ project, kind, onClose }) {
+  const copy = SETTINGS[kind], current = project[kind];
   const [command, setCommand] = useState(current?.command || '');
   const [args, setArgs] = useState((current?.args || []).join('\n'));
-  const [auto, setAuto] = useState(current ? current.auto : false);
+  const [auto, setAuto] = useState(current?.auto || false);
   const [seconds, setSeconds] = useState(String(current?.timeoutSeconds || 900));
   const [busy, setBusy] = useState(false);
-  const save = async check => {
+  const save = async value => {
     setBusy(true);
-    const result = await attempt(() => api('PATCH', 'projects/' + project.id, { check }), check ? 'Saved the check for ' + project.name + '.' : 'Removed the check from ' + project.name + '.');
+    const result = await attempt(() => api('PATCH', 'projects/' + project.id, { [kind]: value }), (value ? copy.saved : copy.removed) + project.name + '.');
     setBusy(false);
     if (result) onClose();
   };
   const submit = event => {
     event.preventDefault();
-    save({ command: command.trim(), args: args.split('\n').map(line => line.replace(/\r$/, '')).filter(line => line !== ''), auto, timeoutSeconds: Number(seconds) });
+    save({ command: command.trim(), args: args.split('\n').map(line => line.replace(/\r$/, '')).filter(line => line !== ''), ...(kind === 'check' ? { auto } : {}), timeoutSeconds: Number(seconds) });
   };
-  return html`<${Modal} title=${'Check for ' + project.name} onClose=${onClose} wide>
+  return html`<${Modal} title=${copy.title + project.name} onClose=${onClose} wide>
     <form onSubmit=${submit}>
       <div class="modal-body form">
-        <div class="notice notice-info check-warn"><${Icon} name="shield" size=${15} /><span>The check runs a program on this computer, in each session's folder, with your user's permissions and no sandbox. It is the same for every candidate, and an agent cannot change it.</span></div>
+        <div class="notice notice-info check-warn"><${Icon} name="shield" size=${15} /><span>${copy.warn}</span></div>
         <label>Program<input class="input mono" value=${command} onInput=${event => setCommand(event.target.value)} placeholder="npm" required maxlength="500" />
           <span class="hint">A program name such as <code>npm</code> or <code>node</code>, or a full path. Do not put arguments here.</span></label>
-        <label>Arguments, one per line<textarea class="input mono" rows="4" value=${args} onInput=${event => setArgs(event.target.value)} placeholder=${'test\n--silent'} spellcheck="false"></textarea>
-          <span class="hint">Each line is passed as one argument, exactly as written. There is no shell, so quotes, <code>&&</code> and <code>|</code> have no special meaning. Blank lines are ignored. On Windows, a <code>.cmd</code> or <code>.bat</code> program cannot take an argument containing <code>" % ! ^ & | < ></code>.</span></label>
-        <label class="check"><input type="checkbox" checked=${auto} onChange=${event => setAuto(event.target.checked)} />
-          <span>Run it automatically when an agent finishes a turn without errors</span></label>
-        <span class="hint">Off, you start the check yourself for each candidate. On, the check runs code the agent has just written without asking you first, in every permission mode.</span>
+        <label>Arguments, one per line<textarea class="input mono" rows="4" value=${args} onInput=${event => setArgs(event.target.value)} placeholder=${copy.args} spellcheck="false"></textarea>
+          <span class="hint">Each line is passed as one argument, exactly as written. There is no shell, so quotes, <code>&&</code> and <code>|</code> have no special meaning. Blank lines are ignored. On Windows, a <code>.cmd</code> or <code>.bat</code> program cannot take an argument containing <code>${'" % ! ^ & | < >'}</code>.</span></label>
+        ${kind === 'check' ? html`<label class="check"><input type="checkbox" checked=${auto} onChange=${event => setAuto(event.target.checked)} />
+            <span>Run it automatically when an agent finishes a turn without errors</span></label>
+          <span class="hint">Off, you start the check yourself for each candidate. On, the check runs code the agent has just written without asking you first, in every permission mode.</span>`
+          : html`<span class="hint">It runs once for each new session that gets its own worktree, hand-offs included, and the first message waits for it. If it fails or runs out of time, the session says so and waits for you. Sessions that work in the project folder directly are not set up.</span>`}
         <label>Time limit in seconds<input class="input mono" type="number" min="1" max="7200" step="1" value=${seconds} onInput=${event => setSeconds(event.target.value)} />
-          <span class="hint">The check is stopped after this long. Between 1 and 7200.</span></label>
+          <span class="hint">${copy.limit}</span></label>
       </div>
       <footer>
-        ${current && html`<${Button} kind="ghost-danger" disabled=${busy} onClick=${() => save(null)}>Remove the check<//>`}<span class="spacer" />
+        ${current && html`<${Button} kind="ghost-danger" disabled=${busy} onClick=${() => save(null)}>${copy.remove}<//>`}<span class="spacer" />
         <${Button} onClick=${onClose}>Cancel<//><${Button} type="submit" kind="primary" busy=${busy}>Save<//>
       </footer>
     </form>
   <//>`;
 }
+export const CheckSettings = props => html`<${ProgramSettings} kind="check" ...${props} />`;
+export const SetupSettings = props => html`<${ProgramSettings} kind="setup" ...${props} />`;

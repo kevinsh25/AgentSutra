@@ -172,7 +172,7 @@ See the [client guide](CLIENT_INSTALLATION_GUIDE.md) for manifest details. The a
 ## Project
 
 - [Roadmap](ROADMAP.md) and [release notes](CHANGELOG.md)
-- Guides: [checks, picks and hand-offs](docs/compare.md), [dashboard](docs/dashboard.md), [models and keys](docs/models.md), [desktop app](docs/desktop.md) and [Studio](docs/studio.md)
+- Guides: [checks, picks and hand-offs](docs/compare.md), [setup commands](docs/setup.md), [dashboard](docs/dashboard.md), [models and keys](docs/models.md), [desktop app](docs/desktop.md) and [Studio](docs/studio.md)
 - [Contributing](CONTRIBUTING.md): the whole test suite runs offline with `npm test`
 - [Third-party notices](THIRD_PARTY_NOTICES.md) for the two small libraries bundled with the web interface
 
