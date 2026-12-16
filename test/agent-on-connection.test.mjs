@@ -297,7 +297,11 @@ test('a connection that is not on this computer leaves the proxy settings as the
   const base = { HTTPS_PROXY: 'http://p:1', NO_PROXY: 'a' };
   assert.equal(childEnv('claude', ctx, {}, { base, host: 'api.example.com' }).NO_PROXY, 'a');
   assert.equal(childEnv('claude', ctx, {}, { base, host: '[::1]' }).NO_PROXY, 'a,::1');
-  assert.equal(childEnv('claude', ctx, {}, { base, host: '127.0.0.1' }).no_proxy, 'a,127.0.0.1');
+  // The lower-case twin is written only where names are case sensitive: on Windows it is the same variable.
+  assert.equal(childEnv('claude', ctx, {}, { base, host: '127.0.0.1', platform: 'linux' }).no_proxy, 'a,127.0.0.1');
+  const windows = childEnv('claude', ctx, {}, { base, host: '127.0.0.1', platform: 'win32' });
+  assert.equal(windows.NO_PROXY, 'a,127.0.0.1');
+  assert.ok(!('no_proxy' in windows));
 });
 
 test('on Windows, variable names are compared without regard to case', () => {
@@ -329,7 +333,7 @@ test('Codex keeps the key out of what commands see and out of its own snapshot, 
   }
   const snapshot = readFileSync(join(kit.logs.codex + '.codexhome', 'shell_snapshots', 'snapshot.sh'), 'utf8');
   assert.ok(!snapshot.includes('AGENTSUTRA_MODEL_KEY') && !snapshot.includes(KEY_A));
-  assert.ok(snapshot.includes('export PATH='), 'the rest of the environment is still there');
+  assert.match(snapshot, /^export PATH=/im, 'the rest of the environment is still there');   // the variable is spelled Path on Windows
   await assertNoKey(kit, first, KEY_A);
 });
 

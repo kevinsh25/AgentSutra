@@ -174,7 +174,9 @@ export function createToolbox({ cwd, home }) {
       return new Promise(resolveRun => {
         const windows = process.platform === 'win32';
         const child = windows
-          ? spawn(commandShell(), ['/d', '/s', '/c', command], { cwd, windowsHide: true, windowsVerbatimArguments: true })
+          // With /s, cmd.exe removes the first and the last quote of what follows /c. The outer pair is there to be
+          // removed, so a command that itself starts and ends with a quote arrives whole.
+          ? spawn(commandShell(), ['/d', '/s', '/c', '"' + command + '"'], { cwd, windowsHide: true, windowsVerbatimArguments: true })
           : spawn('/bin/sh', ['-c', command], { cwd, detached: true });
         running.add(child);
         let output = '', done = false;
