@@ -1,4 +1,5 @@
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, readdirSync, realpathSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, readdirSync, readlinkSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { describeTool } from './providers/claude.mjs';
@@ -53,7 +54,7 @@ function candidates(agent, root) {
       if (!folder.isDirectory()) continue;   // a link to a folder is not one
       for (const file of names(join(root, folder.name))) {
         const match = file.isFile() && /^(.+)\.jsonl$/.exec(file.name);
-        if (match && ID.test(match[1])) found.push({ id: match[1], path: join(root, folder.name, file.name), folder: folder.name });
+        if (match && ID.test(match[1])) found.push({ id: match[1], path: join(root, folder.name, file.name), folder: folder.name, rel: folder.name + '/' + file.name });
       }
     }
     return found;
@@ -62,23 +63,41 @@ function candidates(agent, root) {
   for (const year of numbered(root, 4)) for (const month of numbered(join(root, year.name), 2)) for (const day of numbered(join(root, year.name, month.name), 2)) {
     for (const file of names(join(root, year.name, month.name, day.name))) {
       const match = file.isFile() && /^rollout-.*?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i.exec(file.name);
-      if (match) found.push({ id: match[1].toLowerCase(), path: join(root, year.name, month.name, day.name, file.name), folder: '' });
+      if (match) found.push({ id: match[1].toLowerCase(), path: join(root, year.name, month.name, day.name, file.name), folder: '', rel: [year.name, month.name, day.name, file.name].join('/') });
     }
   }
   return found;
 }
 
+// A conversation is identified by the folder it is in plus its id, as one opaque key. The key is made from names found on disk
+// now and is only ever compared with the keys of a fresh listing; it is never decoded and never part of a path.
+export const keyOf = (agent, entry) => 'k_' + createHash('sha256').update(agent + '\0' + entry.rel).digest('hex').slice(0, 24);
+
 // Opens one file of the data folder for reading and returns what is needed to read it, or null when it must not be read.
-export function openFile(path, root) {
+// A file with a second name (a hard link) is refused: it can be a file from outside the folder under a name inside it. Once it is
+// open, the descriptor is compared with a fresh look at the listed path (same device and inode, still no link, still inside the
+// folder), so a name that was swapped between the check and the open is not read. The same pattern as core/files.mjs.
+export function openFile(path, root, { afterOpen } = {}) {
   let fd;
   try {
     if (lstatSync(path).isSymbolicLink()) return null;
     const real = realpathSync.native(path);
     if (!inside(root, real)) return null;
     fd = openSync(real, constants.O_RDONLY | NONBLOCK | (constants.O_NOFOLLOW ?? 0));
-    const stat = fstatSync(fd);
-    if (!stat.isFile()) { closeSync(fd); return null; }   // a pipe or a device: refused, not waited for
-    return { fd, size: stat.size, mtimeMs: stat.mtimeMs };
+    afterOpen?.();   // for a test: the name is swapped here, between the open and the comparison below
+    const stat = fstatSync(fd, { bigint: true });
+    let ok = stat.isFile() && stat.nlink <= 1n;   // a pipe or a device is refused, not waited for
+    if (ok) {
+      const now = lstatSync(path, { bigint: true });
+      ok = !now.isSymbolicLink() && now.dev === stat.dev && now.ino === stat.ino && realpathSync.native(path) === real && inside(root, real);
+    }
+    if (ok && process.platform === 'linux') {
+      let actual = null;
+      try { actual = readlinkSync('/proc/self/fd/' + fd); } catch { /* not available */ }
+      if (actual && actual.startsWith('/')) ok = inside(root, actual.replace(/ \(deleted\)$/, ''));
+    }
+    if (!ok) { closeSync(fd); return null; }
+    return { fd, size: Number(stat.size), mtimeMs: Number(stat.mtimeMs) };
   } catch {
     if (fd !== undefined) try { closeSync(fd); } catch { /* closed */ }
     return null;
@@ -109,6 +128,35 @@ const text = value => typeof value === 'string' ? value : '';
 const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f​-‏‪-‮⁦-⁩﻿]/g;
 const plain = value => text(value).replace(CONTROL, '');
 const tagless = value => plain(value).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+
+// Tool input from a file is kept to a small depth and size: a few levels, 30 entries each, strings clipped. What is deeper is
+// replaced by a marker and counted, so a nested file cannot make a record that later code fails to walk.
+export const DEPTH = 6;
+const DEEP = '[nested too deeply]';
+function cleanValue(value, depth, cut, max = 8000) {
+  if (typeof value === 'string') return clip(plain(value), max);
+  if (value === null || typeof value !== 'object') return value;
+  if (depth >= DEPTH) { cut.count++; return DEEP; }
+  if (Array.isArray(value)) return value.slice(0, 30).map(entry => cleanValue(entry, depth + 1, cut, max));
+  const out = {};
+  for (const [name, entry] of Object.entries(value).slice(0, 30)) out[clip(plain(name), 120)] = cleanValue(entry, depth + 1, cut, max);
+  return out;
+}
+
+// What a tool call looks like in the transcript. The input is cleaned first and describeTool (written for live input) never sees
+// the raw one; its titles, details and diffs get the same control-character stripping as every other text.
+function describeClean(name, rawInput, cwd, cut) {
+  const input = rawInput && typeof rawInput === 'object' && !Array.isArray(rawInput) ? cleanValue(rawInput, 0, cut, 60000) : {};
+  let made;
+  try { made = describeTool(name, input, cwd); } catch { made = { kind: 'other', title: name }; }
+  const line = (value, max) => clip(plain(typeof value === 'string' ? value : value == null ? '' : JSON.stringify(value)), max);
+  const out = { kind: made.kind, title: line(made.title, 400) };
+  if (made.detail !== undefined && made.detail !== null) out.detail = line(made.detail, 400);
+  if (Array.isArray(made.diffs)) out.diffs = made.diffs.map(diff => ({ path: line(diff.path, 400), oldText: line(diff.oldText, 60000), newText: line(diff.newText, 60000) }));
+  const shown = {};
+  for (const [key, value] of Object.entries(input).slice(0, 30)) shown[key] = typeof value === 'string' ? clip(value, 8000) : value;
+  return { ...out, input: shown };
+}
 
 // ---- Claude Code -----------------------------------------------------------------------------------
 // One JSON object per line. Conversation records have type "user" or "assistant" and a message { role, content }, where content
@@ -148,6 +196,7 @@ function claudeItems(lines, ctx) {
   const items = [];
   const tools = new Map();   // tool_use id -> item
   const skip = new Counter();
+  const cut = { count: 0 };
   let cwd = '', model = '', cost = null, title = '', n = 0;
   const add = item => { if (items.length >= LIMITS.items) { skip.add('beyond the ' + LIMITS.items + ' items that are shown'); return null; } items.push({ id: 'imp_' + ++n, ...item }); return items.at(-1); };
   for (const line of lines) {
@@ -196,16 +245,13 @@ function claudeItems(lines, ctx) {
       else if (block?.type === 'thinking') { if (text(block.thinking).trim()) add({ type: 'thinking', text: clip(plain(block.thinking), LIMITS.text), streaming: false, ts: when }); }
       else if (block?.type === 'tool_use') {
         if (typeof block.name !== 'string' || typeof block.id !== 'string') { skip.add('tool calls that could not be read'); continue; }
-        const input = block.input && typeof block.input === 'object' ? block.input : {};
-        const shownInput = {};
-        for (const [name, value] of Object.entries(input).slice(0, 30)) shownInput[name] = typeof value === 'string' ? clip(plain(value), 8000) : value;
-        const item = add({ type: 'tool', name: block.name.slice(0, 120), ...describeTool(block.name, input, ctx.cwd || cwd || ''), input: shownInput, status: 'cancelled', output: 'No result was recorded for this call.', ts: when });
+        const item = add({ type: 'tool', name: clip(plain(block.name), 120), ...describeClean(block.name, block.input, ctx.cwd || cwd || '', cut), status: 'cancelled', output: 'No result was recorded for this call.', ts: when });
         if (item) tools.set(block.id, item);
       } else if (block?.type === 'redacted_thinking') continue;
       else skip.add('content of an unknown kind');
     }
   }
-  return { items, skipped: skip, cwd, model, cost, title: tagless(title) };
+  return { items, skipped: skip, cwd, model, cost, title: tagless(title), cut: cut.count };
 }
 
 function claudeResult(content) {
@@ -261,6 +307,7 @@ function codexItems(lines, ctx) {
   const items = [];
   const calls = new Map();
   const skip = new Counter();
+  const cut = { count: 0 };
   let cwd = '', id = '', n = 0;
   const add = item => { if (items.length >= LIMITS.items) { skip.add('beyond the ' + LIMITS.items + ' items that are shown'); return null; } items.push({ id: 'imp_' + ++n, ...item }); return items.at(-1); };
   const call = (callId, item) => { const made = add(item); if (made && typeof callId === 'string') calls.set(callId, made); };
@@ -295,7 +342,7 @@ function codexItems(lines, ctx) {
         break;
       }
       case 'function_call': case 'custom_tool_call': {
-        const name = text(item.name).slice(0, 120) || 'tool';
+        const name = plain(item.name).slice(0, 120) || 'tool';
         let args = item.type === 'function_call' ? parse(text(item.arguments)) : null;
         const raw = item.type === 'custom_tool_call' ? plain(item.input) : '';
         if (item.type === 'function_call' && !args) args = {};
@@ -306,8 +353,7 @@ function codexItems(lines, ctx) {
           const patch = plain(raw || text(args?.input) || codexCommand(args?.command)), files = [...patch.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm)].map(match => match[1].trim()).slice(0, 50);
           call(item.call_id, { type: 'tool', name, kind: 'edit', title: files.join(', ') || 'File changes', status: 'cancelled', output: 'No result was recorded for this call.', ts: when });
         } else {
-          const shown = {};
-          for (const [key, value] of Object.entries(args || {}).slice(0, 30)) shown[key] = typeof value === 'string' ? clip(plain(value), 8000) : value;
+          const shown = cleanValue(args || {}, 0, cut);
           if (raw) shown.input = clip(raw, 8000);
           call(item.call_id, { type: 'tool', name, kind: 'other', title: name, input: shown, status: 'cancelled', output: 'No result was recorded for this call.', ts: when });
         }
@@ -334,7 +380,7 @@ function codexItems(lines, ctx) {
       default: skip.add('records of an unknown kind');
     }
   }
-  return { items, skipped: skip, cwd, id, model: '', cost: null, title: '' };
+  return { items, skipped: skip, cwd, id, model: '', cost: null, title: '', cut: cut.count };
 }
 
 class Counter {
@@ -365,36 +411,45 @@ export function projectFor(projects, cwd) {
   return best;
 }
 
-export function listSessions({ agent, projects = [], project: wanted }) {
+export function listSessions({ agent, projects = [], project: wanted, keys = [] }) {
   if (!Object.hasOwn(AGENTS, agent)) throw new HttpError(400, 'Choose claude or codex.');
   const root = dataRoot(agent);
   if (!root) return { agent, sessions: [], total: 0, note: AGENTS[agent] + ' has no saved conversations on this computer.' };
+  // What is shown from a file is made as the import makes it: control and direction characters out, saved keys hidden.
+  const shown = value => redact(plain(value), ...keys);
   const files = [];
   for (const entry of candidates(agent, root)) {
     try { const stat = lstatSync(entry.path); if (stat.isFile()) files.push({ ...entry, mtimeMs: stat.mtimeMs }); } catch { /* gone meanwhile */ }
   }
   files.sort((a, b) => b.mtimeMs - a.mtimeMs);
   const sessions = [];
+  const unread = new Counter();
   let spent = 0, partial = false;
   for (const entry of files.slice(0, LIMITS.listFiles)) {
     if (spent >= LIMITS.listBytes) { partial = true; break; }
     const opened = openFile(entry.path, root);
-    if (!opened) continue;
-    let summary;
+    if (!opened) { unread.add('that are not plain files inside ' + AGENTS[agent] + '\'s own folder'); continue; }
+    let summary, more = false, complete = 0;
     try {
       const bytes = readHead(opened, LIMITS.head);
       spent += bytes.length;
-      const more = opened.size > bytes.length;
-      summary = (agent === 'claude' ? claudeSummary : codexSummary)(linesOf(bytes, more));
+      more = opened.size > bytes.length;
+      const lines = linesOf(bytes, more);
+      complete = lines.length;
+      summary = (agent === 'claude' ? claudeSummary : codexSummary)(lines);
       summary.more = more;
     } finally { closeSync(opened.fd); }
-    if (agent === 'codex' && summary.id && summary.id.toLowerCase() !== entry.id) { /* the name and the file disagree: the name is what a request is matched with */ }
     const folder = summary.cwd || '';
     const match = projectFor(projects, folder);
-    if (!summary.messages && !summary.prompt) continue;   // nothing to carry on from
+    if (!summary.messages && !summary.prompt) {   // nothing to carry on from
+      if (more && !complete) unread.add('whose first line is longer than ' + (LIMITS.head / 1048576) + ' MB');
+      else unread.add('with no messages in the part that was read');
+      continue;
+    }
+    const prompt = shown(summary.prompt);
     sessions.push({
-      id: entry.id, agent, prompt: summary.prompt.length > 160 ? summary.prompt.slice(0, 160) + '…' : summary.prompt || '(no prompt found)', title: summary.title || undefined,
-      time: Math.round(entry.mtimeMs), folder, messages: summary.messages, more: summary.more || undefined,
+      id: entry.id, key: keyOf(agent, entry), agent, prompt: prompt.length > 160 ? prompt.slice(0, 160) + '…' : prompt || '(no prompt found)', title: shown(summary.title) || undefined,
+      time: Math.round(entry.mtimeMs), folder: shown(folder), messages: summary.messages, more: summary.more || undefined,
       project: match?.id || null, forProject: wanted ? match?.id === wanted : undefined, size: opened.size,
       encodedOk: agent !== 'claude' || (!!folder && claudeEncode(folder) === entry.folder)
     });
@@ -403,15 +458,20 @@ export function listSessions({ agent, projects = [], project: wanted }) {
   const notes = [];
   if (files.length > LIMITS.listFiles) notes.push('Only the ' + LIMITS.listFiles + ' most recent of ' + files.length + ' conversations are listed.');
   if (partial) notes.push('The list stopped early to keep reading small. Older conversations are not shown.');
-  return { agent, sessions, total: files.length, note: notes.join(' ') || undefined };
+  if (unread.total) notes.push(unread.total + (unread.total === 1 ? ' conversation is' : ' conversations are') + ' not listed: ' + unread.list().map(entry => entry.count + ' ' + entry.reason).join(', ') + '.');
+  return { agent, sessions, total: files.length, unread: unread.total ? unread.list() : undefined, note: notes.join(' ') || undefined };
 }
 
 // Reads one conversation and converts it. `id` is matched against the files found; it is never used as a path.
-export function loadSession({ agent, id, keys = [] }) {
+// The conversation is named by `key` (from the list) or, for a caller that has only an id, by `id` when exactly one conversation has it.
+export function loadSession({ agent, id, key, keys = [] }) {
   if (!Object.hasOwn(AGENTS, agent)) throw new HttpError(400, 'Choose claude or codex.');
-  if (typeof id !== 'string' || !ID.test(id)) throw new HttpError(400, 'That is not a conversation id.');
+  if (key !== undefined && (typeof key !== 'string' || !/^k_[0-9a-f]{24}$/.test(key))) throw new HttpError(400, 'That is not a conversation key. Refresh the list and choose again.');
+  if (key === undefined && (typeof id !== 'string' || !ID.test(id))) throw new HttpError(400, 'That is not a conversation id.');
   const root = dataRoot(agent);
-  const entry = root && candidates(agent, root).find(candidate => candidate.id === (agent === 'codex' ? id.toLowerCase() : id));
+  const found = root ? candidates(agent, root).filter(candidate => key !== undefined ? keyOf(agent, candidate) === key : candidate.id === (agent === 'codex' ? id.toLowerCase() : id)) : [];
+  if (found.length > 1) throw new HttpError(409, 'More than one conversation has this id, in different folders. Choose it from the list, which tells them apart.');
+  const entry = found[0];
   if (!entry) throw new HttpError(404, 'That conversation was not found in ' + AGENTS[agent] + '\'s saved conversations. Refresh the list.');
   const opened = openFile(entry.path, root);
   if (!opened) throw new HttpError(409, 'That conversation cannot be read: it is not a plain file inside ' + AGENTS[agent] + '\'s own folder.');
@@ -427,13 +487,14 @@ export function loadSession({ agent, id, keys = [] }) {
   const ctx = { cwd: '' };
   const made = (agent === 'claude' ? claudeItems : codexItems)(lines, ctx);
   for (const { reason, count } of made.skipped.list()) for (let i = 0; i < count; i++) skipped.add(reason);
-  const scrub = value => typeof value === 'string' ? redact(value, ...keys) : Array.isArray(value) ? value.map(scrub) : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([name, inner]) => [name, scrub(inner)])) : value;
+  const scrub = (value, depth = 0) => typeof value === 'string' ? redact(value, ...keys) : depth > DEPTH + 4 ? DEEP : Array.isArray(value) ? value.map(inner => scrub(inner, depth + 1)) : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([name, inner]) => [name, scrub(inner, depth + 1)])) : value;
   const notes = [];
   if (cut) notes.push('The file is ' + (opened.size / 1048576).toFixed(1) + ' MB. Only the first ' + (LIMITS.fileBytes / 1048576) + ' MB were read, so the latest messages are not shown.');
+  if (made.cut) notes.push(made.cut + (made.cut === 1 ? ' part' : ' parts') + ' of tool input nested too deeply to show ' + (made.cut === 1 ? 'was' : 'were') + ' replaced by "' + DEEP + '".');
   if (made.items.some(item => item.text?.length >= LIMITS.text || item.output?.length >= LIMITS.output)) notes.push('Some long messages or tool outputs were cut.');
   return {
-    agent, id: entry.id, folder: entry.folder, cwd: made.cwd, items: made.items.map(scrub), notShown: skipped.total, reasons: skipped.list(), notes,
-    model: made.model, cost: made.cost, title: scrub(made.title || titleFrom(made.items.find(item => item.type === 'user')?.text || '')),
+    agent, id: entry.id, key: keyOf(agent, entry), folder: entry.folder, cwd: made.cwd, items: made.items.map(scrub), notShown: skipped.total, reasons: skipped.list(), notes,
+    model: made.model, cost: Number.isFinite(made.cost) && made.cost >= 0 && made.cost < 1e6 ? made.cost : null, title: scrub(made.title || titleFrom(made.items.find(item => item.type === 'user')?.text || '')),
     encodedOk: agent !== 'claude' || (!!made.cwd && claudeEncode(made.cwd) === entry.folder)
   };
 }

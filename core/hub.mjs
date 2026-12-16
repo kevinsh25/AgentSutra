@@ -11,7 +11,7 @@ import * as git from './git.mjs';
 import { enabledServers } from './mcp.mjs';
 import { applyPatch, patchName, sha256, snapshotPatch } from './patch.mjs';
 import { createPublish, PUBLISHING } from './publish.mjs';
-import { createPull } from './pull.mjs';
+import { createPull, quotesOthers } from './pull.mjs';
 import { createPullWrite } from './pull-write.mjs';
 import { liveSecrets, redact, redactDeep } from './secrets.mjs';
 import { createTerminals } from './terminal.mjs';
@@ -273,7 +273,7 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     session.busy = false;
     for (const entry of stranded.reverse()) {
       if (session.stopping) upsert(session, { id: entry.id, queued: false, steering: false, dropped: true });
-      else { upsert(session, { id: entry.id, queued: true, steering: false }); session.queue.unshift(entry); }
+      else { upsert(session, { id: entry.id, queued: true, steering: false, notDelivered: true }); session.queue.unshift(entry); }   // the agent ended before it read this
     }
     if (redirect) place(session, redirect.id, { redirecting: false, steered: 'restart' });
     const next = redirect || (session.stopping ? null : session.queue.shift());
@@ -349,6 +349,7 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     if (session.restoring) throw new HttpError(409, 'Files are being restored. Send the message in a moment.');
     const itemId = newId('u_');
     const extra = files.length ? { attachments: files } : {};
+    typed = typed && !quotesOthers(text);   // text that quotes other people is never the person's own words, whatever the caller says
     if (session.busy) {
       upsert(session, { id: itemId, type: 'user', text, queued: true, ...(typed ? { typed: true } : {}), ...extra });
       session.queue.push({ id: itemId, text, files, typed });
@@ -394,12 +395,13 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     if (meta.closed) throw new HttpError(409, 'This session is closed because its worktree was removed.');
     leaving(session);
     publishing(session);
+    if (!session.busy) throw new HttpError(409, 'The agent is not working, so there is nothing to interrupt. A message you sent while it worked has been sent by now.');
+    if (session.redirect) throw new HttpError(409, 'The turn is already being stopped to send another message.');
+    if (session.stopping) throw new HttpError(409, 'The agent is being stopped. Send the message again once it has stopped.');
     const index = session.queue.findIndex(entry => entry.id === messageId);
     if (index < 0) throw new HttpError(409, 'That message is not waiting any more. It was already sent, or the turn ended and it went out by itself.');
     const entry = session.queue[index];
     if (!entry.typed) throw new HttpError(403, 'Only a message you typed in this session\'s message box can be sent now.');
-    if (!session.busy) throw new HttpError(409, 'The agent is not working, so there is nothing to interrupt.');
-    if (session.redirect) throw new HttpError(409, 'The turn is already being stopped to send another message.');
     session.queue.splice(index, 1);   // before anything is awaited, so a second click finds nothing
     if (providers.get(meta.provider)?.steer === 'inject' && typeof session.driver?.steer === 'function') {
       session.steering.set(entry.id, entry);   // before the call: a driver may report the message as read at once

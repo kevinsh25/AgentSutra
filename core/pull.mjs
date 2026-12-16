@@ -117,6 +117,10 @@ function render(pull, stale, items, left) {
   return out.join('\n');
 }
 
+// Text that carries other people's words is marked by the BEGIN and END lines above (and by externalBlock in core/triggers.mjs,
+// which writes "=== BEGIN EXTERNAL MATERIAL"). A message holding such a line is never treated as the person's own typing.
+export const quotesOthers = text => typeof text === 'string' && /^\s*=== (BEGIN|END) [A-Z ]*MATERIAL\b/m.test(text);
+
 // A message for the agent. Everything from the pull request is quoted, line by line, so that nothing in it can
 // pass for the person's own words or close the quoted part early.
 export function feedbackText(pull, stale) {

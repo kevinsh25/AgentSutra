@@ -50,10 +50,11 @@ export async function probeAppServer(path, args = []) {
 }
 
 // How a message reaches an agent that is already working ("Send now"). Decided here, from the kind of driver, and never from
-// anything the agent says: 'inject' means the driver can hand the message to the running turn (Sutra reads it at its next step,
-// Claude Code through its streaming input); 'restart' means the turn is stopped and the message is sent as the next one.
+// anything the agent says: 'inject' means the driver can hand the message to the running turn (Sutra reads it at its next step);
+// 'restart' means the turn is stopped and the message is sent as the next one. Claude Code is 'restart': a second message on its
+// streaming input mid-turn has not been checked against the real program, and how many results it would answer with is unknown.
 // Codex's app-server has a steering request in newer versions, but nothing in the protocol this driver speaks (or its stand-in) shows it.
-export const steerOf = definition => definition.kind === 'sutra' || definition.kind === 'claude' ? 'inject' : 'restart';
+export const steerOf = definition => definition.kind === 'sutra' ? 'inject' : 'restart';
 
 const OPEN = { claude: openClaude, codex: openCodex, acp: openAcp, sutra: openSutra };
 

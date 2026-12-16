@@ -145,13 +145,13 @@ function Permission({ item, sessionId }) {
 }
 
 // "Send now" on a message that waits in the queue. What the button says depends on how this agent can be reached while it works
-// (`steer` is decided in core/providers/index.mjs): 'inject' agents read the message at their next step; the others are stopped first.
+// (`steer` is decided in core/providers/index.mjs): 'inject' agents (Sutra) read the message at their next step; the others are stopped first.
 const STEER = {
   inject: { label: 'Send now', hint: 'The agent reads this message at its next step. Nothing it is doing is cut off.' },
   restart: { label: 'Stop and send', hint: 'Stops what the agent is doing now, then sends this message. The step in progress is abandoned.' }
 };
 // A paired device is not told the agent's setup, only its kind: from that it is the same answer as core/providers/index.mjs gives.
-export const steerOf = provider => provider?.steer || (provider?.kind === 'sutra' || provider?.kind === 'claude' ? 'inject' : 'restart');
+export const steerOf = provider => provider?.steer || (provider?.kind === 'sutra' ? 'inject' : 'restart');
 export function steerNow(sessionId, messageId) {
   return attempt(() => api('POST', 'sessions/' + sessionId + '/queue/' + messageId + '/now', {}));
 }
@@ -175,6 +175,7 @@ class Item extends Component {
         ${item.steering && html`<span class="muted small">Handed to the agent. It reads this at its next step; the turn goes on.</span>`}
         ${item.redirecting && html`<span class="muted small">Stopping the agent, then sending this.</span>`}
         ${item.steered === 'inject' && html`<span class="muted small">Sent while the agent was working. It read this at the step above.</span>`}
+        ${item.notDelivered && !item.dropped && html`<span class="muted small">Not delivered: the agent ended its turn before it read this, so it was sent as the next message.</span>`}
         ${item.steered === 'restart' && html`<span class="muted small">Sent after stopping the agent.</span>`}
         ${item.dropped && html`<span class="muted small">Not sent: the turn was stopped</span>`}
         ${(item.checkpoint || item.checkpointNote) && html`<${TurnActions} item=${item} sessionId=${sessionId} />`}</div>`;
@@ -192,7 +193,8 @@ class Item extends Component {
 
 export function Transcript({ items, session, compact }) {
   const ref = useRef();
-  const steer = useStore(state => steerOf(state.providers.find(entry => entry.id === session.provider)));
+  // A paired device cannot send a message now (the server refuses it), so it is not offered one.
+  const steer = useStore(state => state.remote?.device ? null : steerOf(state.providers.find(entry => entry.id === session.provider)));
   const pinned = useRef(true);
   const onScroll = () => {
     const el = ref.current;

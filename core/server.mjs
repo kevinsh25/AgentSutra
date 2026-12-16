@@ -228,7 +228,7 @@ async function run({ port = 4517, host = '127.0.0.1', demo = false, token = rand
       case 'GET sessions/:id': return json(response, 200, shown(hub.session(id)));
       case 'PATCH sessions/:id': return json(response, 200, shown(hub.updateSession(id, body)));
       case 'DELETE sessions/:id': await hub.deleteSession(id); return json(response, 200, { ok: true });
-      case 'POST sessions/:id/messages': return json(response, 202, shown(hub.send(id, body.text, body.attachments, { typed: true })));
+      case 'POST sessions/:id/messages': return json(response, 202, shown(hub.send(id, body.text, body.attachments, { typed: !body.origin })));
       case 'POST sessions/:id/queue/:id/now': return json(response, 200, shown(await hub.steer(id, sub)));
       case 'POST sessions/:id/interrupt': return json(response, 200, shown(await hub.interrupt(id)));
       case 'GET sessions/:id/diff': return json(response, 200, await hub.diff(id));

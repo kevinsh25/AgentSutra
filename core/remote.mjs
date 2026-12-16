@@ -51,8 +51,6 @@ export const DEVICE_ROUTES = {
   'PATCH sessions/:id': body => Object.keys(body).length === 1 && body.unread === false,
   'POST sessions/:id/messages': true,
   'POST sessions/:id/interrupt': true,
-  // "Send now" on a message that is already queued: the same text a device may send, and the same stop it may ask for, in one step.
-  'POST sessions/:id/queue/:id/now': true,
   'POST sessions/:id/permissions/:id': true,   // "always" from a device is answered as a plain "allow": see deviceDecision
   'GET sessions/:id/attachments/:id': true     // pictures and files already shown in a conversation the device can read
 };

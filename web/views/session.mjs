@@ -126,7 +126,7 @@ export function SessionView({ id }) {
         ${session.closed ? html`<div class="notice notice-info">This session is closed because its worktree was removed. The transcript is kept for reference.</div>`
           : html`<${Composer} autofocus busy=${working} placeholder=${working ? 'Add a follow-up; it is sent when the agent finishes. Ctrl or Cmd+Enter sends it now…' : 'Reply to ' + provider.label + '…'}
               attach=${provider.kind === 'sutra' ? { sessionId: id } : { unsupported: provider.label }}
-              onSend=${(text, attachments) => sendMessage(id, text, attachments)} onSendNow=${(text, attachments) => sendNow(id, text, attachments)}
+              onSend=${(text, attachments) => sendMessage(id, text, attachments)} onSendNow=${device ? undefined : (text, attachments) => sendNow(id, text, attachments)}
               sendNowLabel=${steerOf(provider) === 'inject' ? 'Send now' : 'Stop and send'} onStop=${() => interruptSession(id)}>
             <${ModeSelect} value=${session.mode} onChange=${mode => setSessionMode(id, mode)} />
             <input class="input input-sm mono" list=${'models-' + id} placeholder="Model (default)" defaultValue=${session.model} key=${session.model}
