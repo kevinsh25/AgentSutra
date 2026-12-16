@@ -1,0 +1,13 @@
+{
+  "name": "add-feature",
+  "title": "Add a small feature whose tests are already written",
+  "kind": "feature",
+  "prompt": "test/text.test.mjs already describes a function `truncate(text, max, suffix = '…')` that src/text.mjs does not have yet. Implement it in src/text.mjs so that `node --test` passes. Do not change the tests.",
+  "check": { "command": "node", "args": ["--test"] },
+  "acceptance": [
+    "`node --test` exits with code 0.",
+    "The files under test/ are not changed.",
+    "capitalize still works as before."
+  ],
+  "timeLimitSeconds": 600
+}

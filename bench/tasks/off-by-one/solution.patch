@@ -1,0 +1,12 @@
+diff --git a/src/paginate.mjs b/src/paginate.mjs
+index ae44e5a..da0c7ba 100644
+--- a/src/paginate.mjs
++++ b/src/paginate.mjs
+@@ -1,6 +1,6 @@
+ // Pages are numbered from 1. paginate(items, 1, 10) is the first ten items.
+ export function paginate(items, page, perPage) {
+-  const start = page * perPage;
++  const start = (page - 1) * perPage;
+   return items.slice(start, start + perPage);
+ }
+ 

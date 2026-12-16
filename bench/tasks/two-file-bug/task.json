@@ -1,0 +1,13 @@
+{
+  "name": "two-file-bug",
+  "title": "Fix a bug that spans two files",
+  "kind": "bug fix",
+  "prompt": "Orders are supposed to be all or nothing, but placing an order that cannot be filled still takes stock, and stock can go below zero. Find the cause and fix it so that `node --test` passes. Do not change the tests.",
+  "check": { "command": "node", "args": ["--test"] },
+  "acceptance": [
+    "`node --test` exits with code 0.",
+    "The files under test/ are not changed.",
+    "A failed order leaves the stock object exactly as it was, and stock never goes negative."
+  ],
+  "timeLimitSeconds": 900
+}
