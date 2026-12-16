@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { accessSync, constants, mkdirSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, mkdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 
 export const VERSION = '2.0.0-alpha.1';
@@ -19,8 +19,13 @@ export function clip(value, max = 20000) {
 export function writeAtomic(path, text, mode = 0o600) {
   mkdirSync(dirname(path), { recursive: true });
   const temp = path + '.' + randomBytes(4).toString('hex') + '.tmp';
-  writeFileSync(temp, text, { mode });
-  renameSync(temp, path);
+  try {
+    writeFileSync(temp, text, { mode });
+    renameSync(temp, path);
+  } catch (error) {
+    try { rmSync(temp, { force: true }); } catch { /* nothing to remove */ }
+    throw error;
+  }
 }
 
 export function isDirectory(path) {

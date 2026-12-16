@@ -21,7 +21,7 @@ import { createRemote, deviceDecision, eventForDevice } from './remote.mjs';
 import { sessionRoutes } from './routes/sessions.mjs';
 import { reviewRoutes } from './routes/review.mjs';
 import { createScheduler } from './scheduler.mjs';
-import { removeInstance, writeInstance } from './service.mjs';
+import { EXIT_IN_USE, removeInstance, takeLock, writeInstance } from './service.mjs';
 import { createStore } from './store.mjs';
 import { parseLimits } from './usage.mjs';
 import { HttpError, VERSION, isDirectory, record } from './util.mjs';
@@ -34,8 +34,14 @@ const COOKIE = 'agentsutra_session';
 // The app can run commands as the user, so every request must prove it comes
 // from the browser tab this process opened: a local Host, a same-origin
 // request, and the secret token handed over in the launch URL.
-export async function startServer({ port = 4517, host = '127.0.0.1', home, demo = false, token = randomBytes(24).toString('base64url'), remote: remoteSettings, recheckMs, tunnelPort } = {}) {
-  const store = createStore(home);
+// One server per data folder: the folder is locked before anything else starts (see takeLock in core/service.mjs).
+export async function startServer(options = {}) {
+  const store = createStore(options.home);
+  const lock = takeLock(store.root);
+  try { return await run(options, store, lock); } catch (error) { lock.release(); throw error; }
+}
+
+async function run({ port = 4517, host = '127.0.0.1', demo = false, token = randomBytes(24).toString('base64url'), remote: remoteSettings, recheckMs, tunnelPort, allowSharedHome = false }, store, lock) {
   // Off unless asked for (see core/remote.mjs). With it off, none of the code below behaves differently.
   const remote = remoteSettings ? createRemote({ root: store.root, recheckMs, ...remoteSettings }) : null;
   if (remote?.publicHost && !['127.0.0.1', 'localhost', '::1'].includes(host)) throw new Error('With a public host the app listens on this computer only.');
@@ -336,29 +342,42 @@ export async function startServer({ port = 4517, host = '127.0.0.1', home, demo 
       });
     } catch (error) {
       server.close();
-      throw error.code === 'EADDRINUSE' ? Object.assign(new Error('Port ' + wanted + ', for the tunnel, cannot be used. Choose another with --tunnel-port.'), { code: 'EADDRINUSE', tunnel: true }) : error;
+      throw error.code === 'EADDRINUSE' ? Object.assign(new Error('Port ' + wanted + ', for the tunnel, cannot be used. Choose another with --tunnel-port.'), { code: 'EADDRINUSE', tunnel: true, exitCode: EXIT_IN_USE }) : error;
     }
   }
   remote?.listening(address.port, tunnel?.address().port);
   const shown = host === '::1' ? '[::1]' : host === '0.0.0.0' ? '127.0.0.1' : host;
+  try {
+    writeInstance(store.root, { port: address.port, token, scheme: remote?.tls ? 'https' : 'http', host, allowSharedHome });   // for `agentsutra link`: a secret, see core/service.mjs
+  } catch (error) {
+    // Without that file nobody can find the link, so a server that runs on is worse than one that does not start.
+    clearInterval(beat);
+    remote?.close();
+    server.closeAllConnections?.(); tunnel?.closeAllConnections?.();
+    await Promise.all([new Promise(done => server.close(done)), tunnel && new Promise(done => tunnel.close(done))]);
+    await hub.shutdown();
+    store.flush();
+    throw new Error('Could not write ' + store.root + '/instance.json, which `agentsutra link` needs: ' + error.message);
+  }
   scheduler.start();
-  writeInstance(store.root, { port: address.port, token, scheme: remote?.tls ? 'https' : 'http', host });   // for `agentsutra link`: a secret, see core/service.mjs
   return {
     url: (remote?.tls ? 'https://localhost' : 'http://' + shown) + ':' + address.port + '/?token=' + token,
     port: address.port, tunnelPort: tunnel?.address().port, token, hub, store, providers, scheduler, remote,
     async close() {
-      clearInterval(beat);
-      removeInstance(store.root, token);
-      remote?.close();
-      scheduler.stop();
-      const agentsGone = hub.shutdown();
-      store.flush();
-      for (const stream of streams) stream.end();
-      server.closeAllConnections?.();
-      tunnel?.closeAllConnections?.();
-      await Promise.all([new Promise(done => server.close(done)), tunnel && new Promise(done => tunnel.close(done))]);
-      await agentsGone;
-      store.flush();
+      try {
+        clearInterval(beat);
+        removeInstance(store.root, token);
+        remote?.close();
+        scheduler.stop();
+        const agentsGone = hub.shutdown();
+        store.flush();
+        for (const stream of streams) stream.end();
+        server.closeAllConnections?.();
+        tunnel?.closeAllConnections?.();
+        await Promise.all([new Promise(done => server.close(done)), tunnel && new Promise(done => tunnel.close(done))]);
+        await agentsGone;
+        store.flush();
+      } finally { lock.release(); }   // last, so a new start cannot overlap with our final writes
     }
   };
 }
