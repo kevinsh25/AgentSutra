@@ -1,5 +1,34 @@
 # Changelog
 
+## 2.0.0-alpha.1 — unreleased
+
+AgentSutra becomes an app for running coding agents, not only a manager for their MCP servers.
+
+### Added
+
+- `agentsutra ui`: a local web app that runs Claude Code, Codex, Gemini CLI, opencode, Goose, Hermes and any Agent Client Protocol agent from one window, with streaming transcripts, plans, tool output, Stop and queued follow-ups.
+- Comparison runs: one prompt to several agents, each in its own Git worktree, shown side by side.
+- Worktree isolation per session, with a changes panel to review diffs, commit, merge and discard.
+- Four permission modes mapped onto each agent, with approvals that show the proposed edit as a diff.
+- MCP servers from one manifest, shared with every agent session through the existing launcher.
+- Automations that start a session on an interval or at a daily time.
+- Sutra, a built-in agent for the Claude API or any OpenAI-compatible endpoint, with file, search and shell tools, MCP tools, memory and skills.
+- Model connections under **Models**: a catalogue of about fifty services (model makers, gateways, hosted open models, cloud platforms, Chinese services and local servers), each usable with your own key as its own agent. Keys can be saved in `secrets.json` with owner-only permissions or read from an environment variable.
+- A project dashboard: sessions grouped by what is running, what needs approval and what is ready to review, with the disk space each worktree uses and cleanup for merged worktrees and leftover folders.
+- A desktop app (`desktop/`, Electron) with a tray item, an approval badge, single-instance handling and unsigned installers for macOS, Windows and Linux built by a manual workflow.
+- An installable web app manifest, and opt-in notifications when a session needs approval or finishes in the background.
+- An offline demo agent (`--demo`) and an offline test suite covering the server, the agent drivers and the built-in agent.
+
+### Changed
+
+- `package.json` names the project and its `start`, `demo` and `test` scripts. There are still no dependencies.
+- The MCP manifest commands are unchanged. The Studio task board from 1.2.0-beta.1 is still started with `agentsutra studio` and is separate from the app.
+- In the desktop app, exported MCP settings tell the launcher to run as Node, for all ten export targets.
+
+### Known limitations
+
+No model service in the catalogue has been called live. The desktop installers are unsigned, and only the Linux builds have been run. Only Claude Code has been run end to end against the real tool. Codex and the built-in agent are tested against stand-ins, and the other presets are untested. See the README for the full list.
+
 ## [1.2.0-beta.1](releases/v1.2.0-beta.1.md) — 2026-12-14
 
 - Added a loopback Studio with an offline example, a searchable task board, parallel Git worktrees, project notes and optional project checks.

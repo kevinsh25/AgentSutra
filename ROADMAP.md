@@ -1,22 +1,43 @@
 # AgentSutra roadmap
 
-The [Studio beta](docs/studio.md) covers local task tracking, parallel worktrees, patch comparison, handoffs and MCP configuration. Our first goal is to reduce the time between assigning a task and accepting a tested change. See [the fork review and benchmark plan](docs/field-notes.md) for the reasoning behind these priorities.
+AgentSutra started as a way to share MCP servers between clients. Version 2 turns it into a workspace for running and comparing coding agents, with MCP as one integration inside it. This page lists proposed work, without delivery dates.
+
+## What similar tools taught us
+
+We looked at T3 Code, Hermes Agent and its community desktop apps, Agent Orchestrator, and the tools around them. The gaps people fork those projects to fill shaped this list.
+
+| Gap seen elsewhere | AgentSutra |
+| --- | --- |
+| Only frontier agent CLIs; local models and OpenRouter need a fork or a workaround | Any model service with your own key, including local servers, as first-class agents |
+| One agent per task | The same prompt to several agents, compared side by side |
+| A dashboard, but terminal-first sessions | A dashboard and a full transcript with diffs and approvals |
+| Desktop apps maintained apart from the core | One core; the desktop app, the browser and the CLI share it and its data |
+| Model switching by editing config files | Model connections added and tested in the interface |
 
 ## Next
 
-| Priority | Outcome | Evidence required |
-| --- | --- | --- |
-| 1. Agent compatibility | A maintainer can quickly tell which local CLIs can actually run a task | Record CLI version, OS and permission mode. Run a documented edit on a disposable repo, verify the patch and distinguish approval failures from missing executables. |
-| 2. Worktree lifecycle | A maintainer can safely reclaim space and recover a stopped task | Show disk use, distinguish saved patches from later edits, refuse automatic cleanup of changed worktrees and test recovery after termination. |
-| 3. GitHub review | A selected candidate can be followed through pull request review and CI | Start with explicit, read-only import of a single PR. Tie checks to the head commit and show stale, unknown, pending, failing and successful states. Never infer approval from absent checks. |
-| 4. Reproducible comparisons | Users can compare reliability across agent versions | Publish fixtures, acceptance criteria and raw measurements for a small set of tasks. Include unsuccessful runs, manual steps and costs when available. |
-| 5. MCP compatibility | Users can identify what works in an actual editor | Test discovery and tool calls separately. Start with [VS Code](https://github.com/kevinsh25/AgentSutra/issues/3). Track startup, handshake and pagination errors in machine-readable reports. |
+- **One product, not two.** The app and the [Studio beta](docs/studio.md) overlap. Bring Studio's patch selection, handoffs, review briefs with digests and per-candidate checks into the app, then retire the separate page. [The fork review and benchmark plan](docs/field-notes.md) explains why those features matter.
+- **Verify every preset.** Run full sessions with a signed-in Codex, Gemini CLI, opencode, Goose and Hermes, and with live keys for the main model services. Record the versions and fix what differs from the stand-ins.
+- **Signed desktop builds.** Sign and notarise the macOS and Windows installers, then add updates from within the app.
+- **Windows.** Work through the test results on Windows, then use the app by hand there.
+- **Codex approvals.** Drive Codex through its app-server protocol so it can ask before edits and commands, like the other agents.
+- **Agent CLIs on other model services.** Start Claude Code or Codex against a saved model connection, for services that offer a compatible endpoint.
+- **Review loop.** Comment on a diff line and send the comments back to the agent. Open a pull request from a session branch. Start with a read-only import of one pull request, tie checks to its head commit, and never read missing checks as approval. Then feed failing CI and review comments back to the session that made the change.
+- **Reproducible comparisons.** Publish fixtures, acceptance criteria and raw measurements for a small set of tasks, including unsuccessful runs, manual steps and cost.
+- **MCP in real editors.** Test discovery and tool calls separately, starting with [VS Code](https://github.com/kevinsh25/AgentSutra/issues/3).
 
-## Later investigations
+## Later
 
-- Explore remote supervision after defining authentication, revocation, transport protection and per-project access. The local listener must stay private.
-- Evaluate opt-in issue tracker inputs and notifications after the GitHub workflow works end to end. Exclude source, prompts and secrets from notifications by default.
-- Preview changes to existing client configurations, make migration reversible and evaluate a shared manifest with the Go catalogue.
-- Resolve Swift concurrency and decoding warnings. Verify startup, shutdown and rollback on Apple silicon and Intel Macs before distributing a native installer.
+- **Phone and tablet.** Reach a running AgentSutra from another device, with pairing and an encrypted connection, so approvals can be answered away from the desk. Native mobile apps follow once that is safe.
+- A terminal panel per session.
+- Images and file attachments in prompts.
+- Search across sessions, and export a session as Markdown.
+- Automations that run without the window open.
+- Sub-agents and context compaction for the built-in agent.
+- Publish to npm so `npx agentsutra` works.
+- Fold the original Go catalogue into the shared manifest, with a reversible migration. Preview changes to existing client settings first.
+- Resolve the Swift concurrency and decoding warnings in the native macOS catalogue app before distributing it.
 
-[Share a compatibility result or issue](https://github.com/kevinsh25/AgentSutra/issues/new/choose). Include the OS, client version and whether the offline demo worked. Never include API keys, session links or client settings.
+## Feedback
+
+[Share a compatibility result or an issue](https://github.com/kevinsh25/AgentSutra/issues/new/choose). Include your operating system, the agent or model service and its version, and whether the demo agent worked first. Never include API keys or client configuration files.
