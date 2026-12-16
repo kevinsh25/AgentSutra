@@ -1,9 +1,9 @@
 import { describeRemote, githubLink, plain, validBranch } from './forge.mjs';
 import { killTree, spawnProgram } from './proc.mjs';
-import { git, publishable } from './publish.mjs';
-import { clip, record, which } from './util.mjs';
+import { git } from './publish.mjs';
+import { clip, isDirectory, record, which } from './util.mjs';
 
-const GH_SECONDS = 20, MAX_OUTPUT = 4 * 1024 * 1024;
+const GH_SECONDS = 20, MAX_OUTPUT = 4 * 1024 * 1024, MAX_CHECKS = 100;
 const FIELDS = 'number,url,state,title,isDraft,headRefOid,reviewDecision,statusCheckRollup,reviews,comments';
 const FEEDBACK_LIMIT = 30000;
 
@@ -52,21 +52,26 @@ const person = value => plain(record(value) ? value.login || value.name || '' : 
 
 export function normalizePull(raw, inline = []) {
   if (!record(raw) || !Number.isInteger(raw.number)) throw new Error('unexpected output');
-  const checks = (Array.isArray(raw.statusCheckRollup) ? raw.statusCheckRollup : []).slice(0, 100).map(checkOf).filter(Boolean);
+  // Failed, then unknown, then running come first, so no cut can hide one; the counts are for every check.
+  const rank = { failed: 0, unknown: 1, running: 2 };
+  const every = (Array.isArray(raw.statusCheckRollup) ? raw.statusCheckRollup : []).map(checkOf).filter(Boolean)
+    .sort((a, b) => (rank[a.status] ?? 3) - (rank[b.status] ?? 3));
+  const checks = every.slice(0, MAX_CHECKS);
   const reviews = (Array.isArray(raw.reviews) ? raw.reviews : []).slice(-30).filter(record)
     .map(review => ({ author: person(review.author), state: plain(String(review.state || ''), 40).toLowerCase().replace(/_/g, ' '), body: plain(review.body, 2000) }))
     .filter(review => review.body || review.state === 'changes requested');
   const comments = (Array.isArray(raw.comments) ? raw.comments : []).slice(-30).filter(record)
     .map(comment => ({ author: person(comment.author), body: plain(comment.body, 2000) })).filter(comment => comment.body);
-  const lines = (Array.isArray(inline) ? inline : []).slice(-50).filter(record)
+  // The newest 50 come first from the API; they are shown oldest first, like the rest of the conversation.
+  const lines = (Array.isArray(inline) ? inline : []).slice(0, 50).reverse().filter(record)
     .map(comment => ({ author: person(comment.user), body: plain(comment.body, 2000), path: plain(comment.path, 300), line: Number.isInteger(comment.line) ? comment.line : Number.isInteger(comment.original_line) ? comment.original_line : null }))
     .filter(comment => comment.body);
-  const count = status => checks.filter(check => check.status === status).length;
+  const count = status => every.filter(check => check.status === status).length;
   return {
     number: raw.number, url: githubLink(raw.url), title: plain(raw.title, 300), isDraft: raw.isDraft === true,
     state: STATE[raw.state] || 'unknown', headSha: /^[0-9a-f]{40}$/i.test(raw.headRefOid || '') ? raw.headRefOid.toLowerCase() : '',
     reviewDecision: DECISION[raw.reviewDecision] || '',
-    checks, summary: { total: checks.length, passed: count('passed'), failed: count('failed'), running: count('running'), skipped: count('skipped'), unknown: count('unknown') },
+    checks, hiddenChecks: every.length - checks.length, summary: { total: every.length, passed: count('passed'), failed: count('failed'), running: count('running'), skipped: count('skipped'), unknown: count('unknown') },
     reviews, comments, inline: lines
   };
 }
@@ -106,14 +111,18 @@ export function createPull({ get }) {
     const session = get(id);
     const published = session.meta.published;
     if (!published) return unavailable('not-published', 'This branch has not been published yet, so there is no pull request to look for.');
-    const tree = publishable(session);
-    const urlText = await git(tree.path, ['remote', 'get-url', '--', published.remote]);
+    const tree = session.meta.worktree;
+    if (!tree || tree.removed || session.meta.closed || !isDirectory(tree.path)) {
+      return unavailable('no-worktree', 'This session\'s worktree was removed, so its pull request is not shown here. Open it on GitHub.');
+    }
+    // The push went to the push address, so that is the repository looked at; for a fork, upstream is not.
+    const urlText = await git(tree.path, ['remote', 'get-url', '--push', '--', published.remote]);
     const { forge, parts } = describeRemote(urlText.code === 0 ? urlText.stdout.trim() : '');
     if (forge !== 'github') return unavailable('not-github', 'The remote ' + published.remote + ' is not on GitHub, so AgentSutra cannot look up a pull request for it.');
     if (!validBranch(published.branch)) return unavailable('error', 'The branch name is not one AgentSutra will look up.');
     const repo = parts.join('/');
 
-    const first = await gh(['pr', 'view', '--repo', repo, '--json', FIELDS, '--', published.branch], tree.path);
+    const first = await gh(['pr', 'view', '--repo', 'github.com/' + repo, '--json', FIELDS, '--', published.branch], tree.path);
     if (first.missing) return unavailable('gh-missing', 'The GitHub command-line tool (gh) is not installed, so AgentSutra cannot read pull request status. Install it from https://cli.github.com and run "gh auth login".');
     if (first.timedOut) return unavailable('error', 'gh did not answer within ' + GH_SECONDS + ' seconds. Try again in a moment.');
     if (first.tooBig) return unavailable('error', 'gh returned more than AgentSutra will read.');
@@ -130,7 +139,7 @@ export function createPull({ get }) {
       const raw = JSON.parse(first.stdout);
       let inline = [];
       if (Number.isInteger(raw?.number)) {   // review comments on lines are a separate read; the pull request is still shown without them
-        const more = await gh(['api', 'repos/' + repo + '/pulls/' + raw.number + '/comments?per_page=50'], tree.path);
+        const more = await gh(['api', 'repos/' + repo + '/pulls/' + raw.number + '/comments?per_page=50&sort=created&direction=desc', '--hostname', 'github.com'], tree.path);
         if (more.code === 0) { try { inline = JSON.parse(more.stdout); } catch { /* skip them */ } }
       }
       pull = normalizePull(raw, inline);

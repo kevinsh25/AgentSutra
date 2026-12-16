@@ -119,23 +119,25 @@ function quoteForCmd(arg) {
 
 // Run a short command and collect its output. Never throws.
 // With `binary`, stdout is returned as a Buffer, for output that must keep its exact bytes.
-export function run(command, args, { cwd, env, timeout = 15000, input, maxBuffer = 16 * 1024 * 1024, binary = false } = {}) {
+// With `group`, the program leads its own process group, and a time limit or size limit ends everything it started.
+export function run(command, args, { cwd, env, timeout = 15000, input, maxBuffer = 16 * 1024 * 1024, binary = false, group = false } = {}) {
   return new Promise(resolve => {
     let child;
     try {
-      child = spawn(command, args, { cwd, env: forChild(command, env), shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+      child = spawn(command, args, { cwd, env: forChild(command, env), shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], detached: group && process.platform !== 'win32' });
     } catch (error) {
       return resolve({ code: null, stdout: '', stderr: String(error.message), error });
     }
     let stdout = binary ? [] : '', stderr = '', size = 0, settled = false;
     const text = () => binary ? Buffer.concat(stdout) : stdout;
     const done = result => { if (!settled) { settled = true; clearTimeout(timer); resolve(result); } };
-    const timer = setTimeout(() => { child.kill('SIGKILL'); done({ code: null, stdout: text(), stderr: stderr || 'timed out', timedOut: true }); }, timeout);
+    const stop = () => group ? killGroup(child, 'SIGKILL') : child.kill('SIGKILL');
+    const timer = setTimeout(() => { stop(); done({ code: null, stdout: text(), stderr: stderr || 'timed out', timedOut: true }); }, timeout);
     if (!binary) child.stdout.setEncoding('utf8');
     child.stderr.setEncoding('utf8');
     child.stdout.on('data', chunk => {
       size += chunk.length;
-      if (size > maxBuffer) { child.kill('SIGKILL'); return done({ code: null, stdout: text(), stderr: 'output too large', truncated: true }); }
+      if (size > maxBuffer) { stop(); return done({ code: null, stdout: text(), stderr: 'output too large', truncated: true }); }
       if (binary) stdout.push(chunk); else stdout += chunk;
     });
     child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-16000); });
