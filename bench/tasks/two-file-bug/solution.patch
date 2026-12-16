@@ -1,0 +1,39 @@
+diff --git a/src/orders.mjs b/src/orders.mjs
+index a42fd46..64e8d25 100644
+--- a/src/orders.mjs
++++ b/src/orders.mjs
+@@ -1,12 +1,13 @@
+-import { reserve } from './stock.mjs';
++import { available, reserve } from './stock.mjs';
+ 
+ // Places an order for a list of { sku, qty } lines. An order is all or nothing:
+ // when any line cannot be filled, no stock is taken at all.
+ // Returns { ok: true } or { ok: false, missing: [skus that could not be filled] }.
+ export function placeOrder(stock, lines) {
+-  const missing = [];
+-  for (const line of lines) {
+-    if (!reserve(stock, line.sku, line.qty)) missing.push(line.sku);
+-  }
+-  return missing.length ? { ok: false, missing } : { ok: true };
++  const wanted = new Map();
++  for (const line of lines) wanted.set(line.sku, (wanted.get(line.sku) || 0) + line.qty);
++  const missing = [...wanted].filter(([sku, qty]) => available(stock, sku) < qty).map(([sku]) => sku);
++  if (missing.length) return { ok: false, missing };
++  for (const [sku, qty] of wanted) reserve(stock, sku, qty);
++  return { ok: true };
+ }
+diff --git a/src/stock.mjs b/src/stock.mjs
+index 8a4e76b..c9632f2 100644
+--- a/src/stock.mjs
++++ b/src/stock.mjs
+@@ -4,8 +4,9 @@ export function available(stock, sku) {
+   return stock[sku] ?? 0;
+ }
+ 
+-// Takes `qty` units of `sku` out of stock. Returns true when it did.
++// Takes `qty` units of `sku` out of stock. Returns true when it did, and false, changing nothing, when there is not enough.
+ export function reserve(stock, sku, qty) {
++  if (available(stock, sku) < qty) return false;
+   stock[sku] = available(stock, sku) - qty;
+   return true;
+ }

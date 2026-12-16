@@ -1,0 +1,46 @@
+diff --git a/src/report.mjs b/src/report.mjs
+index 67d45e0..8c51859 100644
+--- a/src/report.mjs
++++ b/src/report.mjs
+@@ -1,31 +1,16 @@
+ // Plain-text summaries of money amounts, used by the monthly statement.
+ 
+-export function formatInvoice(invoice) {
+-  const lines = invoice.items.map(item => {
+-    const amount = item.quantity * item.unitPrice;
+-    return item.name.padEnd(12) + ' ' + item.quantity + ' x ' + item.unitPrice.toFixed(2) + ' = ' + amount.toFixed(2);
+-  });
+-  const total = invoice.items.reduce((sum, item) => sum + item.quantity * item.unitPrice, 0);
+-  lines.push('TOTAL'.padEnd(12) + ' ' + total.toFixed(2) + ' ' + invoice.currency);
+-  return lines.join('\n');
+-}
++const money = value => value.toFixed(2);
+ 
+-export function formatRefund(refund) {
+-  const lines = refund.items.map(item => {
+-    const amount = item.quantity * item.unitPrice;
+-    return item.name.padEnd(12) + ' ' + item.quantity + ' x ' + item.unitPrice.toFixed(2) + ' = -' + amount.toFixed(2);
+-  });
+-  const total = refund.items.reduce((sum, item) => sum + item.quantity * item.unitPrice, 0);
+-  lines.push('REFUND'.padEnd(12) + ' -' + total.toFixed(2) + ' ' + refund.currency);
++// One line per item, then a closing line. `sign` is put in front of every amount.
++function format(document, label, sign, suffix = '') {
++  const lines = document.items.map(item =>
++    item.name.padEnd(12) + ' ' + item.quantity + ' x ' + money(item.unitPrice) + ' = ' + sign + money(item.quantity * item.unitPrice));
++  const total = document.items.reduce((sum, item) => sum + item.quantity * item.unitPrice, 0);
++  lines.push(label.padEnd(12) + ' ' + sign + money(total) + ' ' + document.currency + suffix);
+   return lines.join('\n');
+ }
+ 
+-export function formatQuote(quote) {
+-  const lines = quote.items.map(item => {
+-    const amount = item.quantity * item.unitPrice;
+-    return item.name.padEnd(12) + ' ' + item.quantity + ' x ' + item.unitPrice.toFixed(2) + ' = ' + amount.toFixed(2);
+-  });
+-  const total = quote.items.reduce((sum, item) => sum + item.quantity * item.unitPrice, 0);
+-  lines.push('ESTIMATE'.padEnd(12) + ' ' + total.toFixed(2) + ' ' + quote.currency + ' (valid ' + quote.validDays + ' days)');
+-  return lines.join('\n');
+-}
++export const formatInvoice = invoice => format(invoice, 'TOTAL', '');
++export const formatRefund = refund => format(refund, 'REFUND', '-');
++export const formatQuote = quote => format(quote, 'ESTIMATE', '', ' (valid ' + quote.validDays + ' days)');

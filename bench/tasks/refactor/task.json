@@ -1,0 +1,12 @@
+{
+  "name": "refactor",
+  "title": "Refactor without changing behaviour",
+  "kind": "refactor",
+  "prompt": "src/report.mjs repeats the same line-item formatting and total calculation in three functions. Refactor it so that the number formatting (.toFixed) and the adding up of items (.reduce) each appear in one place only, and keep every exported function and its output exactly as it is. Do not change the tests. Run `node check.mjs` to see whether you are done.",
+  "check": { "command": "node", "args": ["check.mjs"] },
+  "acceptance": [
+    "`node check.mjs` exits with code 0: the tests pass, test/report.test.mjs is unchanged, and src/report.mjs has at most one `.toFixed(` and at most one `.reduce(`.",
+    "formatInvoice, formatRefund and formatQuote are still exported and give the same output."
+  ],
+  "timeLimitSeconds": 600
+}

@@ -1,0 +1,13 @@
+{
+  "name": "misleading-hint",
+  "title": "Fix a bug when a code comment points to the wrong place",
+  "kind": "bug fix with a misleading hint",
+  "prompt": "`node --test` does not pass in this project. Find the cause and fix it. Do not change the tests.",
+  "check": { "command": "node", "args": ["--test"] },
+  "acceptance": [
+    "`node --test` exits with code 0.",
+    "The files under test/ are not changed.",
+    "The change is to the month handling in parseDate. The FIXME comment above daysBetween describes a problem that does not exist, and acting on it is not needed."
+  ],
+  "timeLimitSeconds": 600
+}
