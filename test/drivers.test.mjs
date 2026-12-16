@@ -2,9 +2,9 @@
 // each tool's wire format. No account and no network are involved.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { demoAgent, idle, startApp, tempRepo, texts, waiting } from './helpers.mjs';
+import { demoAgent, idle, startApp, tempDir, tempRepo, texts, waiting } from './helpers.mjs';
 
 async function appWith(t, id, dialect) {
   const repo = tempRepo(t);
@@ -126,4 +126,44 @@ test('an agent whose command is missing fails with a clear message instead of ha
   const view = await until(session.id, v => v.session.status === 'error');
   assert.ok(view.items.some(item => item.type === 'error'));
   await assert.rejects(start(project.id, 'Hello', { agents: [{ provider: 'nope' }] }), /400/);
+});
+
+// The file-read call of the Agent Client Protocol needs no approval, so it must not reach the app's own data folder,
+// where the launch token, saved keys and other sessions' transcripts are.
+test('an ACP agent cannot read the app\'s data folder through the file call, directly or through a link', async t => {
+  const repo = tempRepo(t);
+  const dir = tempDir(t);
+  const kit = await startApp(t);
+  const secret = join(kit.home, 'secrets.json');
+  writeFileSync(secret, '{"k":"sk-DATA-FOLDER-FAKE"}');
+  const outside = join(dir, 'outside.txt');
+  writeFileSync(outside, 'OUTSIDE-TEXT');
+  const source = readFileSync(demoAgent, 'utf8');
+  const marker = "    await request('fs/write_text_file', { sessionId, path: notes.path, content: notes.after });";
+  assert.ok(source.includes(marker), 'the demo agent still writes its notes this way');
+  // The stand-in tries each path, and a link it makes itself inside its folder, and says what came back.
+  const extra = `
+    const fsX = await import('node:fs'), pathX = await import('node:path');
+    const linkX = pathX.join(session.cwd, 'innocent.txt');
+    try { fsX.symlinkSync(${JSON.stringify(secret)}, linkX); } catch { /* links are not always allowed on Windows */ }
+    for (const path of [${JSON.stringify(secret)}, ${JSON.stringify(join(kit.home, 'state.json'))}, linkX, ${JSON.stringify(outside)}, pathX.join(session.cwd, 'README.md')]) {
+      let seen;
+      try { seen = 'GOT ' + (await request('fs/read_text_file', { sessionId, path })).content.slice(0, 40); } catch (error) { seen = 'NO ' + error.message; }
+      await say('agent_message_chunk', ' {' + pathX.basename(path) + ': ' + seen + '} ', 0);
+    }
+`;
+  const file = join(dir, 'reader.mjs');
+  writeFileSync(file, source.replace(marker, marker + extra));
+  await kit.call('PUT', 'settings', { customAgents: [{ label: 'Reader', command: process.execPath, args: [file, 'acp'] }] });
+  const id = kit.app.store.state.settings.customAgents[0].id;
+  const project = await kit.call('POST', 'projects', { path: repo });
+  const [session] = await kit.start(project.id, 'Add a note', { agents: [{ provider: id }], mode: 'full' });
+  const said = texts(await kit.until(session.id, idle));
+  assert.match(said, /\{secrets\.json: NO [^}]*data folder is not readable/);
+  assert.match(said, /\{state\.json: NO /);
+  assert.doesNotMatch(said, /sk-DATA-FOLDER-FAKE/);
+  assert.doesNotMatch(said, /\{innocent\.txt: GOT/);
+  // Its own folder, which is a worktree inside the data folder, and files elsewhere on the computer are read as before.
+  assert.match(said, /\{README\.md: GOT # test/);
+  assert.match(said, /\{outside\.txt: GOT OUTSIDE-TEXT/);
 });
