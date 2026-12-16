@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
@@ -84,10 +84,16 @@ test('remote mode refuses to start without an encrypted way in', async t => {
 });
 
 test('the warning for a non-loopback --host stays when remote mode is off', async t => {
-  const dir = tempDir(t);
-  const child = spawnSync(process.execPath, [launcher, 'ui', '--no-open', '--port', '0', '--host', '0.0.0.0'], { encoding: 'utf8', timeout: 3000, killSignal: 'SIGINT', env: { ...process.env, AGENTSUTRA_HOME: dir, CI: '1' } });
-  assert.match(child.stdout, /Warning: --host 0\.0\.0\.0 lets other machines reach this app/);
-  assert.doesNotMatch(child.stdout, /Remote access is on/);
+  const child = spawn(process.execPath, [launcher, 'ui', '--no-open', '--port', '0', '--host', '0.0.0.0'], { env: { ...process.env, AGENTSUTRA_HOME: tempDir(t), CI: '1' }, stdio: ['ignore', 'pipe', 'inherit'] });
+  cleanup(t, () => { child.kill(); });
+  let out = '';
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('no warning printed: ' + out)), 15000);
+    child.stdout.on('data', chunk => { out += chunk; if (/Warning: --host/.test(out)) { clearTimeout(timer); resolve(); } });
+    child.on('error', reject);
+  });
+  assert.match(out, /Warning: --host 0\.0\.0\.0 lets other machines reach this app/);
+  assert.doesNotMatch(out, /Remote access is on/);
 });
 
 // ---- off by default ----------------------------------------------------------------------
