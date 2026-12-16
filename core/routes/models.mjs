@@ -71,6 +71,7 @@ export async function modelRoutes(ctx) {
       // A saved key belongs to the service it was saved for. Moving the address to another
       // service would send it there, so it is removed and the person adds one for the new service.
       const moved = !!before && originOf(connection.baseUrl) !== before && secrets.remove(id);
+      await secrets.flush();
       await changed();
       return reply(200, { ...publicConnection(connection, secrets), ...(moved ? { keyRemoved: true } : {}) });
     }
@@ -78,6 +79,7 @@ export async function modelRoutes(ctx) {
       find(id);
       store.state.settings.models = list().filter(entry => entry.id !== id);
       secrets.remove(id);
+      await secrets.flush();
       delete store.state.settings.agents?.[id];
       await changed();
       return reply(200, { ok: true });
@@ -88,11 +90,13 @@ export async function modelRoutes(ctx) {
     const connection = find(id);
     if (method === 'PUT') {
       secrets.set(id, checkKey(record(body) ? body.key : undefined));
+      await secrets.flush();
       await changed();
       return reply(200, publicConnection(connection, secrets));
     }
     if (method === 'DELETE') {
       secrets.remove(id);
+      await secrets.flush();
       await changed();
       return reply(200, publicConnection(connection, secrets));
     }

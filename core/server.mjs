@@ -15,7 +15,9 @@ import { commandsRoutes } from './routes/commands.mjs';
 import { compareRoutes } from './routes/compare.mjs';
 import { automationRoutes } from './routes/automations.mjs';
 import { dashboardRoutes } from './routes/dashboard.mjs';
+import { keysRoutes } from './routes/keys.mjs';
 import { modelRoutes } from './routes/models.mjs';
+import { openKeys } from './secrets.mjs';
 import { remoteRoutes } from './routes/remote.mjs';
 import { createRemote, deviceDecision, eventForDevice } from './remote.mjs';
 import { sessionRoutes } from './routes/sessions.mjs';
@@ -42,6 +44,7 @@ export async function startServer(options = {}) {
 }
 
 async function run({ port = 4517, host = '127.0.0.1', demo = false, token = randomBytes(24).toString('base64url'), remote: remoteSettings, recheckMs, tunnelPort, commandLimitMs, allowSharedHome = false }, store, lock) {
+  await openKeys(store.root);   // keys kept in the system keychain are read once here, so the rest of the app stays synchronous
   // Off unless asked for (see core/remote.mjs). With it off, none of the code below behaves differently.
   const remote = remoteSettings ? createRemote({ root: store.root, recheckMs, ...remoteSettings }) : null;
   if (remote?.publicHost && !['127.0.0.1', 'localhost', '::1'].includes(host)) throw new Error('With a public host the app listens on this computer only.');
@@ -137,6 +140,7 @@ async function run({ port = 4517, host = '127.0.0.1', demo = false, token = rand
     if (['ask', 'auto-edit', 'plan', 'full'].includes(patch.defaultMode)) settings.defaultMode = patch.defaultMode;
     if (typeof patch.isolateByDefault === 'boolean') settings.isolateByDefault = patch.isolateByDefault;
     if (typeof patch.shareMcp === 'boolean') settings.shareMcp = patch.shareMcp;
+    if (typeof patch.dictation === 'boolean') settings.dictation = patch.dictation;
     if (patch.limits !== undefined) settings.limits = parseLimits(patch.limits, settings.limits);
     if (record(patch.agents)) {
       for (const [id, value] of Object.entries(patch.agents)) {
@@ -187,7 +191,7 @@ async function run({ port = 4517, host = '127.0.0.1', demo = false, token = rand
     const shown = reply => !device || !record(reply) ? reply : reply.worktree ? remote.sessionForDevice(reply) : record(reply.session) ? { ...reply, session: remote.sessionForDevice(reply.session) } : reply;
 
     // Feature areas keep their routes in their own modules.
-    for (const handle of [automationRoutes, dashboardRoutes, modelRoutes, compareRoutes, commandsRoutes, sessionRoutes, reviewRoutes, remoteRoutes]) {
+    for (const handle of [automationRoutes, dashboardRoutes, modelRoutes, keysRoutes, compareRoutes, commandsRoutes, sessionRoutes, reviewRoutes, remoteRoutes]) {
       const answer = await handle({ route, method, parts, id, sub, body, url, store, hub, providers, scheduler, remote, device });
       if (answer?.bytes) {   // a file download
         response.writeHead(answer.status || 200, { ...answer.headers, 'cache-control': 'no-store', 'content-length': answer.bytes.length });

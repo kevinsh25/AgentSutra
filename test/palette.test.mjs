@@ -1,0 +1,112 @@
+// The command palette's action list and filtering, and dictation's browser-free logic.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { DEVICE_ROUTES } from '../core/remote.mjs';
+import { PAGES, buildActions, filterActions, wantsSearch } from '../web/palette-logic.mjs';
+import { collect, dictationStatus, errorText, joinSpoken, recognitionClass } from '../web/dictation-logic.mjs';
+import { readFileSync } from 'node:fs';
+
+const ids = list => list.map(action => action.id);
+const session = (extra = {}) => ({ id: 's1', status: 'idle', mode: 'ask', ...extra });
+
+test('without a session the palette lists new session and every page', () => {
+  const list = buildActions();
+  assert.deepEqual(ids(list), PAGES.map(page => 'go:' + page.path));
+  assert.equal(list[0].label, 'New session');
+  // Every page the app routes to is in the list.
+  const app = readFileSync(new URL('../web/app.mjs', import.meta.url), 'utf8');
+  const routed = [...app.matchAll(/\b(\w+): html`<\$\{\w+\}/g)].map(match => match[1]).filter(view => !['s', 'g'].includes(view));
+  assert.ok(routed.length >= 7, 'found the pages routed in app.mjs: ' + routed);
+  for (const view of routed) assert.ok(PAGES.some(page => page.path === view), 'a page in app.mjs is missing from the palette: ' + view);
+  for (const action of list) assert.ok(action.run && action.run.type === 'go');
+});
+
+test('an open session adds the actions that exist as buttons, and only those that make sense now', () => {
+  const idleList = ids(buildActions({ session: session() }));
+  for (const id of ['session:mode:auto-edit', 'session:mode:plan', 'session:mode:full', 'session:commit', 'session:changes', 'session:export', 'session:commands']) assert.ok(idleList.includes(id), id);
+  assert.ok(!idleList.includes('session:mode:ask'), 'the current mode is not offered');
+  assert.ok(!idleList.includes('session:stop'), 'nothing to stop while idle');
+
+  const busy = ids(buildActions({ session: session({ status: 'running' }) }));
+  assert.ok(busy.includes('session:stop'));
+  assert.ok(!busy.includes('session:commit'), 'the commit button is disabled while the agent works');
+
+  const closed = ids(buildActions({ session: session({ closed: true, status: 'idle' }) }));
+  assert.ok(!closed.includes('session:commit') && !closed.some(id => id.startsWith('session:mode:')));
+  assert.ok(closed.includes('session:export'));
+
+  assert.ok(ids(buildActions({ session: session({ groupId: 'g1' }) })).includes('session:compare'));
+  assert.ok(!ids(buildActions({ session: session() })).includes('session:compare'));
+});
+
+test('actions only name the existing code to call', () => {
+  const list = buildActions({ session: session({ status: 'waiting' }) });
+  const byId = Object.fromEntries(list.map(action => [action.id, action.run]));
+  assert.deepEqual(byId['session:stop'], { type: 'stop', id: 's1' });
+  assert.deepEqual(byId['session:mode:plan'], { type: 'mode', id: 's1', mode: 'plan' });
+  assert.deepEqual(byId['session:export'], { type: 'export', id: 's1' });
+  assert.deepEqual(byId['session:changes'], { type: 'panel', panel: 'changes' });
+  assert.deepEqual(byId['go:settings'], { type: 'go', path: 'settings' });
+  const types = new Set(list.map(action => action.run.type));
+  assert.deepEqual([...types].sort(), ['go', 'mode', 'export', 'panel', 'stop'].sort());
+});
+
+test('a paired device is offered only what the server lets a device do', () => {
+  const list = buildActions({ session: session({ status: 'running', groupId: 'g' }), device: true });
+  assert.deepEqual(ids(list), ['go:home', 'session:stop']);
+  assert.ok('POST sessions/:id/interrupt' in DEVICE_ROUTES, 'stop is a route a device may call');
+  assert.ok('GET state' in DEVICE_ROUTES);
+  // Nothing else the palette can do is open to a device: mode change, commit, export, commands, search.
+  for (const route of ['PATCH sessions/:id', 'POST sessions/:id/git', 'GET sessions/:id/export', 'POST sessions/:id/commands', 'GET search']) {
+    const rule = DEVICE_ROUTES[route];
+    assert.ok(!rule || typeof rule === 'function', route + ' is closed to devices (a function rule only allows marking as read)');
+  }
+  assert.deepEqual(ids(buildActions({ device: true })), ['go:home']);
+  assert.equal(wantsSearch('abc', true), false, 'a device never searches');
+});
+
+test('typing narrows the actions; ">" shows actions only; plain words still mean search', () => {
+  const list = buildActions({ session: session() });
+  assert.equal(filterActions(list, '').actions.length, list.length);
+  assert.equal(filterActions(list, '').only, false);
+  assert.deepEqual(ids(filterActions(list, 'sett').actions), ['go:settings']);
+  assert.deepEqual(ids(filterActions(list, 'EXPORT markdown').actions), ['session:export']);
+  assert.deepEqual(ids(filterActions(list, 'zzzz').actions), []);
+  const only = filterActions(list, '> mode');
+  assert.equal(only.only, true);
+  assert.deepEqual(ids(only.actions).filter(id => id.startsWith('session:mode:')).length, 3);
+  assert.ok(!ids(only.actions).includes('session:export'));
+  assert.equal(filterActions(list, '>').actions.length, list.length);
+  // Words in the label come before words only in the keywords.
+  assert.equal(filterActions(list, 'keys').actions[0].id, 'go:models');
+
+  assert.equal(wantsSearch('>settings', false), false);
+  assert.equal(wantsSearch('a', false), false);
+  assert.equal(wantsSearch('fix bug', false), true);
+});
+
+test('dictation: shown only when it is on and the browser has speech recognition', () => {
+  const none = {}, plain = { SpeechRecognition: class {} }, prefixed = { webkitSpeechRecognition: class {} };
+  assert.equal(recognitionClass(none), null);
+  assert.equal(recognitionClass(plain), plain.SpeechRecognition);
+  assert.equal(recognitionClass(prefixed), prefixed.webkitSpeechRecognition);
+  assert.deepEqual(dictationStatus(true, none), { supported: false, show: false });
+  assert.deepEqual(dictationStatus(false, plain), { supported: true, show: false });
+  assert.deepEqual(dictationStatus(true, plain), { supported: true, show: true });
+  const desktop = { ...plain, navigator: { userAgent: 'Mozilla/5.0 AgentSutra/1 Electron/30.0.0 Chrome/124' } };
+  assert.deepEqual(dictationStatus(true, desktop), { supported: false, show: false }, 'the desktop app has no speech service');
+});
+
+test('dictation only builds text for the box; it does not send anything', () => {
+  assert.equal(joinSpoken('', ' hello there '), 'hello there');
+  assert.equal(joinSpoken('Fix the bug', 'in the parser'), 'Fix the bug in the parser');
+  assert.equal(joinSpoken('Fix the bug ', 'now'), 'Fix the bug now');
+  assert.equal(joinSpoken('Fix', ''), 'Fix');
+  const piece = (transcript, isFinal) => Object.assign([{ transcript }], { isFinal });
+  assert.deepEqual(collect([piece('one ', true), piece('two ', true), piece('thr', false)]), { final: 'one two ', interim: 'thr' });
+  assert.equal(errorText('no-speech'), '');
+  assert.match(errorText('not-allowed'), /Allow it for this site/);
+  assert.match(errorText('weird'), /stopped \(weird\)/);
+  const source = readFileSync(new URL('../web/dictation.mjs', import.meta.url), 'utf8');
+  assert.ok(!/fetch\(|XMLHttpRequest|sendBeacon|WebSocket|api\(|MediaRecorder|getUserMedia/.test(source), 'the dictation code records and sends nothing');
+});

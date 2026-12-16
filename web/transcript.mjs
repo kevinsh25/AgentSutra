@@ -3,6 +3,7 @@ import { InlineDiff, diffStats } from '/diff.mjs';
 import { Markdown } from '/markdown.mjs';
 import { Attachments, AttachChips, ACCEPT, useAttachments } from '/attachments.mjs';
 import { api, attempt, set, toast, useStore } from '/store.mjs';
+import { Dictation } from '/dictation.mjs';
 import { Button, Icon } from '/ui.mjs';
 
 const KIND_ICON = { bash: 'terminal', read: 'file', edit: 'edit', search: 'search', web: 'globe', mcp: 'plug', task: 'bot', other: 'dots' };
@@ -235,6 +236,7 @@ export function Composer({ placeholder, busy, onSend, onStop, children, autofocu
       <div class="composer-tools">
         ${canAttach && html`<button class="icon-btn" type="button" aria-label="Attach files" title="Attach images or text files" onClick=${() => picker.current?.click()}><${Icon} name="paperclip" /></button>
           <input ref=${picker} type="file" multiple hidden accept=${ACCEPT} onChange=${event => { take([...event.target.files]); event.target.value = ''; }} />`}
+        <${Dictation} text=${text} setText=${setText} disabled=${disabled} />
         ${attach?.unsupported && html`<span class="muted small">Attachments are not supported for ${attach.unsupported} yet.</span>`}
         ${children}</div>
       <div class="row">

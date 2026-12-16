@@ -4,6 +4,7 @@ import { sendTestNotification, setNotificationsEnabled, useNotificationState } f
 import { Button, Confirm, Icon, MODES } from '/ui.mjs';
 import { SpendingLimits } from '/views/automations.mjs';
 import { DevicesPanel } from '/views/devices.mjs';
+import { DictationSetting, KeyStorage } from '/views/key-storage.mjs';
 
 const NOTE = {
   on: 'On. You will be notified when a session needs your approval, and when one finishes or fails while this window is in the background.',
@@ -54,6 +55,8 @@ export function SettingsView() {
         <label class="check"><input type="checkbox" checked=${settings.isolateByDefault !== false} onChange=${event => save({ isolateByDefault: event.target.checked })} />
           <span>Start each session in its own Git worktree when the project allows it</span></label>
       </section>
+      <${DictationSetting} settings=${settings} save=${save} />
+      <${KeyStorage} />
       <${SpendingLimits} />
       <section class="block">
         <h2>Projects</h2>
