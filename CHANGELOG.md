@@ -33,11 +33,12 @@ AgentSutra becomes an app for running coding agents, not only a manager for thei
 
 ### Fixed
 
+- On Windows, deleting or discarding a session whose agent had just been stopped could leave its worktree folder behind, because the agent's process was still using it. Stopping an agent now ends everything it started, and the app waits for it to go before removing the folder. The app's tests pass on Windows and are required in CI.
 - The desktop package left out `login-path.mjs`, which `main.mjs` imports, so a packaged app could not start.
 
 ### Known limitations
 
-No model service in the catalogue has been called live. The desktop installers are unsigned until signing secrets are added, and only the Linux builds have been run. Only Claude Code has been run end to end against the real tool. Codex and the built-in agent are tested against stand-ins, and the other presets are untested. See the README for the full list.
+No model service in the catalogue has been called live. The desktop installers are unsigned until signing secrets are added, and only the Linux build has been started; the macOS and Windows installers build in CI. Only Claude Code has been run end to end against the real tool. Codex and the built-in agent are tested against stand-ins, and the other presets are untested. See the README for the full list.
 
 ## [1.2.0-beta.1](releases/v1.2.0-beta.1.md) — 2026-12-14
 

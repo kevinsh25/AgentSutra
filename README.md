@@ -117,7 +117,7 @@ npm start          # run it
 npm run dist       # build an installer for the system you are on
 ```
 
-Installers are built for macOS (`.dmg`), Windows (`.exe`) and Linux (`.AppImage`, `.deb`). They are **not code signed**, so macOS and Windows warn before the first launch. [The desktop guide](docs/desktop.md) explains what you will see and how to run from source instead. Only the Linux builds have been run so far.
+Installers are built for macOS (`.dmg`), Windows (`.exe`) and Linux (`.AppImage`, `.deb`). They are **not code signed**, so macOS and Windows warn before the first launch. [The desktop guide](docs/desktop.md) explains what you will see and how to run from source instead. All three are built by a workflow on GitHub; only the Linux build has been started and tested.
 
 The web app can also be installed from the browser as a standalone window (Chrome and Edge: *Install AgentSutra* in the address bar). It still needs `agentsutra ui` running.
 
@@ -160,12 +160,12 @@ See the [client guide](CLIENT_INSTALLATION_GUIDE.md) for manifest details. The a
 
 ## Known limits
 
-- The app has been developed and tested on Linux. macOS runs the same test suite in CI. Windows runs it without blocking, and has not been used by hand yet.
+- The app is developed on Linux. macOS and Windows run the same test suite in CI and must pass. Nobody has used the app by hand on Windows yet.
 - No model service in the catalogue has been called live. Addresses and model names are taken from documentation, and a model that cannot call tools can answer but not edit files.
 - Automations run only while the app is running. A run that was due while it was closed is skipped.
 - A worktree starts from the last commit, so uncommitted changes in your project are not visible to the session. The app tells you when that applies.
 - Codex cannot ask for approval when driven this way, so *Ask first* and *Auto-edit* both mean "write inside the workspace".
-- The desktop installers are unsigned and do not update themselves. The macOS and Windows builds have not been run yet. There is no phone app.
+- The desktop installers are unsigned and do not update themselves. The macOS and Windows installers build, but have not been started yet. There is no phone app.
 - Run either the desktop app or `agentsutra ui` on one data folder, not both at once.
 - The earlier [Go backend](mcp_orchestrator) and [macOS app](mcp_orchestrator_ui) for the MCP catalogue remain in the repository as separate, experimental components.
 
