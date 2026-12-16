@@ -29,6 +29,14 @@ These were on this page and are now in the app. Each has limits, listed in its g
 - Automations without the window, cron schedules, run history, limits and a usage summary ([guide](docs/automations.md)).
 - Fixtures, a runner and a report for reproducible comparisons ([guide](docs/benchmarks.md)).
 - The original Go catalogue folded into the shared manifest, with a preview, a backup and an undo ([guide](docs/catalogue.md)). Still open: a working-folder setting per server in the manifest.
+- Creating and merging pull requests from a session, and follow-up that sends failing checks and review comments to the agent by itself within limits ([guide](docs/review.md)).
+- Checkpoints before each message, with restore and undo ([guide](docs/checkpoints.md)).
+- Team runs: a lead agent that starts and reads worker sessions through MCP tools ([guide](docs/team.md)).
+- A file view and a real terminal per session, on macOS and Linux ([guide](docs/terminal.md)). Still open: a terminal on Windows.
+- Webhook, new-issue and failed-check triggers for automations ([guide](docs/automations.md)).
+- Starting a session from a GitHub, Linear or Jira issue ([guide](docs/issues.md)). Still open: linking the result back to the issue.
+- Packaging for npm, Homebrew and winget, signing in the build workflow and self-installing updates for signed builds ([guide](docs/install.md)). Still open: publishing and certificates, which need the owner's accounts.
+- Keys in the system keychain, a command palette and dictation ([guides](docs/keys.md)).
 
 ## What we still lack
 
