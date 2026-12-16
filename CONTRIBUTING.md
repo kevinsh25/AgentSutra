@@ -23,10 +23,13 @@ Nothing needs installing: there are no package dependencies and no build step. T
 | `core/sutra/` | The built-in agent's model backends and tools, and `catalog.mjs`, the list of model services |
 | `core/models.mjs`, `core/secrets.mjs` | Model connections: validation, key lookup, the connection test, and the saved-key file |
 | `web/` | The interface: plain ES modules with Preact and htm, served as they are |
+| `studio/` | The Studio task board from 1.2.0-beta.1: its own small server, engine and page, started with `agentsutra studio` |
 | `desktop/` | The Electron app. It has its own `package.json`; nothing outside it depends on Electron |
-| `test/` | `server`, `drivers`, `sutra`, `units`, `dashboard`, `models`, `models-security`, `desktop-env` and `cli` suites |
+| `test/` | `server`, `drivers`, `sutra`, `units`, `dashboard`, `models`, `models-security`, `desktop-env`, `studio` and `cli` suites |
 
 A driver receives a context and returns `send`, `interrupt` and `close`. It reports what happens through `emit` (text, thinking, tool calls, plans, usage) and asks the user through `requestPermission`. Adding an agent that speaks ACP needs no code: add its command under **Agents**, or a preset in `core/providers/index.mjs`.
+
+CI also runs a browser check of Studio (`.github/check-studio.mjs`) and validates the manifest schema (`.github/check-schema.py`); both install test-only packages there.
 
 The MCP examples implement different protocol versions so both discovery paths can be exercised locally. `node docs/screenshots.mjs` regenerates the README screenshots if Playwright is installed. On Linux, `node docs/capture.mjs` regenerates the terminal capture with util-linux `script`.
 

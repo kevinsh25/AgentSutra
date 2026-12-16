@@ -22,11 +22,20 @@ AgentSutra becomes an app for running coding agents, not only a manager for thei
 ### Changed
 
 - `package.json` names the project and its `start`, `demo` and `test` scripts. There are still no dependencies.
-- The MCP manifest commands are unchanged.
+- The MCP manifest commands are unchanged. The Studio task board from 1.2.0-beta.1 is still started with `agentsutra studio` and is separate from the app.
+- In the desktop app, exported MCP settings tell the launcher to run as Node, for all ten export targets.
 
 ### Known limitations
 
 No model service in the catalogue has been called live. The desktop installers are unsigned, and only the Linux builds have been run. Only Claude Code has been run end to end against the real tool. Codex and the built-in agent are tested against stand-ins, and the other presets are untested. See the README for the full list.
+
+## [1.2.0-beta.1](releases/v1.2.0-beta.1.md) — 2026-12-14
+
+- Added a loopback Studio with an offline example, a searchable task board, parallel Git worktrees, project notes and optional project checks.
+- Added patch comparison, saved selections, handoffs between agents, copyable review briefs with SHA-256 digests and opt-in Ollama review.
+- Added five CLI launch profiles and custom commands. Added MCP export formats for Claude Code, Gemini CLI, Antigravity, OpenCode, Hermes, Kiro and Zed.
+- Added a JSON Schema and tests for fragmented discovery replies, private session access, worktree isolation, browser workflows and mobile layout.
+- Real agent runs require separately installed tools and trusted code. Read the [Studio guide](docs/studio.md) before use.
 
 ## [1.1.0-beta.1](releases/v1.1.0-beta.1.md) — 2026-12-14
 

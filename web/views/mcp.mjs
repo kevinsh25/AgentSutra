@@ -116,7 +116,8 @@ export function McpView() {
       ${enabled.length > 0 && html`<section class="block">
         <h2>Use the same servers in another client</h2>
         <p class="muted">Paste this into the client's settings. Each entry starts the AgentSutra launcher, so the manifest stays the single source of truth.</p>
-        <div class="tabs" role="tablist">${[['claude', 'Claude Desktop'], ['codex', 'Codex'], ['vscode', 'VS Code']].map(([id, label]) =>
+        <div class="tabs" role="tablist">${[['claude', 'Claude Desktop'], ['claude-code', 'Claude Code'], ['codex', 'Codex'], ['vscode', 'VS Code'], ['gemini', 'Gemini CLI'], ['antigravity', 'Antigravity'],
+          ['opencode', 'OpenCode'], ['hermes', 'Hermes'], ['kiro', 'Kiro'], ['zed', 'Zed']].map(([id, label]) =>
           html`<button role="tab" aria-selected=${client === id} class=${client === id ? 'on' : ''} onClick=${() => setClient(id)}>${label}</button>`)}
           <span class="spacer" /><${Button} size="sm" icon="copy" onClick=${async () => toast(await copyText(snippet) ? 'Copied.' : 'Copy failed. Select the text instead.', 'ok')}>Copy<//></div>
         <pre class="code"><code>${snippet}</code></pre>

@@ -16,12 +16,15 @@ We looked at T3 Code, Hermes Agent and its community desktop apps, Agent Orchest
 
 ## Next
 
+- **One product, not two.** The app and the [Studio beta](docs/studio.md) overlap. Bring Studio's patch selection, handoffs, review briefs with digests and per-candidate checks into the app, then retire the separate page. [The fork review and benchmark plan](docs/field-notes.md) explains why those features matter.
 - **Verify every preset.** Run full sessions with a signed-in Codex, Gemini CLI, opencode, Goose and Hermes, and with live keys for the main model services. Record the versions and fix what differs from the stand-ins.
 - **Signed desktop builds.** Sign and notarise the macOS and Windows installers, then add updates from within the app.
 - **Windows.** Work through the test results on Windows, then use the app by hand there.
 - **Codex approvals.** Drive Codex through its app-server protocol so it can ask before edits and commands, like the other agents.
 - **Agent CLIs on other model services.** Start Claude Code or Codex against a saved model connection, for services that offer a compatible endpoint.
-- **Review loop.** Comment on a diff line and send the comments back to the agent. Open a pull request from a session branch. Feed failing CI and review comments back to the session that made the change.
+- **Review loop.** Comment on a diff line and send the comments back to the agent. Open a pull request from a session branch. Start with a read-only import of one pull request, tie checks to its head commit, and never read missing checks as approval. Then feed failing CI and review comments back to the session that made the change.
+- **Reproducible comparisons.** Publish fixtures, acceptance criteria and raw measurements for a small set of tasks, including unsuccessful runs, manual steps and cost.
+- **MCP in real editors.** Test discovery and tool calls separately, starting with [VS Code](https://github.com/kevinsh25/AgentSutra/issues/3).
 
 ## Later
 
@@ -32,7 +35,8 @@ We looked at T3 Code, Hermes Agent and its community desktop apps, Agent Orchest
 - Automations that run without the window open.
 - Sub-agents and context compaction for the built-in agent.
 - Publish to npm so `npx agentsutra` works.
-- Fold the original Go catalogue into the shared manifest, with a reversible migration.
+- Fold the original Go catalogue into the shared manifest, with a reversible migration. Preview changes to existing client settings first.
+- Resolve the Swift concurrency and decoding warnings in the native macOS catalogue app before distributing it.
 
 ## Feedback
 
