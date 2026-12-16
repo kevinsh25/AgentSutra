@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { join } from 'node:path';
 import { git, idle, startApp, tempDir, tempRepo, texts, waiting } from './helpers.mjs';
@@ -225,6 +225,26 @@ test('a folder that is not a Git repository still works, without worktrees', asy
   await until(session.id, idle);
   assert.equal((await call('GET', 'sessions/' + session.id + '/diff')).git, false);
   await assert.rejects(call('POST', 'projects', { path: join(dir, 'missing') }), /400/);
+});
+
+test('a project reached through a symlink, or a subfolder of a repository, still gets a working worktree', async t => {
+  const repo = tempRepo(t);
+  mkdirSync(join(repo, 'packages', 'app'), { recursive: true });
+  writeFileSync(join(repo, 'packages', 'app', 'index.js'), '// app\n');
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-qm', 'app');
+  const link = join(tempDir(t), 'link');
+  try { symlinkSync(repo, link, 'junction'); } catch { return t.skip('this system cannot create a link'); }
+  const { call, until, start } = await startApp(t);
+  // Git reports the real folder, the project keeps the path as typed: the two must still line up.
+  const linked = await call('POST', 'projects', { path: link });
+  const [whole] = await start(linked.id, 'Through a link', { mode: 'full' });
+  assert.equal(whole.cwd, whole.worktree.path);
+  assert.equal((await until(whole.id, idle)).session.status, 'idle');
+  const nested = await call('POST', 'projects', { path: join(link, 'packages', 'app') });
+  const [part] = await start(nested.id, 'In a subfolder', { mode: 'full' });
+  assert.equal(part.cwd, join(part.worktree.path, 'packages', 'app'));
+  assert.equal((await until(part.id, idle)).session.status, 'idle');
 });
 
 test('the MCP manifest is edited through the API and never stores secret values', async t => {
