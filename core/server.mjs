@@ -15,6 +15,7 @@ import { dashboardRoutes } from './routes/dashboard.mjs';
 import { modelRoutes } from './routes/models.mjs';
 import { remoteRoutes } from './routes/remote.mjs';
 import { createRemote } from './remote.mjs';
+import { sessionRoutes } from './routes/sessions.mjs';
 import { createScheduler } from './scheduler.mjs';
 import { createStore } from './store.mjs';
 import { HttpError, VERSION, isDirectory, record } from './util.mjs';
@@ -158,12 +159,12 @@ export async function startServer({ port = 4517, host = '127.0.0.1', home, demo 
     const method = request.method;
     const route = method + ' ' + parts.map((part, index) => index % 2 === 1 && parts[0] !== 'mcp' && parts[0] !== 'providers' ? ':id' : part).join('/');
     if (device) remote.gate(route);   // a paired device may use only the routes listed in core/remote.mjs
-    const body = method === 'GET' || method === 'DELETE' ? {} : await readBody(request);
+    const body = method === 'GET' || method === 'DELETE' ? {} : await readBody(request, parts[2] === 'attachments' ? 8 * 1024 * 1024 : undefined);
     if (device) remote.gate(route, body);
     const id = parts[1], sub = parts[3];
 
     // Feature areas keep their routes in their own modules.
-    for (const handle of [dashboardRoutes, modelRoutes, compareRoutes, remoteRoutes]) {
+    for (const handle of [dashboardRoutes, modelRoutes, compareRoutes, sessionRoutes, remoteRoutes]) {
       const answer = await handle({ route, method, parts, id, sub, body, url, store, hub, providers, scheduler, remote, device });
       if (answer?.bytes) {   // a file download
         response.writeHead(answer.status || 200, { ...answer.headers, 'cache-control': 'no-store', 'content-length': answer.bytes.length });
@@ -187,7 +188,7 @@ export async function startServer({ port = 4517, host = '127.0.0.1', home, demo 
       case 'GET sessions/:id': return json(response, 200, hub.session(id));
       case 'PATCH sessions/:id': return json(response, 200, hub.updateSession(id, body));
       case 'DELETE sessions/:id': await hub.deleteSession(id); return json(response, 200, { ok: true });
-      case 'POST sessions/:id/messages': return json(response, 202, hub.send(id, body.text));
+      case 'POST sessions/:id/messages': return json(response, 202, hub.send(id, body.text, body.attachments));
       case 'POST sessions/:id/interrupt': return json(response, 200, await hub.interrupt(id));
       case 'GET sessions/:id/diff': return json(response, 200, await hub.diff(id));
       case 'POST sessions/:id/git': return json(response, 200, await hub.gitAction(id, body));

@@ -34,7 +34,9 @@ const ICONS = {
   shield: 'M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z',
   alert: 'M12 4l9 16H3zM12 10v4M12 17h.01',
   list: 'M8 7h12M8 12h12M8 17h12M4 7h.01M4 12h.01M4 17h.01',
-  archive: 'M4 5h16v4H4zM6 9v10h12V9M10 13h4'
+  archive: 'M4 5h16v4H4zM6 9v10h12V9M10 13h4',
+  paperclip: 'M20 11.5l-8 8a5 5 0 01-7-7l8.5-8.5a3.5 3.5 0 015 5L10 17.5a2 2 0 01-3-3l7.5-7.5',
+  download: 'M12 4v11M7 11l5 5 5-5M5 20h14'
 };
 export function Icon({ name, size = 16, class: cls = '' }) {
   return html`<svg class=${'icon ' + cls} width=${size} height=${size} viewBox="0 0 24 24" fill="none" stroke="currentColor"

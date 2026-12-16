@@ -60,6 +60,7 @@ function ConnectionForm({ preset, connection, dataDir, tested, onClose, onSaved 
   const [apiFormat, setApiFormat] = useState(start.api);
   const [auth, setAuth] = useState(start.auth);
   const [enabled, setEnabled] = useState(start.enabled !== false);
+  const [windowText, setWindowText] = useState(start.contextWindow ? String(start.contextWindow) : '');
   const [key, setKey] = useState('');
   const [saved, setSaved] = useState(connection?.keySource === 'saved');
   const [replacing, setReplacing] = useState(false);
@@ -92,6 +93,11 @@ function ConnectionForm({ preset, connection, dataDir, tested, onClose, onSaved 
       const removed = !!result.keyRemoved;
       setCurrent(result);
       if (removed) setSaved(false);
+      if (windowText.trim() !== (result.contextWindow ? String(result.contextWindow) : '')) {
+        const contextWindow = windowText.trim() ? Number(windowText) : null;
+        await api('PUT', 'models/' + result.id + '/context-window', { contextWindow });
+        result = { ...result, contextWindow: contextWindow ?? undefined };
+      }
       // The key goes in after the address is saved, so a key typed with a new address is kept.
       if (key.trim() && auth !== 'none') { result = await api('PUT', 'models/' + result.id + '/key', { key: key.trim() }); setKey(''); setSaved(true); }
       onSaved(result, andTest, false, removed && !key.trim());
@@ -151,6 +157,8 @@ function ConnectionForm({ preset, connection, dataDir, tested, onClose, onSaved 
             <label>How the key is sent<select class="input" value=${auth} onChange=${event => setAuth(event.target.value)}>
               <option value="bearer">Authorization: Bearer header</option><option value="api-key">api-key header (Azure)</option><option value="none">No key</option></select>
               ${apiFormat === 'anthropic' && html`<span class="hint">Anthropic-format services always receive the key in an x-api-key header.</span>`}</label>
+            <label>Context window, in tokens<input class="input mono" type="number" min="4096" max="2000000" step="1" value=${windowText} onInput=${event => setWindowText(event.target.value)} placeholder=${apiFormat === 'openai' ? '32000' : '100000'} />
+              <span class="hint">How much the model can read at once. Long conversations are summarised before they reach it. Leave empty to use ${apiFormat === 'openai' ? '32,000' : '100,000'}.</span></label>
             <label>Environment variable<input class="input mono" value=${keyVar} maxlength="64" onInput=${event => setKeyVar(event.target.value)} placeholder="optional" spellcheck="false" />
               <span class="hint">Used when no key is saved here. Only the name is stored.</span></label>
             ${connection && html`<label class="check"><input type="checkbox" checked=${enabled} onChange=${event => setEnabled(event.target.checked)} /><span>Show in the agent list</span></label>`}
