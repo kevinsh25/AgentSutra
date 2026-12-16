@@ -199,7 +199,7 @@ export function Transcript({ items, session, compact }) {
   </div>`;
 }
 
-export function Composer({ placeholder, busy, onSend, onStop, children, autofocus, disabled, sendLabel = 'Send', attach }) {
+export function Composer({ placeholder, busy, onSend, onStop, children, autofocus, disabled, sendLabel = 'Send', attach, fill }) {
   const [text, setText] = useState('');
   const [over, setOver] = useState(false);
   const ref = useRef();
@@ -210,6 +210,7 @@ export function Composer({ placeholder, busy, onSend, onStop, children, autofocu
   const resize = () => { const el = ref.current; if (!el) return; el.style.height = 'auto'; el.style.height = Math.min(el.scrollHeight, 260) + 'px'; };
   useEffect(resize, [text]);
   useEffect(() => { if (autofocus) ref.current?.focus(); }, []);
+  useEffect(() => { if (fill) { setText(fill.text); ref.current?.focus(); } }, [fill]);   // text chosen elsewhere (an issue): the person reads and edits it before sending
   const ready = (text.trim() || files.list.length) && !disabled && !files.busy;
   const submit = async () => {
     if (!ready) return;

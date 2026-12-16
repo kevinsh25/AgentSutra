@@ -4,6 +4,7 @@ import { sendTestNotification, setNotificationsEnabled, useNotificationState } f
 import { Button, Confirm, Icon, MODES } from '/ui.mjs';
 import { SpendingLimits } from '/views/automations.mjs';
 import { DevicesPanel } from '/views/devices.mjs';
+import { IssueConnections } from '/views/issues.mjs';
 
 const NOTE = {
   on: 'On. You will be notified when a session needs your approval, and when one finishes or fails while this window is in the background.',
@@ -55,6 +56,7 @@ export function SettingsView() {
           <span>Start each session in its own Git worktree when the project allows it</span></label>
       </section>
       <${SpendingLimits} />
+      <${IssueConnections} />
       <section class="block">
         <h2>Projects</h2>
         ${!projects.length ? html`<p class="muted">No projects yet. Add one from <a href="#/new">New session</a>.</p>`

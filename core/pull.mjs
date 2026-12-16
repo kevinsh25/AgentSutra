@@ -8,7 +8,7 @@ const FIELDS = 'number,url,state,title,isDraft,headRefOid,reviewDecision,statusC
 const FEEDBACK_LIMIT = 30000;
 
 // The GitHub command-line tool, run without a shell and with a time limit. Only read commands are ever built here.
-function gh(args, cwd) {
+export function gh(args, cwd) {
   const env = { ...process.env, GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', GH_SPINNER_DISABLED: '1', NO_COLOR: '1', GH_PAGER: '' };
   // AGENTSUTRA_GH names the program to run when gh is not on the path.
   const program = process.env.AGENTSUTRA_GH || 'gh';

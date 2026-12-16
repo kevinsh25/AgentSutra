@@ -17,6 +17,8 @@ import { automationRoutes } from './routes/automations.mjs';
 import { dashboardRoutes } from './routes/dashboard.mjs';
 import { modelRoutes } from './routes/models.mjs';
 import { remoteRoutes } from './routes/remote.mjs';
+import { createHooks } from './hooks.mjs';
+import { issueRoutes } from './routes/issues.mjs';
 import { createRemote, deviceDecision, eventForDevice } from './remote.mjs';
 import { sessionRoutes } from './routes/sessions.mjs';
 import { reviewRoutes } from './routes/review.mjs';
@@ -49,6 +51,7 @@ async function run({ port = 4517, host = '127.0.0.1', demo = false, token = rand
   await providers.detect();
   const hub = createHub({ store, providers, commandLimitMs });
   const scheduler = createScheduler({ store, hub });
+  const hooks = createHooks({ scheduler, root: store.root });
   const streams = new Set();
   const deviceStreams = new Set();   // these get only what core/remote.mjs lets a device see
 
@@ -187,7 +190,7 @@ async function run({ port = 4517, host = '127.0.0.1', demo = false, token = rand
     const shown = reply => !device || !record(reply) ? reply : reply.worktree ? remote.sessionForDevice(reply) : record(reply.session) ? { ...reply, session: remote.sessionForDevice(reply.session) } : reply;
 
     // Feature areas keep their routes in their own modules.
-    for (const handle of [automationRoutes, dashboardRoutes, modelRoutes, compareRoutes, commandsRoutes, sessionRoutes, reviewRoutes, remoteRoutes]) {
+    for (const handle of [automationRoutes, issueRoutes, dashboardRoutes, modelRoutes, compareRoutes, commandsRoutes, sessionRoutes, reviewRoutes, remoteRoutes]) {
       const answer = await handle({ route, method, parts, id, sub, body, url, store, hub, providers, scheduler, remote, device });
       if (answer?.bytes) {   // a file download
         response.writeHead(answer.status || 200, { ...answer.headers, 'cache-control': 'no-store', 'content-length': answer.bytes.length });
@@ -241,8 +244,6 @@ async function run({ port = 4517, host = '127.0.0.1', demo = false, token = rand
         return json(response, 200, settings);
       }
       case 'POST providers/refresh': return json(response, 200, { providers: await providers.detect() });
-      case 'POST automations': return json(response, 201, scheduler.create(body));
-      case 'PATCH automations/:id': return json(response, 200, scheduler.update(id, body));
       case 'DELETE automations/:id': scheduler.remove(id); return json(response, 200, { ok: true });
       case 'POST automations/:id/run': return json(response, 202, await scheduler.runNow(id));
       default: throw new HttpError(404, 'No such endpoint.');
@@ -269,12 +270,15 @@ async function run({ port = 4517, host = '127.0.0.1', demo = false, token = rand
     try {
       const url = new URL(request.url, 'http://localhost');
       let device = null, owner = true;   // a paired device, or this computer's own session
+      const hook = url.pathname === '/hooks' || url.pathname.startsWith('/hooks/');   // a program calling a webhook: see core/hooks.mjs
       if (remote) {
         const early = await remote.preflight(request, response, url, { readBody, viaTunnel });
         if (early.handled) return;
         owner = early.kind === 'owner';
-        if (!owner) device = remote.authenticate(request, response);
+        if (!owner && !hook) device = remote.authenticate(request, response);
       } else if (!localHost(request, actualPort)) throw new HttpError(403, 'Open AgentSutra with the address it printed at startup.');
+      // The one route without the token cookie and the Origin check. The Host check above has run; the signature check is in hooks.mjs.
+      if (hook) return await hooks.handle(request, response, /^\/hooks\/([^/]{1,64})\/?$/.exec(url.pathname)?.[1] ?? '', { remote: !owner });
 
       // The launch link carries the token once; it becomes a cookie and leaves the address bar.
       if (url.pathname === '/' && url.searchParams.has('token')) {

@@ -1,4 +1,7 @@
+import { randomBytes } from 'node:crypto';
 import { nextCron, parseCron } from './cron.mjs';
+import { createSecrets } from './secrets.mjs';
+import { MAX_STARTS_PER_POLL, POLL_MS, SEEN_LIMIT, checksPrompt, failedChecks, issuePrompt, kindOf, listIssues, parseTrigger, pickIssues, triggerOf, webhookPrompt } from './triggers.mjs';
 import { limitReason, startOfDay } from './usage.mjs';
 import { HttpError, newId, now, record } from './util.mjs';
 
@@ -70,8 +73,14 @@ export function outcomeOf(meta) {
 }
 
 // Automations start a fresh session on a schedule while the app is running. `clock` can be replaced in tests.
+export const hookKey = id => 'hook-' + id;   // where a webhook's secret is kept in secrets.json
+const newSecret = () => 'whsec_' + randomBytes(24).toString('base64url');
+
 export function createScheduler({ store, hub, clock = now }) {
   let timer = null, unsubscribe = null;
+  const secrets = store.root ? createSecrets(store.root) : null;
+  const revealed = new Map();   // a new webhook secret, held until it has been shown once
+  const polling = new Set();
   const list = () => store.state.automations;
   const find = id => {
     const automation = list().find(entry => entry.id === id);
@@ -105,7 +114,12 @@ export function createScheduler({ store, hub, clock = now }) {
       if (typeof body.enabled !== 'boolean') throw new HttpError(400, 'Send enabled as true or false.');
       next.enabled = body.enabled;
     }
-    if (body.schedule !== undefined) next.schedule = parseSchedule(body.schedule);
+    if (body.trigger !== undefined) next.trigger = parseTrigger(body.trigger);
+    if (body.schedule !== undefined) {
+      if (kindOf(next) !== 'schedule') throw new HttpError(400, 'This automation is not started by a schedule.');
+      next.schedule = parseSchedule(body.schedule);
+    }
+    if (kindOf(next) !== 'schedule') { delete next.schedule; delete next.nextRunAt; }
     if (body.catchUp !== undefined) {
       if (!['skip', 'once'].includes(body.catchUp)) throw new HttpError(400, 'Choose whether to skip missed runs or run once when the app starts.');
       next.catchUp = body.catchUp;
@@ -150,25 +164,27 @@ export function createScheduler({ store, hub, clock = now }) {
     return spend && { code: 'spend', note: spend };
   }
 
-  // `why` is 'schedule', 'catch-up' or 'manual'. Only runs a person did not ask for are held back by the guards.
-  async function fire(automation, why = 'manual') {
+  // `why` is 'schedule', 'catch-up', 'manual', 'webhook', 'issue' or 'checks'. Only runs a person did not ask for are held back by the guards.
+  // Resolves to 'held', 'started' or 'failed'. `extra` can carry a prompt (the person's, with a marked block of outside text) and a short label.
+  async function launch(automation, why, extra = {}) {
     const t = clock();
-    automation.nextRunAt = nextRun(automation.schedule, t);
+    if (kindOf(automation) === 'schedule') automation.nextRunAt = nextRun(automation.schedule, t);
     const held = why === 'manual' ? null : guard(automation, t);
     if (held) {
       const last = automation.history?.[0];
       if (last?.skipped) Object.assign(last, { at: t, why, skipped: held.code, note: held.note, count: (last.count || 1) + 1 });   // one line for consecutive holds, with the latest reason
       else log(automation, { at: t, why, skipped: held.code, note: held.note });
       changed();
-      return automation;
+      return 'held';
     }
     automation.lastRunAt = t;
-    const entry = log(automation, { at: t, why });
+    const entry = log(automation, { at: t, why, ...(extra.label ? { label: extra.label } : {}) });
+    let outcome = 'started';
     try {
       const [session] = await hub.createSessions({
         projectId: automation.projectId, agents: [{ provider: automation.provider, model: automation.model }],
-        mode: automation.mode, isolate: automation.isolate, prompt: automation.prompt,
-        title: automation.name + ' · ' + new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }),
+        mode: automation.mode, isolate: automation.isolate, prompt: extra.prompt ?? automation.prompt,
+        title: automation.name + ' · ' + (extra.label || new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })),
         automationId: automation.id
       });
       automation.lastSessionId = session.id;
@@ -178,10 +194,12 @@ export function createScheduler({ store, hub, clock = now }) {
       if ((session.usage?.costUsd || 0) > 0) entry.costUsd = session.usage.costUsd;
     } catch (error) {
       automation.lastError = entry.error = error.message;
+      outcome = 'failed';
     }
     changed();
-    return automation;
+    return outcome;
   }
+  const fire = async (automation, why = 'manual', extra) => { await launch(automation, why, extra); return automation; };
 
   // Keeps the history in step with the sessions it points at.
   function settle(meta) {
@@ -208,7 +226,7 @@ export function createScheduler({ store, hub, clock = now }) {
 
   function tick() {
     const t = clock();
-    const due = list().filter(automation => automation.enabled && automation.nextRunAt && automation.nextRunAt <= t);
+    const due = list().filter(automation => automation.enabled && kindOf(automation) === 'schedule' && automation.nextRunAt && automation.nextRunAt <= t);
     let skipped = false;
     const runs = due.map(automation => {
       if (t - automation.nextRunAt <= LATE) return fire(automation, 'schedule');
@@ -218,13 +236,84 @@ export function createScheduler({ store, hub, clock = now }) {
       skipped = true;
     });
     if (skipped) changed();
-    return Promise.all(runs);
+    const polls = list().filter(automation => automation.enabled && kindOf(automation).startsWith('github-') && !polling.has(automation.id)
+      && !(automation.triggerState?.lastPollAt > t - POLL_MS)).map(poll);
+    return Promise.all([...runs, ...polls]);
   }
+
+  // ---- triggers that ask GitHub ---------------------------------------------------------------------------
+  // Each poll reads through the person's own gh. A run that the guards hold back is not marked as handled, so it is tried again at the next poll.
+  const bound = seen => [...seen].slice(-SEEN_LIMIT);
+  async function poll(automation) {
+    polling.add(automation.id);
+    const state = automation.triggerState = { ...automation.triggerState, lastPollAt: clock() };
+    const trigger = triggerOf(automation);
+    const alive = () => list().includes(automation) && automation.triggerState === state;   // removed, or its settings changed, while gh was working
+    try {
+      const project = store.state.projects.find(entry => entry.id === automation.projectId);
+      if (!project) { state.error = 'The project was removed from AgentSutra.'; return; }
+      if (trigger.kind === 'github-issue') {
+        const got = await listIssues(project.path);
+        if (!alive()) return;
+        if (got.error) { state.error = got.error; return; }
+        state.error = undefined;
+        const seen = new Set(state.seen || []);
+        if (!state.primed) {   // the issues that are open now are not new
+          for (const issue of got.issues) seen.add(issue.number);
+          state.primed = true; state.seen = bound(seen);
+          return;
+        }
+        const { start, refused } = pickIssues(got.issues, trigger, seen);
+        for (const issue of refused) seen.add(issue.number);
+        for (const issue of start.slice(0, MAX_STARTS_PER_POLL)) {
+          if (await launch(automation, 'issue', { prompt: issuePrompt(automation, issue), label: '#' + issue.number }) === 'held') break;
+          seen.add(issue.number);
+        }
+        state.seen = bound(seen);
+      } else {
+        const got = await failedChecks(project.path, trigger.branch);
+        if (!alive()) return;
+        if (got.error) { state.error = got.error; return; }
+        state.error = undefined;
+        state.branch = got.branch;
+        const seen = new Set(state.seen || []);
+        if (!state.primed) {   // a commit that has already failed is not news; one that is still running may yet fail
+          if (got.failed.length) seen.add(got.sha);
+          state.primed = true; state.seen = bound(seen);
+          return;
+        }
+        if (got.sha && got.failed.length && !seen.has(got.sha)) {
+          if (await launch(automation, 'checks', { prompt: checksPrompt(automation, got), label: got.sha.slice(0, 7) }) !== 'held') seen.add(got.sha);
+        }
+        state.seen = bound(seen);
+      }
+    } finally {
+      polling.delete(automation.id);
+      if (list().includes(automation)) changed();
+    }
+  }
+
+  // A webhook call that passed its signature check (core/hooks.mjs). The body is used only if the person turned that on.
+  async function receive(id, payload) {
+    const automation = list().find(entry => entry.id === id);
+    if (!automation || !automation.enabled || kindOf(automation) !== 'webhook') return;
+    await launch(automation, 'webhook', { prompt: webhookPrompt(automation, payload) });
+  }
+
+  // The webhook secret is made here and kept only in secrets.json. It is handed over once, to the reply that made it.
+  const issueSecret = id => {
+    if (!secrets) throw new HttpError(500, 'Webhooks need the data folder.');
+    const secret = newSecret();
+    secrets.set(hookKey(id), secret);
+    revealed.set(id, secret);
+    return secret;
+  };
+  const dropSecret = id => { secrets?.remove(hookKey(id)); revealed.delete(id); };
 
   return {
     create(body) {
       const automation = fields({ mode: 'auto-edit', isolate: false, enabled: true, model: '', catchUp: 'skip', skipIfRunning: true, maxPerDay: null, ...body });
-      for (const key of ['name', 'prompt', 'projectId', 'provider', 'schedule']) {
+      for (const key of ['name', 'prompt', 'projectId', 'provider', ...kindOf(automation) === 'schedule' ? ['schedule'] : []]) {
         if (!automation[key]) throw new HttpError(400, 'Missing ' + key + '.');
       }
       automation.catchUp ??= 'skip';
@@ -232,31 +321,44 @@ export function createScheduler({ store, hub, clock = now }) {
       automation.id = newId('a_');
       automation.createdAt = clock();
       automation.history = [];
-      automation.nextRunAt = nextRun(automation.schedule, clock());
+      if (kindOf(automation) === 'schedule') automation.nextRunAt = nextRun(automation.schedule, clock());
+      if (kindOf(automation) === 'webhook') issueSecret(automation.id);
       list().push(automation);
       changed();
       return automation;
     },
     update(id, body) {
       const automation = find(id);
-      const wasOn = automation.enabled;
+      const wasOn = automation.enabled, before = JSON.stringify([triggerOf(automation), automation.projectId]), wasKind = kindOf(automation);
       Object.assign(automation, fields(body, automation));
-      if (body.schedule !== undefined || (automation.enabled && !wasOn)) automation.nextRunAt = nextRun(automation.schedule, clock());
+      if (kindOf(automation) !== 'schedule') { delete automation.schedule; delete automation.nextRunAt; }
+      if (kindOf(automation) === 'schedule' && (body.schedule !== undefined || (automation.enabled && !wasOn) || wasKind !== 'schedule')) automation.nextRunAt = nextRun(automation.schedule, clock());
+      if (kindOf(automation) === 'webhook' && wasKind !== 'webhook') issueSecret(id);
+      if (kindOf(automation) !== 'webhook' && wasKind === 'webhook') dropSecret(id);
+      // New settings, or a resumed automation, start from what is there now: what is open already is not new.
+      if (before !== JSON.stringify([triggerOf(automation), automation.projectId]) || (automation.enabled && !wasOn)) delete automation.triggerState;
       changed();
       return automation;
     },
     remove(id) {
       find(id);
       store.state.automations = list().filter(entry => entry.id !== id);
+      dropSecret(id);
       changed();
     },
     runNow: id => fire(find(id), 'manual'),
+    // For a webhook: whether this automation can be called, and from where. `receive` starts a run for a call that passed its signature check.
+    hookTarget(id) { const automation = list().find(entry => entry.id === id); return automation && kindOf(automation) === 'webhook' ? { tunnel: !!automation.trigger.tunnel, enabled: automation.enabled } : null; },
+    receive,
+    // A new webhook secret, once. It is kept in secrets.json and cannot be read again.
+    rotateSecret(id) { if (kindOf(find(id)) !== 'webhook') throw new HttpError(400, 'Only a webhook automation has a secret.'); return issueSecret(id); },
+    takeSecret(id) { const secret = revealed.get(id); revealed.delete(id); return secret; },
     tick,
     start() {
       // A run that was due while the app was closed is skipped, unless the automation asks to catch up once.
       const t = clock();
       const missed = list().filter(automation => {
-        if (!automation.enabled) return false;
+        if (!automation.enabled || kindOf(automation) !== 'schedule') return false;
         const late = !!automation.nextRunAt && automation.nextRunAt <= t;
         automation.nextRunAt = nextRun(automation.schedule, t);
         return late && automation.catchUp === 'once';
