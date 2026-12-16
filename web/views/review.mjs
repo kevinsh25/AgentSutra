@@ -1,6 +1,7 @@
 import { html, useEffect, useRef, useState } from '/vendor/preact-htm.mjs';
 import { api, attempt, toast, useStore } from '/store.mjs';
 import { Button, Icon, Modal } from '/ui.mjs';
+import { CreatePullForm, FollowUp, MergeDialog } from '/views/pull-actions.mjs';
 
 // The review loop in the changes panel: comments on diff lines, publishing the branch, and the pull request's status.
 if (typeof document !== 'undefined' && !document.querySelector('link[href="/review.css"]')) document.head.append(Object.assign(document.createElement('link'), { rel: 'stylesheet', href: '/review.css' }));
@@ -180,6 +181,7 @@ function FeedbackDialog({ session, text, onClose }) {
 function PullPanel({ session }) {
   const [state, setState] = useState(null);
   const [dialog, setDialog] = useState(false);
+  const [merging, setMerging] = useState(false);
   const [busy, setBusy] = useState(false);
   const published = session.published;
   const load = () => {
@@ -193,7 +195,7 @@ function PullPanel({ session }) {
     <header><h3>Pull request</h3>
       <button type="button" class="icon-btn" onClick=${load} title="Refresh the pull request" aria-label="Refresh the pull request" disabled=${busy}><${Icon} name="refresh" size=${14} /></button></header>
     ${!state ? html`<p class="muted small">Looking for the pull request…</p>`
-      : !pull ? html`<p class="small">${state.message}</p>`
+      : !pull ? html`<p class="small">${state.message}</p>${state.reason === 'no-pull-request' && html`<${CreatePullForm} session=${session} onDone=${load} />`}`
       : html`
         <p class="pr-title"><span class="chip">${pull.state}${pull.isDraft ? ', draft' : ''}</span>
           ${link ? html`<a href=${link} target="_blank" rel="noopener noreferrer">#${pull.number}</a>` : html`<span>#${pull.number}</span>`} <span>${pull.title}</span></p>
@@ -208,6 +210,10 @@ function PullPanel({ session }) {
         ${(pull.reviews.length + pull.comments.length + pull.inline.length) > 0 && html`<p class="small muted">${pull.reviews.length + pull.comments.length + pull.inline.length} review comments and conversation comments. They are written by other people; read them on GitHub.</p>`}
         <div class="row wrap"><${Button} size="sm" icon="send" disabled=${!pull.feedback} onClick=${() => setDialog(true)}
           title=${pull.feedback ? '' : 'No check failed and nobody has commented.'}>Send failing checks and review comments to the agent<//></div>
+        ${pull.state === 'open' && !pull.isDraft && pull.headSha && html`<div class="row wrap"><${Button} size="sm" onClick=${() => setMerging(true)}>Merge pull request…<//></div>`}
+        ${pull.state === 'merged' && html`<p class="small"><strong>This pull request is merged.</strong> The worktree was kept.</p>`}
+        <${FollowUp} session=${session} pull=${pull} />
+        ${merging && html`<${MergeDialog} session=${session} pull=${pull} onClose=${() => setMerging(false)} onDone=${() => { setMerging(false); load(); }} />`}
         ${dialog && pull.feedback && html`<${FeedbackDialog} session=${session} text=${pull.feedback} onClose=${() => setDialog(false)} />`}`}
   </section>`;
 }

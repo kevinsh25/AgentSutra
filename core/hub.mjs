@@ -9,6 +9,7 @@ import { enabledServers } from './mcp.mjs';
 import { applyPatch, patchName, sha256, snapshotPatch } from './patch.mjs';
 import { createPublish, PUBLISHING } from './publish.mjs';
 import { createPull } from './pull.mjs';
+import { createPullWrite } from './pull-write.mjs';
 import { HttpError, clip, isDirectory, newId, now, record, slug, titleFrom } from './util.mjs';
 
 export const MODES = ['ask', 'auto-edit', 'plan', 'full'];
@@ -26,7 +27,7 @@ function within(root, path) {
 
 const COMMAND_WAIT = 'Wait for the command to finish, or stop it first.';
 
-export function createHub({ store, providers, commandLimitMs }) {
+export function createHub({ store, providers, commandLimitMs, followMs }) {
   const listeners = new Set();
   const sessions = new Map();   // id -> runtime
   const creating = new Set();   // worktree folders being made right now, before their session exists
@@ -626,6 +627,9 @@ export function createHub({ store, providers, commandLimitMs }) {
     if (commands.running(get(id))) throw new HttpError(409, COMMAND_WAIT);
     return publish(id, body);
   };
+  // Creating and merging the pull request, and the optional follow-up; see core/pull-write.mjs.
+  Object.assign(review, createPullWrite({ store, get, leaving, touch, pull: review.pull, publish: review.publish, send, followMs, note: (session, text) => emitter(session).info(text) }));
+  review.followStart(() => sessions.values());
 
   return {
     commandRunning: id => { const found = sessions.get(id); return !!found && commands.running(found); },
@@ -644,6 +648,7 @@ export function createHub({ store, providers, commandLimitMs }) {
     // Settles once every agent has gone.
     shutdown() {
       const closing = [];
+      review.followStop();
       for (const session of sessions.values()) {
         session.stopping = true;
         if (session.busy) { session.meta.status = 'idle'; store.saveMeta(session.meta); }

@@ -1,6 +1,6 @@
-# Review: comments, publishing and pull request status
+# Review: comments, publishing and the pull request
 
-This page covers three things in a session's **Changes** panel: comments on lines of the diff that you send back to the agent, publishing the session's branch so you can open a pull request, and a read-only view of that pull request's checks and reviews on GitHub. Publishing needs the session to run in its own worktree. Comments work for any session that has a Git diff.
+This page covers four things in a session's **Changes** panel: comments on lines of the diff that you send back to the agent, publishing the session's branch, the pull request's checks and reviews on GitHub, and creating, merging and following up on that pull request from the app. Publishing needs the session to run in its own worktree. Comments work for any session that has a Git diff.
 
 ## Comment on lines and send them to the agent
 
@@ -36,7 +36,7 @@ What it never does:
 
 - It never forces a push, and never pushes the base branch or any branch other than the session's.
 - It never waits for a password. Git runs without a terminal prompt, without a credential window and with a time limit of two minutes. ssh is told not to ask questions (`BatchMode`) unless you have set how ssh runs, in `GIT_SSH_COMMAND`, `GIT_SSH` or `core.sshCommand` (in the repository or your global Git settings), in which case your setting is used and the time limit alone ends a prompt. When the time is up, the push and the programs Git started for it are ended together, so it cannot finish after you were told it stopped. If Git needs credentials, nothing is pushed and the message tells you to push once from a terminal, which saves them. Then publish again.
-- It never merges, and never creates the pull request. You do that on the page the link opens.
+- It never merges, and never creates the pull request. Publishing only pushes. Creating and merging are separate buttons in the pull request panel (below), or you can use the page the link opens.
 
 While it runs, the session is locked: a discard, Commit, Merge, a message, a check, a hand-off, deleting the session and a second publish all answer "This session's branch is being published. Wait for it to finish." The lock ends when the publish ends, whatever the outcome.
 
@@ -61,4 +61,47 @@ When `gh` is missing, not signed in, or the remote is not on GitHub, the panel s
 
 Everything `gh` returns is treated as untrusted text. Titles, check names and comments are shown as plain text, with control and direction-changing characters removed and long text cut. A link is followed only if it is https on `github.com`.
 
-**Nothing is ever written to GitHub.** AgentSutra runs `gh pr view` and one read-only `gh api` request. It posts no comments, approves nothing and merges nothing.
+Status and the message above are read-only. Writing to GitHub happens only in the three ways described next.
+
+## Create the pull request
+
+When the branch is published and no pull request exists for it, the panel shows a form: **Title** (the session's title), **Description** (one line per commit subject on the branch, and nothing else an agent wrote), **Base branch** (the branch the session started from, or `main`) and **Create as a draft**. Edit them and click **Create pull request**.
+
+The server runs `gh pr create --repo github.com/OWNER/REPO --head BRANCH --base BASE --title=TITLE --body-file -` (plus `--draft` if ticked), with the description on standard input, never on the command line. OWNER/REPO is the repository the branch was pushed to, and BRANCH is the session's own published branch. Nothing else can be the head. It never uses `--fill` or `--web`, never names another repository, and never creates a pull request from a fork. It refuses, and says what to do, when:
+
+- the base is not a valid branch name, or is the session's own branch;
+- the title is empty, more than one line or over 256 characters, or the description is over 60,000 characters;
+- the title or the description contains a key or credential saved in the app (the message names the field);
+- a pull request already exists for the branch, or `gh` is missing or not signed in.
+
+On Windows a fake or real `gh.cmd` cannot be given `%`, `!` or line breaks in an argument; a title with those fails with a message saying so. A real `gh.exe` has no such limit.
+
+## Merge the pull request
+
+**Merge pull request…** opens a confirmation that shows the commit, the checks summary and the review decision as the app sees them now. You choose **Merge commit** (the default), **Squash and merge** or **Rebase and merge**, and whether to delete the branch on GitHub (off by default).
+
+The request carries the commit id you confirmed. The server reads the pull request again right before merging and refuses when it is not open, is a draft, has a different head commit than the one you confirmed, or has any failed check. A check that is running or has an unknown result also stops it, unless the dialog's second, separate box ("I understand that not every check has passed, and I want to merge anyway") is ticked, which sends `"evenIfChecksNotGreen": true`. A failed check is never overridden. The command is `gh pr merge NUMBER --repo github.com/OWNER/REPO --merge|--squash|--rebase --match-head-commit SHA`, with `--delete-branch` only if you ticked it. It never uses `--admin` or `--auto`.
+
+After a merge the panel shows the pull request as merged. The session and its worktree are kept; delete them yourself when you are done. Whether a branch deletion on GitHub also works when the branch is checked out in a worktree is up to `gh`; if it fails the merge itself may already have happened, so refresh the panel.
+
+## Follow up without clicking
+
+Off by default. In the pull request panel, tick **When checks fail or a reviewer comments, send it to the agent**. It is stored on the session, set only by you through the app: an agent, a paired device, a session update or a new session cannot turn it on, and there is no default for new sessions.
+
+While it is on and the app is running, the app asks `gh` about the session's pull request once a minute and, when the session is idle and there is something new, sends one message built by the same code as the **Send failing checks and review comments** message, so text from other people stays quoted and marked as theirs. Something new is:
+
+- a check that failed on the pull request's current head commit and was not sent before;
+- a review, review comment or conversation comment not sent before whose author's association with the repository is `OWNER`, `MEMBER` or `COLLABORATOR`. Comments from anyone else are never sent automatically; the panel counts them and you can send everything with the button as before.
+
+Limits:
+
+- At most 3 rounds per pull request by default; choose 1 to 10. The counter ("Round 1 of 3") is in the panel, with **Stop following up**.
+- Never while a turn is running or a permission is waiting, never for a pull request that is closed or merged, and never when the session is in Full access mode unless you confirmed that when turning it on. If the mode becomes Full access afterwards, follow-up turns itself off and says so.
+- Follow-up does not change the session's permission mode.
+- Every round adds an item to the transcript saying what was sent and why.
+
+A second setting, **Push the branch after each follow-up** (off by default), lets the app publish the session's branch after a round, with the same code as **Publish branch…** (never forced, only the session's own branch). Like Publish, it commits uncommitted changes in the worktree first, using the session title as the message. Without it, the panel says the agent's commits are waiting to be published.
+
+## What is written to GitHub
+
+AgentSutra writes to GitHub only when you click **Create pull request** or **Merge pull request**, or when you have turned on **Push the branch after each follow-up** for a session (a push, through Git). It posts no comments, approves nothing and never changes a pull request's settings. Creating, merging and both follow-up settings are closed to paired devices.
