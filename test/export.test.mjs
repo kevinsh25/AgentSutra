@@ -24,6 +24,7 @@ async function exported(t, { title = 'Fix the bug', items, usage, keys }) {
   appendFileSync(join(first.app.store.sessionDir(made.id), 'items.jsonl'), items.map(entry => JSON.stringify(entry)).join('\n') + '\n');
   if (keys) writeFileSync(join(first.home, 'secrets.json'), JSON.stringify(keys));
   first.app.store.flush();
+  await first.app.close();   // one server at a time on a data folder
   const kit = await startApp(t, { home: first.home });
   return { ...kit, id: made.id, project };
 }

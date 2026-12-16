@@ -162,7 +162,7 @@ test('the most runs per day holds back scheduled runs, not manual ones, and star
   assert.equal(automation.history[0].count, 2, 'the two held-back runs share one line');
   await r.scheduler.runNow(automation.id);
   assert.equal(r.sessionsOf(automation).length, 3, 'a person asking is never held back');
-  r.clock.time = at(6, 11, 8, 30);
+  r.clock.time = at(6, 11, 8, 30); automation.nextRunAt = r.clock.time;   // due right now, not missed while asleep
   await r.scheduler.tick();
   assert.equal(r.sessionsOf(automation).length, 4, 'a new day');
 });
@@ -203,14 +203,14 @@ test('a spending limit stops automations from starting sessions, never a person 
   assert.equal(r.sessions.find(meta => meta.id === 's_person1').status, 'running', 'nothing is stopped');
   await r.scheduler.runNow(automation.id);
   assert.equal(r.sessionsOf(automation).length, 2, 'a run a person asks for is never blocked');
-  r.clock.time = at(6, 11, 12); await r.scheduler.tick();
+  r.clock.time = at(6, 11, 12); automation.nextRunAt = r.clock.time; await r.scheduler.tick();
   assert.equal(r.sessionsOf(automation).length, 3, 'the daily limit starts over the next day');
   r.state.settings.limits = { dailyUsd: null, monthlyUsd: 1 };
-  r.clock.time = at(6, 12, 12); await r.scheduler.tick();
+  r.clock.time = at(6, 12, 12); automation.nextRunAt = r.clock.time; await r.scheduler.tick();
   assert.equal(r.sessionsOf(automation).length, 3, 'the monthly limit holds across days');
   assert.match(automation.history[0].note, /monthly spending limit/);
   r.state.settings.limits = { dailyUsd: null, monthlyUsd: null };
-  r.clock.time = at(6, 12, 13); await r.scheduler.tick();
+  r.clock.time = at(6, 12, 13); automation.nextRunAt = r.clock.time; await r.scheduler.tick();
   assert.equal(r.sessionsOf(automation).length, 4, 'no limit set');
 });
 
@@ -311,4 +311,148 @@ test('the usage, preview and settings routes check the token, the Host and the O
     assert.equal(await send(method, path, { body, headers: { host: '127.0.0.1:' + app.port, cookie, origin: 'http://evil.example' } }), 403, label + ' with a foreign Origin');
   }
   assert.ok(base);
+});
+
+// ---- review fixes ------------------------------------------------------------------------------
+
+test('the most runs per day counts sessions, so holds never let a second run start, and a limit above 50 applies', async t => {
+  const r = rig(t, { start: at(6, 10, 6) });
+  const automation = r.scheduler.create({ ...r.base, skipIfRunning: true, maxPerDay: 1, schedule: { type: 'interval', minutes: 5 } });
+  // The session is working on one tick and finished on the next, so the holds alternate between two reasons.
+  for (let i = 0; i < 80; i++) {
+    r.clock.time += 5 * MIN;
+    const [session] = r.sessionsOf(automation);
+    if (session) r.update(session, { status: i % 2 ? 'idle' : 'running' });
+    await r.scheduler.tick();
+  }
+  assert.equal(r.sessionsOf(automation).length, 1, 'one run on a day with a limit of one');
+  const runs = automation.history.filter(entry => !entry.skipped), holds = automation.history.filter(entry => entry.skipped);
+  assert.equal(runs.length, 1, 'the run is still in the history');
+  assert.equal(holds.length, 1, 'consecutive holds are one line whatever their reason');
+  assert.equal(holds[0].count, 79);
+  assert.match(holds[0].skipped, /^(running|daily-max)$/, 'the latest reason is kept');
+
+  const big = rig(t, { start: at(6, 10, 4) });
+  const many = big.scheduler.create({ ...big.base, maxPerDay: 55, schedule: { type: 'interval', minutes: 5 } });
+  for (let i = 0; i < 60; i++) { big.clock.time += 5 * MIN; await big.scheduler.tick(); }
+  assert.equal(big.sessionsOf(many).length, 55, 'a limit above the 50 entries of history still applies');
+});
+
+test('a hold never pushes a real run out of the history, and runs a person asked for do not count against the day', async t => {
+  const r = rig(t);
+  const automation = r.scheduler.create({ ...r.base, maxPerDay: 1 });
+  await r.scheduler.runNow(automation.id);
+  await r.scheduler.runNow(automation.id);
+  r.clock.time += HOUR; await r.scheduler.tick();
+  assert.equal(r.sessionsOf(automation).length, 3, 'manual runs are not counted, so the scheduled one starts');
+  // Real runs are kept under their own cap.
+  const r2 = rig(t);
+  const other = r2.scheduler.create(r2.base);
+  for (let i = 0; i < 50; i++) { r2.clock.time += MIN; await r2.scheduler.runNow(other.id); }
+  r2.state.settings.limits = { dailyUsd: 0.01, monthlyUsd: null };
+  r2.sessions[0].usage.costUsd = 5;
+  for (let i = 0; i < 40; i++) { r2.clock.time += HOUR; await r2.scheduler.tick(); }
+  assert.equal(other.history.filter(entry => !entry.skipped).length, 50, 'all 50 runs are still listed');
+  assert.ok(other.history.filter(entry => entry.skipped).length <= 20);
+});
+
+test('a due time long past (the computer slept) follows the catch-up setting instead of running as scheduled', async t => {
+  const r = rig(t);
+  const skip = r.scheduler.create({ ...r.base, name: 'Skip', schedule: { type: 'interval', minutes: 10 } });
+  const once = r.scheduler.create({ ...r.base, name: 'Once', catchUp: 'once', schedule: { type: 'interval', minutes: 10 } });
+  const prompt = r.scheduler.create({ ...r.base, name: 'On time', schedule: { type: 'interval', minutes: 10 } });
+  r.clock.time += 10 * MIN + 20000;   // a normal tick, a little late
+  await r.scheduler.tick();
+  assert.deepEqual([skip, once, prompt].map(a => r.sessionsOf(a).length), [1, 1, 1]);
+  assert.equal(skip.history[0].why, 'schedule');
+  r.clock.time += 6 * HOUR;   // asleep
+  await r.scheduler.tick();
+  assert.equal(r.sessionsOf(skip).length, 1, 'skip: nothing runs');
+  assert.equal(r.sessionsOf(once).length, 2);
+  assert.equal(once.history[0].why, 'catch-up');
+  assert.equal(skip.nextRunAt, r.clock.time + 10 * MIN, 'the next time is worked out from now');
+  await r.scheduler.tick();
+  assert.equal(r.sessionsOf(skip).length, 1);
+});
+
+test('enabled must be true or false, turning an automation on works out the next run, and the day limit must be a whole number', async t => {
+  const r = rig(t);
+  const automation = r.scheduler.create({ ...r.base, schedule: { type: 'interval', minutes: 10 } });
+  r.scheduler.update(automation.id, { enabled: false });
+  for (const bad of [1, 0, 'true', 'false', null, [], {}]) assert.throws(() => r.scheduler.update(automation.id, { enabled: bad }), /true or false/, JSON.stringify(bad));
+  assert.throws(() => r.scheduler.create({ ...r.base, enabled: 1 }), /true or false/);
+  assert.equal(automation.enabled, false);
+  r.clock.time += 5 * HOUR;
+  r.scheduler.update(automation.id, { name: 'Renamed' });   // any other change while off leaves it off
+  assert.equal(automation.nextRunAt < r.clock.time, true, 'still the old time while paused');
+  r.scheduler.update(automation.id, { enabled: true });
+  assert.equal(automation.nextRunAt, r.clock.time + 10 * MIN, 'the stale time is replaced when it is turned on');
+  await r.scheduler.tick();
+  assert.equal(r.sessionsOf(automation).length, 0, 'no run fires at once');
+  r.scheduler.update(automation.id, { enabled: false, name: 'x' });
+  r.clock.time += HOUR;
+  r.scheduler.update(automation.id, { enabled: true, name: 'y' });
+  assert.equal(automation.nextRunAt, r.clock.time + 10 * MIN, 'also when other fields change in the same request');
+
+  for (const bad of [true, false, [7], '7x', 1.5, 0, 1001, {}, '1e2', ' ']) assert.throws(() => r.scheduler.update(automation.id, { maxPerDay: bad }), /whole number from 1 to 1000/, JSON.stringify(bad));
+  assert.equal(r.scheduler.update(automation.id, { maxPerDay: 7 }).maxPerDay, 7);
+  assert.equal(r.scheduler.update(automation.id, { maxPerDay: ' 8 ' }).maxPerDay, 8);
+  assert.equal(r.scheduler.update(automation.id, { maxPerDay: '' }).maxPerDay, null);
+});
+
+test('a spending limit that rounds to nothing is refused instead of being stored as no limit', () => {
+  for (const tiny of [0.004, 0.001, 1e-9]) assert.throws(() => parseLimits({ dailyUsd: tiny }), /smallest limit is \$0\.01/);
+  assert.equal(parseLimits({ dailyUsd: 0.005 }).dailyUsd, 0.01);
+  assert.equal(parseLimits({ dailyUsd: 0.01 }).dailyUsd, 0.01);
+  assert.throws(() => parseLimits({ dailyUsd: 0 }), /greater than zero/);
+});
+
+test('cron schedules that run more often than every 5 minutes are refused, whatever the hour', async t => {
+  const { scheduler, base } = rig(t);
+  const make = expr => scheduler.create({ ...base, schedule: { type: 'cron', expr } });
+  for (const expr of ['* * * * *', '*/2 * * * *', '*/4 * * * *', '0,3 9 * * *', '0-4 9 * * *', '58,59 23 * * *', '0,59 0,23 * * *', '1,4 */2 * * *']) {
+    assert.throws(() => make(expr), /at least 5 minutes between runs/, expr);
+  }
+  for (const expr of ['*/5 * * * *', '0,5,10 9 * * *', '0 * * * *', '55 23 * * *', '0 0 * * *', '30 9 * * mon-fri', '0 */2 * * *', '57,2 23,0 * * *']) {
+    assert.equal(make(expr).schedule.type, 'cron', expr);
+  }
+});
+
+test('usage numbers from agents are coerced where they enter, so a string or NaN cannot break the totals', async t => {
+  const { app, call } = await startApp(t);
+  const project = await call('POST', 'projects', { path: tempRepo(t) });
+  let emit;
+  app.providers.open = async (id, context) => { emit = context.emit; return { async send() { }, async close() { } }; };
+  const { sessions } = await call('POST', 'sessions', { projectId: project.id, agents: [{ provider: 'demo' }], mode: 'ask', isolate: false, prompt: 'hi' });
+  const id = sessions[0].id;
+  for (let i = 0; i < 50 && !emit; i++) await new Promise(resolve => setTimeout(resolve, 20));
+  emit.usage({ inputTokens: '5', outputTokens: NaN, costUsd: '0.5' });
+  emit.usage({ inputTokens: 7, outputTokens: -3, costUsd: Infinity });
+  emit.usage({ inputTokens: 3, outputTokens: 4, costUsd: 0.25 });
+  emit.usage(undefined);
+  const usage = (await call('GET', 'sessions/' + id)).session.usage;
+  assert.deepEqual([usage.inputTokens, usage.outputTokens, usage.costUsd], [10, 4, 0.25]);
+  const summary = await call('GET', 'usage');
+  assert.equal(summary.total.costUsd, 0.25);
+  // Old saved sessions may hold anything: the summary does not throw on them either.
+  app.hub.sessions().find(meta => meta.id === id).usage = { inputTokens: '9', outputTokens: null, costUsd: '1.5', turns: 1 };
+  assert.deepEqual([(await call('GET', 'usage')).total.costUsd, (await call('GET', 'usage')).total.noCost], [0, 1]);
+});
+
+test('a history entry left without a session by a crash is marked as not started, and stops counting as a run', async t => {
+  const r = rig(t);
+  const automation = r.scheduler.create({ ...r.base, maxPerDay: 1 });
+  automation.history.unshift({ at: r.clock.time, why: 'schedule' });   // logged, then the app died before the session was saved
+  automation.history.unshift({ at: r.clock.time, why: 'schedule', skipped: 'running', note: 'x' }, { at: r.clock.time, why: 'manual', error: 'no folder' });
+  assert.equal((await r.scheduler.tick(), r.sessionsOf(automation).length), 0);
+  r.scheduler.stop();
+  const state = JSON.parse(JSON.stringify(r.state));
+  const again = rig(t, { state, start: r.clock.time });
+  await again.scheduler.start();
+  const entries = state.automations[0].history;
+  assert.match(entries.find(entry => entry.why === 'schedule' && !entry.skipped).error, /closed before the session was created/);
+  r.clock.time += HOUR;
+  again.clock.time = r.clock.time;
+  await again.scheduler.tick();
+  assert.equal(again.sessionsOf(state.automations[0]).length, 1, 'the day limit of one is not used up by the entry that never started');
 });
