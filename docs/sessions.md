@@ -75,12 +75,12 @@ If the model service refuses a request that carries an image (a model without vi
 
 ## Command palette
 
-`Ctrl+K` (`Cmd+K` on a Mac) or `/` puts the cursor in the search box in the sidebar. With the box empty, or with words that match, it lists actions above the search results:
+`Ctrl+K` (`Cmd+K` on a Mac) or `/` puts the cursor in the search box in the sidebar. Typing words searches sessions, and **Enter opens the first matching session**, as it did before the palette. Below the matches it lists the actions that only open something:
 
 - **New session**, and **Go to** each page: Dashboard, Models, Agents, MCP servers, Automations, Settings.
-- With a session open, **This session** actions that are also buttons there: stop the agent (while it works), change the permission mode, commit changes, open Changes, export as Markdown, open Commands. Commit is not offered while the agent works, as with its button.
+- With a session open, **This session** actions that only show something: open Changes, open Commands, export as Markdown, open the comparison.
 
-Type `>` first to see actions only. Typing words searches sessions as before and also narrows the actions. Use the arrow keys and Enter to choose, and Escape to close. Each action calls the same code as the button it matches; there is no separate route behind the palette.
+Actions that change something (stop the agent, change the permission mode, commit changes) are listed only after you type `>` first, so a word typed to search can never run one of them. After `>` the list shows every action, narrowed by what follows. Changing the mode to Full access from the palette asks for no confirmation, because the mode menu in the composer asks for none either: both call the same code. Enter does nothing while the search for what you typed is still running. Use the arrow keys and Enter to choose, and Escape to close. Each action calls the same code as the button it matches; there is no separate route behind the palette.
 
 On a paired phone or tablet only the actions the device may use are listed: the approvals page, and stopping a running session. Devices cannot search.
 
