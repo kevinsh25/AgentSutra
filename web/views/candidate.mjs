@@ -66,7 +66,8 @@ export function CheckOutput({ session, onClose }) {
   return html`<${Modal} title="Check output" onClose=${onClose} wide>
     <div class="modal-body">
       <p class="row wrap"><${CheckChip} session=${session} />
-        ${check && html`<span class="muted small">Runs <code>${commandLine(check)}</code> in this session's folder.</span>`}</p>
+        ${check && html`<span class="muted small">Runs <code>${commandLine(check)}</code> in this session's folder.</span>`}
+        ${session.check?.image && html`<span class="muted small">Ran in ${session.check.image}.</span>`}</p>
       <pre class="check-output mono" ref=${pre} tabindex="0" aria-label="Check output">${data ? (data.output || (session.check ? 'The check printed nothing.' : 'The check has not run yet.')) : 'Loading…'}</pre>
       ${data && data.output.length >= 48000 && html`<p class="muted small">Only the last 48,000 characters are kept.</p>`}
     </div>
@@ -198,7 +199,7 @@ export function CheckSettings({ project, onClose }) {
   return html`<${Modal} title=${'Check for ' + project.name} onClose=${onClose} wide>
     <form onSubmit=${submit}>
       <div class="modal-body form">
-        <div class="notice notice-info check-warn"><${Icon} name="shield" size=${15} /><span>The check runs a program on this computer, in each session's folder, with your user's permissions and no sandbox. It is the same for every candidate, and an agent cannot change it.</span></div>
+        <div class="notice notice-info check-warn"><${Icon} name="shield" size=${15} /><span>The check runs a program on this computer, in each session's folder, with your user's permissions, unless the project has a sandbox turned on (Sandbox… on the dashboard); then it runs in the container. It is the same for every candidate, and an agent cannot change it.</span></div>
         <label>Program<input class="input mono" value=${command} onInput=${event => setCommand(event.target.value)} placeholder="npm" required maxlength="500" />
           <span class="hint">A program name such as <code>npm</code> or <code>node</code>, or a full path. Do not put arguments here.</span></label>
         <label>Arguments, one per line<textarea class="input mono" rows="4" value=${args} onInput=${event => setArgs(event.target.value)} placeholder=${'test\n--silent'} spellcheck="false"></textarea>

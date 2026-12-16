@@ -405,8 +405,9 @@ export function createRemote({ root, publicHost, tlsCert, tlsKey, recheckMs = 50
     // What a device is told about the computer: no folders, no connection or agent settings.
     decorate(state, device) {
       if (!device) return { ...state, remote: { enabled: true, device: null } };
+      const sandboxed = new Set(state.projects.filter(project => project.sandbox).map(project => project.id));   // a session may say that it is sandboxed, nothing about how
       return { ...state, home: '', dataDir: '', automations: [], settings: { theme: state.settings.theme },
-        providers: state.providers.map(agentForDevice), projects: state.projects.map(projectForDevice), sessions: state.sessions.map(sessionForDevice),
+        providers: state.providers.map(agentForDevice), projects: state.projects.map(projectForDevice), sessions: state.sessions.map(session => sandboxed.has(session.projectId) ? { ...sessionForDevice(session), sandboxed: true } : sessionForDevice(session)),
         remote: { enabled: true, device: device.name } };
     },
     sessionForDevice,

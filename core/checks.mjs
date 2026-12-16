@@ -40,7 +40,7 @@ export function hideKeys(store, text, cut = false, keys = savedKeys(store)) {
 }
 
 // Runs a project's check in a session folder and keeps the result in the session's meta and data folder.
-export function createChecks({ store, touch }) {
+export function createChecks({ store, touch, sandbox }) {
   const runs = new Map();   // session id -> { child, stop, gone }
 
   const outputPath = id => join(store.sessionDir(id), 'check.log');
@@ -59,7 +59,9 @@ export function createChecks({ store, touch }) {
     runs.set(meta.id, run);
     const startedAt = now();
     try { rmSync(outputPath(meta.id), { force: true }); } catch { /* the earlier output stays until this run ends */ }
-    touch(session, { check: { status: 'running', exitCode: null, startedAt, finishedAt: null, digest } });
+    const boxed = sandbox?.configFor(meta) || null;   // the project's sandbox: the check runs in a container, see core/sandbox.mjs
+    const image = boxed ? { image: boxed.image } : {};
+    touch(session, { check: { status: 'running', exitCode: null, startedAt, finishedAt: null, digest, ...image } });
 
     let child = null, killTimer = null, drainTimer = null, limit = null;
     const add = text => {
@@ -68,6 +70,7 @@ export function createChecks({ store, touch }) {
     };
     function halt() {
       if (finished) return gone;
+      if (child?.stop) { child.stop(); return gone; }   // a container is ended by name, not only its client
       killGroup(child);
       if (process.platform !== 'win32' && child && !killTimer) {
         killTimer = setTimeout(() => killGroup(child, 'SIGKILL'), 1500);
@@ -80,14 +83,35 @@ export function createChecks({ store, touch }) {
       finished = true;
       for (const timer of [limit, killTimer, drainTimer]) clearTimeout(timer);
       // A test server or a watcher the program started must not stay behind in the session's folder.
-      if (child && process.platform !== 'win32') killGroup(child, 'SIGKILL');
+      if (child && !child.stop && process.platform !== 'win32') killGroup(child, 'SIGKILL');
       runs.delete(meta.id);
       if (session.gone) return release();   // the session was deleted meanwhile: write nothing for it
       try {
         writeAtomic(outputPath(meta.id), hidden(buffer, cut), 0o600);
         try { chmodSync(outputPath(meta.id), 0o600); } catch { /* not supported here */ }
       } catch { /* the session folder was removed meanwhile */ }
-      try { touch(session, { check: { status, exitCode, startedAt, finishedAt: now(), digest } }); } finally { release(); }
+      try { touch(session, { check: { status, exitCode, startedAt, finishedAt: now(), digest, ...image } }); } finally { release(); }
+    }
+
+    if (boxed) {
+      // The program and its arguments go to the container as they are, with no shell. A refusal ends the check with its reason.
+      child = sandbox.launch(meta, { argv: [check.command, ...check.args] });
+      child.stdout.setEncoding('utf8');
+      child.stderr.setEncoding('utf8');
+      child.stdout.on('data', add);
+      child.stderr.on('data', add);
+      child.once('error', error => { add(error.message + '\n'); finish('error', null); });
+      child.once('close', code => {
+        if (code === 125 && !stopRequested) add('\n[docker and podman use exit code 125 when they could not start the container. Nothing ran on this computer.]\n');
+        finish(settle(code), code);
+      });
+      limit = setTimeout(() => {
+        timedOut = true;
+        add('\nStopped: the check ran for longer than its limit of ' + check.timeoutSeconds + ' seconds.\n');
+        halt();
+      }, check.timeoutSeconds * 1000);
+      limit.unref?.();
+      return;
     }
 
     // A Windows .cmd or .bat file is started by cmd, which reads some characters specially even inside quotes.

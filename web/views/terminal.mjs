@@ -192,7 +192,7 @@ export function TerminalPanel({ session, onClose }) {
         <button class="term-tab-main" onClick=${() => setCurrent(term.id)} aria-pressed=${term.id === current}>${index + 1}${term.status === 'ended' ? ' (ended)' : ''}</button>
         <button class="icon-btn term-tab-x" onClick=${() => closeOne(term.id)} aria-label=${'Close terminal ' + (index + 1)} title="Close this terminal"><${Icon} name="x" size=${12} /></button></span>`)}
       ${info && !unavailable && html`<${Button} size="sm" icon="plus" busy=${busy} disabled=${shown.filter(term => term.status !== 'ended').length >= info.max} onClick=${open} title=${'At most ' + info.max + ' terminals per session'}>New<//>`}
-      <span class="muted small term-help">${unavailable ? '' : 'Your own shell in ' + (session.worktree ? 'this session\'s worktree' : 'the project folder') + ', as you, with no sandbox. Keys go to the shell while this panel has focus.'}</span>
+      <span class="muted small term-help">${unavailable ? '' : 'Your own shell in ' + (session.worktree ? 'this session\'s worktree' : 'the project folder') + ', as you, with no sandbox, even when the project has a sandbox for its commands. Keys go to the shell while this panel has focus.'}</span>
       <span class="spacer" /><button class="icon-btn" onClick=${close} aria-label="Close the terminal panel" title="Hide the panel (terminals keep running)"><${Icon} name="x" size=${15} /></button></header>
     ${error && html`<p class="notice notice-error term-note">${error}</p>`}
     ${problem && html`<p class="notice notice-error term-note" role="alert">${problem}</p>`}
