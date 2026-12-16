@@ -13,13 +13,20 @@ export const MAX_PATCH_BYTES = 20 * 1024 * 1024;
 export async function snapshotPatch(tree, base) {
   const dir = await mkdtemp(join(tmpdir(), 'sutra-index-'));
   const env = { ...process.env, GIT_INDEX_FILE: join(dir, 'index') };
-  const git = (args, options) => run('git', ['-c', 'core.quotepath=off', ...args], { cwd: tree, env, ...options });
+  // The person's own Git settings must not change the patch: a different prefix or a text
+  // conversion filter would make it apply to the wrong place or carry different content.
+  const pinned = ['-c', 'core.quotepath=off', '-c', 'diff.noprefix=false', '-c', 'diff.mnemonicPrefix=false', '-c', 'diff.submodule=short'];
+  const git = (args, options) => run('git', [...pinned, ...args], { cwd: tree, env, ...options });
   try {
     for (const args of [['read-tree', 'HEAD'], ['add', '-A']]) {
       const step = await git(args, { timeout: 120000 });
       if (step.code !== 0) throw new HttpError(409, 'Git could not read the changes in this session: ' + (step.stderr.trim().split('\n')[0] || 'unknown error') + '.');
     }
-    const diff = ['diff', '--cached', '--binary', '--full-index', '--no-color', '--no-ext-diff', '--no-renames', base];
+    const diff = ['diff', '--cached', '--binary', '--full-index', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/', base];
+    // A folder with its own .git is recorded as a link to a commit, not as files, so a patch would silently leave it out.
+    const raw = await git([...diff, '--raw', '-z'], { timeout: 120000 });
+    const nested = raw.code === 0 && raw.stdout.split('\0').some(field => /^:\d{6} 160000 /.test(field));
+    if (nested) throw new HttpError(409, 'This session contains a folder that is a Git repository of its own, which a patch cannot carry. Remove that folder\'s .git folder, or the folder, then try again.');
     const [patch, numstat] = await Promise.all([
       git(diff, { binary: true, maxBuffer: MAX_PATCH_BYTES + 1, timeout: 120000 }),
       git([...diff, '--numstat'], { timeout: 120000 })

@@ -8,24 +8,27 @@ A check is one program with fixed arguments that runs in a session's folder. It 
 
 1. Open the **Dashboard** and find the project under **Projects**, or open **New session** and choose the project. Click **Set a check…** (or **Check…** if one is set).
 2. Type the program in the first box: a name such as `npm` or `node`, or a full path. Put each argument on its own line, for example `test` on one line and `--silent` on the next.
-3. Choose whether it runs automatically, and set a time limit (1 to 7200 seconds, 900 by default).
+3. Choose whether it runs automatically (off unless you turn it on), and set a time limit (1 to 7200 seconds, 900 by default).
 
-The program is started directly, not through a shell. Quotes, `&&`, pipes and variables in the argument lines mean nothing special; each line is passed as one argument. On Windows a `.cmd` or `.bat` program is started through `cmd` with each argument quoted, the same way agents are started.
+The program is started directly, not through a shell. Quotes, `&&`, pipes and variables in the argument lines mean nothing special; each line is passed as one argument. On Windows a `.cmd` or `.bat` program has to be started through `cmd`, which reads some characters specially even inside quotes. A check that would pass such a program an argument containing `" % ! ^ & | <` or `>` is not started, and its output says why. Use the program's `.exe`, or `node` with the full path of its script.
 
 **A check runs a program on your computer under your user, with no sandbox.** It runs inside the candidate's folder, so it also runs whatever that candidate wrote, for example the test files an agent edited. Set a check only for a program you trust, and think about that before running `npm test` on code you have not read. Only you can set or change the check, through the app. An agent cannot.
+
+**Running it automatically is your choice, and it is off by default.** With it on, the app runs code an agent has just written as soon as the turn ends, without asking, whatever permission mode the session is in. In a mode where the agent must ask before running commands, that is a way around the question. Leave it off and start the check yourself unless you are content with that.
 
 ### When it runs
 
 - Automatically after a turn that finished without an error and was not stopped, if the session has its worktree and **Run it automatically** is on.
 - By hand from a session's check chip: click it, then **Run the check**. This works for any session whose folder exists and that is not working.
-- Sending a message to a session stops a running check first. Deleting a session, discarding its worktree, or closing the app stops it too, and waits for the program to end before any folder is removed.
+- Sending a message to a session stops a running check first and clears the earlier result, because the files are about to change. Deleting a session, discarding its worktree, or closing the app stops it too, and waits for the program to end before any folder is removed.
+- Stopping a check, or its time limit, also ends the programs it started, such as a test server. Committing and merging wait until the check has finished or been stopped.
 - After a restart, a check that was running shows as stopped.
 
 ### What you see
 
 Each candidate shows **Check passed**, **Check failed**, **Checking…**, **Check stopped** or **Check did not finish** (the program could not start or ran past its time limit). Candidates that have not been checked show **Not checked yet**, or **No check** when the project has none. Click the chip to read the output. The app keeps the last 48,000 characters of combined output in the session's data folder, readable only by you. Saved API keys, and the keys read from the environment variables your model settings name, are replaced with `[key hidden]` before it is stored. Other secrets that a program prints are not recognised, so avoid checks that print them.
 
-A passed check means the program exited with code 0. It does not mean the change is correct or safe.
+A passed check means the program exited with code 0. It does not mean the change is correct or safe. The chip shows the last run. If files were edited by hand afterwards, run the check again; a review brief says so when the result was for different changes.
 
 ## Pick a candidate
 
@@ -37,11 +40,13 @@ In a comparison, **Pick this one** marks the candidate you prefer. Only one can 
 
 The agent is told that a previous candidate's changes are already in the folder and should be reviewed and built on, followed by your text. If you write nothing, it is asked to review the changes and fix any problems it finds. The conversation is not copied. The new session joins the comparison, and it shows which session it continues from. If the changes cannot be applied, the new worktree and branch are removed and nothing is created. A hand-off is refused when the session is working, has no worktree on disk, or has no changes.
 
+The patch is built the same way whatever your own Git settings say, so a custom diff prefix or a text conversion filter does not change it. A folder that is a Git repository of its own, for example one a project generator made with `git init`, cannot travel in a patch: hand-off, download and brief are refused until its `.git` folder or the folder is removed.
+
 ## Download a patch and write a review brief
 
 **Share → Download patch** saves the candidate's whole change relative to its starting commit as one `.patch` file. It is the same patch a hand-off applies. It includes binary files, and it can be applied to a clean checkout of the starting commit with `git apply`. Above 20 MB it is refused.
 
-**Share → Review brief…** shows a short note you can copy and send with the file: the file name, the starting commit, the size, the number of files and lines changed, the check result and a SHA-256 digest. Type the goal for the reviewer in the box. The brief leaves out your prompt, the names of the changed files, the conversation, any logs and the changes themselves. The file name is made from the session title, so it can echo a few words of your prompt; rename the file if that matters.
+**Share → Review brief…** shows a short note you can copy and send with the file: the file name, the starting commit, the size, the number of files and lines changed, the check result and a SHA-256 digest. The check result is given only if the check ran on exactly these changes; otherwise the brief says it was run on different changes. Type the goal for the reviewer in the box. The brief leaves out your prompt, the names of the changed files, the conversation, any logs and the changes themselves. The file name is made from the session title, so it can echo a few words of your prompt; rename the file if that matters.
 
 The digest is of exactly the bytes **Download patch** returns at that moment. If the session changes afterwards, the digest changes, so make the brief after the last edit.
 

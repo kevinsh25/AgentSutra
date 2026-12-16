@@ -122,7 +122,8 @@ function HandoffDialog({ session, onClose }) {
 }
 
 export function briefText(brief, goal) {
-  const check = brief.check ? (LABEL[brief.check.status] || brief.check.status) + (brief.check.status === 'failed' ? ' (exit code ' + brief.check.exitCode + ')' : '') : 'No check was run';
+  const check = brief.check?.status === 'outdated' ? 'The check was run on different changes and has not been run on this patch'
+    : brief.check ? (LABEL[brief.check.status] || brief.check.status) + (brief.check.status === 'failed' ? ' (exit code ' + brief.check.exitCode + ')' : '') : 'No check was run';
   return ['Please review this change.', '',
     'Goal: ' + (goal.trim() || '(not written yet)'), '',
     'Patch file: ' + brief.filename,
@@ -181,7 +182,7 @@ export function CheckSettings({ project, onClose }) {
   const current = project.check;
   const [command, setCommand] = useState(current?.command || '');
   const [args, setArgs] = useState((current?.args || []).join('\n'));
-  const [auto, setAuto] = useState(current ? current.auto : true);
+  const [auto, setAuto] = useState(current ? current.auto : false);
   const [seconds, setSeconds] = useState(String(current?.timeoutSeconds || 900));
   const [busy, setBusy] = useState(false);
   const save = async check => {
@@ -201,9 +202,10 @@ export function CheckSettings({ project, onClose }) {
         <label>Program<input class="input mono" value=${command} onInput=${event => setCommand(event.target.value)} placeholder="npm" required maxlength="500" />
           <span class="hint">A program name such as <code>npm</code> or <code>node</code>, or a full path. Do not put arguments here.</span></label>
         <label>Arguments, one per line<textarea class="input mono" rows="4" value=${args} onInput=${event => setArgs(event.target.value)} placeholder=${'test\n--silent'} spellcheck="false"></textarea>
-          <span class="hint">Each line is passed as one argument, exactly as written. There is no shell, so quotes, <code>&&</code> and <code>|</code> have no special meaning. Blank lines are ignored.</span></label>
+          <span class="hint">Each line is passed as one argument, exactly as written. There is no shell, so quotes, <code>&&</code> and <code>|</code> have no special meaning. Blank lines are ignored. On Windows, a <code>.cmd</code> or <code>.bat</code> program cannot take an argument containing <code>" % ! ^ & | < ></code>.</span></label>
         <label class="check"><input type="checkbox" checked=${auto} onChange=${event => setAuto(event.target.checked)} />
           <span>Run it automatically when an agent finishes a turn without errors</span></label>
+        <span class="hint">Off, you start the check yourself for each candidate. On, the check runs code the agent has just written without asking you first, in every permission mode.</span>
         <label>Time limit in seconds<input class="input mono" type="number" min="1" max="7200" step="1" value=${seconds} onInput=${event => setSeconds(event.target.value)} />
           <span class="hint">The check is stopped after this long. Between 1 and 7200.</span></label>
       </div>

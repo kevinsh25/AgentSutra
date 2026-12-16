@@ -32,14 +32,22 @@ export function killTree(child, signal = 'SIGTERM') {
 
 // Start a program without a shell. A Windows .cmd or .bat file cannot start without one,
 // so it goes through cmd with each argument quoted. Shared by agents and project checks.
-export function spawnProgram(command, args, { cwd, env, stdin = 'pipe' }) {
+// With `group`, the program leads its own process group on Linux and macOS, so `killGroup` can end what it started.
+export function spawnProgram(command, args, { cwd, env, stdin = 'pipe', group = false }) {
   const file = which(command, env) || command;
   env = forChild(file, env);
   const stdio = [stdin, 'pipe', 'pipe'];
   const windowsShim = process.platform === 'win32' && /\.(cmd|bat)$/i.test(file);
   return windowsShim
     ? spawn('"' + file + '"', args.map(quoteForCmd), { cwd, env, shell: true, windowsHide: true, stdio })
-    : spawn(file, args, { cwd, env, shell: false, windowsHide: true, stdio });
+    : spawn(file, args, { cwd, env, shell: false, windowsHide: true, stdio, detached: group && process.platform !== 'win32' });
+}
+
+// End a program started with `group` and everything it started, even after the program itself has ended.
+export function killGroup(child, signal = 'SIGTERM') {
+  if (!child?.pid) return;
+  if (process.platform === 'win32') return killTree(child, signal);
+  try { process.kill(-child.pid, signal); } catch { try { child.kill(signal); } catch { /* already gone */ } }
 }
 
 // Start a child that speaks newline-delimited JSON on stdio. `onMessage`

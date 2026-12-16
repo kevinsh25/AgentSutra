@@ -4,7 +4,7 @@ export async function compareRoutes({ route, id, body, hub }) {
   switch (route) {
     case 'PATCH projects/:id': return { body: hub.updateProject(id, body) };
     case 'GET sessions/:id/check': return { body: hub.checkOutput(id) };
-    case 'POST sessions/:id/check': return { status: 202, body: hub.startCheck(id) };
+    case 'POST sessions/:id/check': return { status: 202, body: await hub.startCheck(id) };
     case 'DELETE sessions/:id/check': return { body: await hub.stopCheck(id) };
     case 'POST sessions/:id/pick': return { body: hub.pick(id, body.picked) };
     case 'POST sessions/:id/handoff': return { status: 201, body: { session: await hub.handoff(id, body) } };

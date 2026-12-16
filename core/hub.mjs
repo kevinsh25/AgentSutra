@@ -57,6 +57,7 @@ export function createHub({ store, providers }) {
   }
   function touch(session, patch = {}) {
     Object.assign(session.meta, patch, { updatedAt: now() });
+    if (session.gone) return;   // a turn can end after its session was deleted: nothing is written or announced for it
     store.saveMeta(session.meta);
     broadcast({ type: 'session', session: session.meta });
   }
@@ -77,6 +78,7 @@ export function createHub({ store, providers }) {
       session.items.push(current);
       session.index.set(current.id, current);
     }
+    if (session.gone) return current;
     if (persist) store.appendItem(session.meta.id, current); else session.dirty.add(current.id);
     broadcast({ type: 'item', sessionId: session.meta.id, item: current });
     return current;
@@ -86,11 +88,13 @@ export function createHub({ store, providers }) {
     let current = session.index.get(id);
     if (!current) return upsert(session, { id, type, text: delta, streaming: true, ...extra }, { persist: false });
     current.text = (current.text || '') + delta;
+    if (session.gone) return current;
     session.dirty.add(id);
     broadcast({ type: 'delta', sessionId: session.meta.id, id, text: delta });
     return current;
   }
   function flush(session) {
+    if (session.gone) return session.dirty.clear();
     for (const id of session.dirty) {
       const item = session.index.get(id);
       if (item) store.appendItem(session.meta.id, item);
@@ -189,8 +193,15 @@ export function createHub({ store, providers }) {
     let failed = null;
     try {
       await checks.stop(session);   // the agent is about to change the files the check is reading
+      leaving(session);
+      if (session.meta.check) touch(session, { check: undefined });   // its result was for the files as they were
       if (!isDirectory(session.meta.cwd)) throw new Error('The working folder ' + session.meta.cwd + ' no longer exists.');
-      if (!session.driver) session.driver = await providers.open(session.meta.provider, context(session));
+      if (!session.driver) {
+        const driver = await providers.open(session.meta.provider, context(session));
+        // The session may have been deleted while the agent was starting. Nothing else would ever stop it.
+        if (session.removing || session.gone) { try { await driver.close(); } catch { /* already gone */ } leaving(session); }
+        session.driver = driver;
+      }
       await session.driver.send(text);
     } catch (error) {
       if (!session.stopping) failed = error;
@@ -215,20 +226,38 @@ export function createHub({ store, providers }) {
     else if (!failed && !session.stopping) autoCheck(session);
   }
 
+  // A session whose folder is being removed takes no new work: an agent or a check started now would
+  // sit in that folder, and nothing would stop it once the session is gone.
+  function leaving(session) {
+    if (session.removing || session.gone) throw new HttpError(409, 'This session is being removed.');
+  }
+
   // After a clean turn, run the project's check if it is set to run by itself and there is a folder to run it in.
   function autoCheck(session) {
     const check = store.state.projects.find(entry => entry.id === session.meta.projectId)?.check;
     const tree = session.meta.worktree;
-    if (check?.auto && tree && !tree.removed && !session.meta.closed && isDirectory(session.meta.cwd) && !checks.running(session)) checks.start(session, check);
+    if (check?.auto && tree && !tree.removed && !session.meta.closed) beginCheck(session, check).catch(() => {});
   }
-  function startCheck(id) {
+  // Notes which changes the check is about to see, then starts it unless the session moved on meanwhile.
+  async function beginCheck(session, check) {
+    const tree = session.meta.worktree;
+    let digest;
+    if (tree && !tree.removed && isDirectory(tree.path)) {
+      try { digest = sha256((await snapshotPatch(tree.path, tree.base)).bytes); } catch { /* unknown: a brief will then call the result outdated */ }
+    }
+    if (session.busy || session.removing || session.gone || session.meta.closed || checks.running(session) || !isDirectory(session.meta.cwd)) return false;
+    checks.start(session, check, digest);
+    return true;
+  }
+  async function startCheck(id) {
     const session = get(id);
     const check = project(session.meta.projectId).check;
+    leaving(session);
     if (session.busy) throw new HttpError(409, 'Wait for the agent to finish, or stop it first.');
     if (!check) throw new HttpError(409, 'This project has no check yet. Set one from the project\'s card on the dashboard.');
     if (session.meta.closed || !isDirectory(session.meta.cwd)) throw new HttpError(409, 'This session\'s folder no longer exists, so there is nothing to check.');
     if (checks.running(session)) throw new HttpError(409, 'The check is already running.');
-    checks.start(session, check);
+    if (!await beginCheck(session, check)) throw new HttpError(409, 'The session changed while the check was starting. Try again.');
     return session.meta;
   }
   async function stopCheck(id) {
@@ -242,6 +271,7 @@ export function createHub({ store, providers }) {
     if (typeof text !== 'string' || !text.trim()) throw new HttpError(400, 'Write a message first.');
     if (text.length > 400000) throw new HttpError(413, 'That message is too long.');
     if (session.meta.closed) throw new HttpError(409, 'This session is closed because its worktree was removed.');
+    leaving(session);
     const itemId = newId('u_');
     if (session.busy) {
       upsert(session, { id: itemId, type: 'user', text, queued: true });
@@ -379,14 +409,19 @@ export function createHub({ store, providers }) {
 
   async function deleteSession(id) {
     const session = get(id);
+    session.removing = true;
     session.stopping = true;
     session.queue.length = 0;
     cancelPermissions(session);
-    await Promise.all([closeDriver(session), checks.stop(session)]);
-    const tree = session.meta.worktree;
-    if (tree && !tree.removed) {
-      try { await git.removeWorktree(tree.repo, tree.path, tree.branch); } catch (error) { throw new HttpError(409, error.message); }
+    try {
+      await Promise.all([closeDriver(session), checks.stop(session)]);
+      const tree = session.meta.worktree;
+      if (tree && !tree.removed) await git.removeWorktree(tree.repo, tree.path, tree.branch);
+    } catch (error) {
+      session.removing = false;   // the session stays, and can be deleted again once the folder is free
+      throw new HttpError(409, error.message);
     }
+    session.gone = true;
     sessions.delete(id);
     store.removeSession(id);
     broadcast({ type: 'session.deleted', sessionId: id });
@@ -402,7 +437,10 @@ export function createHub({ store, providers }) {
   async function gitAction(id, { action, message }) {
     const session = get(id);
     const meta = session.meta;
+    leaving(session);
     if (session.busy) throw new HttpError(409, 'Wait for the agent to finish, or stop it first.');
+    // A check may be writing files at this moment; committing or merging now would take them along.
+    if (action !== 'discard' && checks.running(session)) throw new HttpError(409, 'Wait for the check to finish, or stop it first.');
     const tree = meta.worktree;
     const note = typeof message === 'string' && message.trim() ? message.trim().slice(0, 2000) : meta.title;
     if (tree?.removed) throw new HttpError(409, 'This session is closed because its worktree was removed.');
@@ -428,8 +466,11 @@ export function createHub({ store, providers }) {
         return result;
       }
       if (action === 'discard') {
-        await Promise.all([closeDriver(session), checks.stop(session)]);
-        await git.removeWorktree(tree.repo, tree.path, tree.merged ? null : tree.branch);
+        session.removing = true;
+        try {
+          await Promise.all([closeDriver(session), checks.stop(session)]);
+          await git.removeWorktree(tree.repo, tree.path, tree.merged ? null : tree.branch);
+        } finally { session.removing = false; }
         touch(session, { worktree: { ...tree, removed: true }, closed: true, archived: true });
         emitter(session).info(tree.merged ? 'Removed the worktree. The merged branch ' + tree.branch + ' was kept.' : 'Removed the worktree and its branch.');
         return { discarded: true };
@@ -457,6 +498,7 @@ export function createHub({ store, providers }) {
   // The folder holding a session's changes, or a refusal that says why there is none.
   function changesOf(session) {
     const { meta } = session;
+    leaving(session);
     const tree = meta.worktree;
     if (!tree || tree.removed || meta.closed || !isDirectory(tree.path)) throw new HttpError(409, 'This session has no worktree on disk, so there is no patch to make. Only sessions that ran in their own worktree can be handed over or exported.');
     return tree;
@@ -479,7 +521,10 @@ export function createHub({ store, providers }) {
   async function brief(id) {
     const { session, tree, bytes, name, files, additions, deletions } = await patchOf(id);
     if (!bytes.length) throw new HttpError(409, 'This session has no changes to describe yet.');
-    return { base: tree.base, filename: name, sha256: sha256(bytes), bytes: bytes.length, files, additions, deletions, check: session.meta.check || null };
+    const digest = sha256(bytes), last = session.meta.check;
+    // A result only counts for the changes it was run against.
+    const check = !last ? null : { status: last.status === 'running' || last.digest === digest ? last.status : 'outdated', exitCode: last.exitCode, startedAt: last.startedAt, finishedAt: last.finishedAt };
+    return { base: tree.base, filename: name, sha256: digest, bytes: bytes.length, files, additions, deletions, check };
   }
 
   const PREAMBLE = 'A previous candidate\'s changes are already applied in this folder, uncommitted. Review them and build on them instead of starting over.';
@@ -496,7 +541,8 @@ export function createHub({ store, providers }) {
     if (mode !== undefined && !MODES.includes(mode)) throw new HttpError(400, 'Unknown permission mode.');
     if (model !== undefined && typeof model !== 'string') throw new HttpError(400, 'The model must be text.');
     if (prompt !== undefined && typeof prompt !== 'string') throw new HttpError(400, 'The prompt must be text.');
-    if (prompt && prompt.length > 400000) throw new HttpError(413, 'That message is too long.');
+    const message = PREAMBLE + '\n\n' + (prompt && prompt.trim() ? prompt.trim() : REVIEW);
+    if (message.length > 400000) throw new HttpError(413, 'That message is too long.');
     const target = project(meta.projectId);
     if (!isDirectory(target.path)) throw new HttpError(409, 'The project folder is missing.');
     const { bytes } = await snapshotPatch(tree.path, tree.base);
@@ -532,7 +578,7 @@ export function createHub({ store, providers }) {
     store.saveMeta(created);
     if (!meta.groupId) touch(source, { groupId });
     broadcast({ type: 'session', session: created });
-    send(newSessionId, PREAMBLE + '\n\n' + (prompt && prompt.trim() ? prompt.trim() : REVIEW));
+    send(newSessionId, message);
     return created;
   }
 
