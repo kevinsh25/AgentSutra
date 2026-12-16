@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<meta name="robots" content="noindex">
+<title>Pair this device · AgentSutra</title>
+<style>
+  :root { color-scheme: dark light; --bg: #0d0f11; --fg: #e8eaed; --muted: #9aa0a6; --line: #2a2f35; --accent: #4f8cff; --bad: #ff7b72; }
+  @media (prefers-color-scheme: light) { :root { --bg: #f5f6f7; --fg: #1c1f23; --muted: #5f6368; --line: #d5d9de; } }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.5 system-ui, sans-serif; }
+  main { max-width: 26rem; margin: 0 auto; padding: 12vh 1.25rem 3rem; }
+  h1 { font-size: 1.35rem; margin: 0 0 .5rem; }
+  p { color: var(--muted); margin: 0 0 1.25rem; }
+  label { display: block; font-weight: 600; margin-bottom: 1rem; }
+  input { display: block; width: 100%; box-sizing: border-box; margin-top: .35rem; padding: .8rem .9rem; font: inherit; color: inherit; background: transparent; border: 1px solid var(--line); border-radius: 8px; }
+  input.code { font: 600 1.6rem/1.2 ui-monospace, monospace; letter-spacing: .15em; text-transform: uppercase; text-align: center; }
+  button { width: 100%; padding: .9rem; font: inherit; font-weight: 600; color: #fff; background: var(--accent); border: 0; border-radius: 8px; }
+  button:disabled { opacity: .6; }
+  #msg { min-height: 1.5em; margin-top: 1rem; color: var(--bad); }
+  #msg.ok { color: inherit; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Pair this device</h1>
+  <p>On the computer running AgentSutra, open Settings, then Devices, then Pair a device. Type the code it shows. The code works once and expires after five minutes.</p>
+  <form id="form" autocomplete="off">
+    <label>Pairing code<input id="code" class="code" inputmode="text" autocapitalize="characters" autocorrect="off" spellcheck="false" maxlength="12" placeholder="ABCD-EFGH" required></label>
+    <label>Name for this device<input id="name" maxlength="40" placeholder="My phone" autocomplete="off"></label>
+    <button id="go" type="submit">Pair</button>
+    <div id="msg" role="status" aria-live="polite"></div>
+  </form>
+</main>
+<script src="/pair/app.mjs" type="module"></script>
+</body>
+</html>
