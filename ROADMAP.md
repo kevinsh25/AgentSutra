@@ -47,6 +47,28 @@ We compared the app again with T3 Code, Hermes Agent, Agent Orchestrator, their 
 
 Some differences are deliberate. AgentSutra has no telemetry, no account, no relay server and no hosted agents, and its forks of other tools show that people remove those when they are there. It has no plugin API, built-in browser or chat gateways. A hand-off passes a patch, not a transcript.
 
+### A second look, December 2026
+
+The ten items above are being built. We looked again, this time also at Paradev (formerly Superset), Sculptor, Opcode, Happy, Omnara, CCManager, Nimbalyst (formerly Crystal), Zed's agent panel and the hosted agents (Codex, Claude Code on the web, Cursor, Copilot, Jules, Devin). Most of this comes from their READMEs; Conductor's site and the Codex app documentation could not be reached, and the hosted agents are described from search results or memory. This is what would still be missing, in the order we think people would miss it.
+
+1. **A live preview of the worktree's app.** Each workspace gets its own dev-server port, the running app shows in a pane, and you can click an element to send it to the agent. Vibe Kanban, Paradev, Orca and Paseo have this. A preview pane is not a general browser, so the "no built-in browser" line below needs another look.
+2. **The rest of the Git lifecycle.** Rebasing a worktree onto its base branch, handing merge conflicts to the agent, a drafted commit message and pull request text, stacked pull requests, reverting.
+3. **Notifications on the phone.** The paired web view hears nothing while it is closed. Web Push to the installed web app would do it without a relay of ours, opt-in and with no content in the push itself.
+4. **A terminal mode for any command-line agent.** Running an agent's own terminal interface in the app, for agents that speak no structured protocol (Cursor Agent, Copilot CLI, Amp, Droid, Kiro, Pi).
+5. **More agents, and installing them from the ACP registry.** Others list ten to twenty-three agents; AgentSutra has six presets.
+6. **Changing agent or model in the middle of a conversation.** AgentSutra hands over a patch, not a transcript, on purpose. A summary could be an option.
+7. **Forking a conversation from any message into a new worktree.** Possible once checkpoints exist.
+8. **Subscription limits.** People on a subscription hit five-hour and weekly windows, not a dollar amount. AgentSutra only counts the cost an agent reports.
+9. **A reviewer agent.** When a session finishes, hand its change to another agent for review before a person reads it.
+10. **A command line and a documented API for scripts.** `agentsutra run` exists for the benchmark kit; the HTTP API is not documented for others to build on.
+11. **Several of your own machines in one window, over SSH.**
+12. **Sessions that survive quitting or updating the app.** A running turn ends when the app stops.
+13. **An approval mode between *Ask first* and *Full access*** that lets a classifier decide routine requests, as Claude Code's auto mode does.
+14. **Smaller comforts.** Split panes, previews of images, PDFs and Markdown, dragging files into the prompt, quick-open across workspaces.
+15. **Agents that test their own work** with a browser or an emulator and attach what they saw.
+
+What we will still not copy: hosted relays and accounts, paid tiers and cloud workspaces, telemetry that is on unless you turn it off, chat bots that let other people drive an agent running with your permissions, a plugin API inside the app, skills that rewrite themselves, and shared workspaces that need accounts.
+
 ## Next
 
 - **Verify every preset.** Run full sessions with a signed-in Codex, Gemini CLI, opencode, Goose and Hermes, and with live keys for the main model services. Record the versions and fix what differs from the stand-ins. Run the benchmark kit with real agents, with repeats, and publish the raw results.
