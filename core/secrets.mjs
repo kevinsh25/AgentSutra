@@ -66,3 +66,18 @@ export function redact(text, ...keys) {
   }
   return out;
 }
+
+// Variables the app reads a credential from when none is named: the built-in agent's fallbacks for its two API
+// formats (core/sutra/anthropic.mjs, core/sutra/openai.mjs) and the Anthropic sign-in token.
+const DEFAULT_KEY_VARS = ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_AUTH_TOKEN'];
+
+// Every value that must not appear in anything stored or shown: the saved keys, and the values of the
+// environment variables the app can use as credentials (the defaults and those named in the model settings).
+export function credentialValues(settings, secrets, env = process.env) {
+  const values = secrets.all();
+  const names = [...DEFAULT_KEY_VARS, settings?.sutra?.keyVar, ...(settings?.models || []).map(model => model?.keyVar)];
+  for (const name of new Set(names)) {
+    if (typeof name === 'string' && name && Object.hasOwn(env, name) && typeof env[name] === 'string' && env[name]) values.push(env[name]);
+  }
+  return values;
+}

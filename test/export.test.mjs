@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { join } from 'node:path';
-import { startApp, tempDir } from './helpers.mjs';
+import { cleanup, startApp, tempDir } from './helpers.mjs';
+import { credentialValues } from '../core/secrets.mjs';
 import { fence, inline, plain } from '../core/export.mjs';
 
 let n = 0;
@@ -114,6 +115,42 @@ test('an export never holds a saved key, and the file name is plain ASCII', asyn
   const disposition = response.headers.get('content-disposition');
   assert.match(disposition, /^attachment; filename="[A-Za-z0-9._-]+\.md"$/);
   assert.ok(!disposition.includes('..'));
+});
+
+test('keys with _, - and ~ are hidden before escaping, in titles, notes, plans and tool titles', async t => {
+  const key = 'sk-ab_cd~ef-GH_ij~klmn-1234';
+  const kit = await exported(t, { title: 'Deploy with ' + key, keys: { 'm-a': key }, items: [
+    item('info', { text: 'Using ' + key + ' now' }),
+    item('plan', { id: 'plan', entries: [{ text: 'Rotate ' + key, status: 'pending' }] }),
+    item('tool', { name: 'bash', kind: 'bash', title: 'curl -H "x-api-key: ' + key + '"', status: 'ok', output: 'ok' }),
+    item('permission', { toolName: 'bash', kind: 'bash', title: 'echo ' + key, status: 'allowed' })] });
+  const text = await (await kit.raw('GET', '/api/sessions/' + kit.id + '/export')).text();
+  for (const part of ['ab_cd', 'ab\\_cd', 'ef-GH', 'ij~klmn', 'ij\\~klmn', 'GH_ij', 'GH\\_ij']) assert.ok(!text.includes(part), part + ' is left in: ' + text);
+  assert.equal(text.split('key hidden').length, 6, 'title, note, plan, tool and approval each show it');
+});
+
+test('a key that tool output would have cut in two is hidden whole', async t => {
+  const key = 'sk-ab_cd~ef-GH_ij~klmn-1234';
+  // The cut keeps the first 4,200 characters, and the key straddles that point.
+  const output = 'a'.repeat(4195) + key + 'b'.repeat(9000);
+  const kit = await exported(t, { keys: { 'm-a': key }, items: [item('tool', { name: 'bash', kind: 'bash', title: 'cat log', status: 'ok', output })] });
+  const text = await (await kit.raw('GET', '/api/sessions/' + kit.id + '/export?output=1')).text();
+  assert.match(text, /characters hidden/);
+  assert.ok(!text.includes('sk-ab'), 'the start of the key is not left at the cut');
+  assert.ok(text.includes('a'.repeat(4000) + '[key '), 'the key was replaced before the cut');
+});
+
+test('the keys the app falls back to are hidden too', async t => {
+  const saved = ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_AUTH_TOKEN'].map(name => [name, process.env[name]]);
+  cleanup(t, () => { for (const [name, value] of saved) { if (value === undefined) delete process.env[name]; else process.env[name] = value; } });
+  process.env.ANTHROPIC_API_KEY = 'ant-default-KEY-1111';
+  process.env.OPENAI_API_KEY = 'oai-default-KEY-2222';
+  process.env.ANTHROPIC_AUTH_TOKEN = 'ant-signin-TOKEN-3333';
+  const kit = await exported(t, { items: [item('user', { text: 'ant-default-KEY-1111 oai-default-KEY-2222 ant-signin-TOKEN-3333' })] });
+  const text = await (await kit.raw('GET', '/api/sessions/' + kit.id + '/export')).text();
+  assert.ok(!/default-KEY|signin-TOKEN/.test(text), text);
+  assert.equal(text.split('[key hidden]').length, 4);
+  assert.deepEqual(credentialValues({ sutra: { keyVar: 'MY_VAR' }, models: [{ keyVar: 'OTHER_VAR' }] }, { all: () => ['saved'] }, { MY_VAR: 'one', OTHER_VAR: 'two', ANTHROPIC_API_KEY: 'three', X: 'no' }), ['saved', 'three', 'one', 'two']);
 });
 
 test('fences and code spans grow to hold whatever is inside them', () => {

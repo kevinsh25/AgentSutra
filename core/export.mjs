@@ -1,4 +1,4 @@
-import { createSecrets, redact } from './secrets.mjs';
+import { createSecrets, credentialValues, redact } from './secrets.mjs';
 import { clip, slug } from './util.mjs';
 
 // A session as a Markdown file. Everything that came from a person, an agent or a tool goes into a code fence
@@ -7,14 +7,7 @@ import { clip, slug } from './util.mjs';
 const OUTPUT_PER_TOOL = 6000;
 const VERB = { bash: 'Run', read: 'Read', edit: 'Edit', search: 'Search', web: 'Web', mcp: 'MCP', task: 'Subagent', other: 'Tool' };
 
-export function savedKeys(store) {
-  const settings = store.state.settings;
-  const keys = createSecrets(store.root).all();
-  for (const name of [settings.sutra?.keyVar, ...(settings.models || []).map(model => model.keyVar)]) {
-    if (typeof name === 'string' && name && typeof process.env[name] === 'string') keys.push(process.env[name]);
-  }
-  return keys;
-}
+export const savedKeys = store => credentialValues(store.state.settings, createSecrets(store.root));
 
 const clean = value => String(value ?? '').replace(/\r\n?/g, '\n').replace(/\0/g, '');
 const ticks = text => (text.match(/`+/g) || []).reduce((max, run) => Math.max(max, run.length), 0);
@@ -36,7 +29,14 @@ const iso = ts => ts ? new Date(ts).toISOString().slice(0, 16).replace('T', ' ')
 const size = bytes => bytes < 1024 ? bytes + ' B' : bytes < 1048576 ? Math.round(bytes / 1024) + ' KB' : (bytes / 1048576).toFixed(1) + ' MB';
 const count = n => n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1000 ? (n / 1000).toFixed(n < 10000 ? 1 : 0) + 'k' : String(n || 0);
 
-export function exportMarkdown({ session, items, project, agent, keys = [], thinking = false, output = false }) {
+// Every string is redacted as it is, before it is escaped or clipped: escaping would change a key containing
+// "_" or "~", and a clip could cut one in two. The pass over the whole text at the end stays as a last net.
+const scrub = (value, keys) => typeof value === 'string' ? redact(value, ...keys)
+  : Array.isArray(value) ? value.map(entry => scrub(entry, keys))
+  : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([name, entry]) => [name, scrub(entry, keys)])) : value;
+
+export function exportMarkdown({ session: rawSession, items: rawItems, project: rawProject, agent: rawAgent, keys = [], thinking = false, output = false }) {
+  const [session, items, project, agent] = scrub([rawSession, rawItems, rawProject, rawAgent], keys);
   const out = [];
   const model = session.activeModel || session.model || 'default';
   out.push('# ' + plain(session.title || 'Session'), '');
