@@ -232,10 +232,14 @@ export function createHub({ store, providers }) {
     return session.meta;
   }
 
+  // Settles once the agent's processes have gone, or after a few seconds if one will not leave.
+  // Callers that remove the session folder wait for this: Windows keeps a folder that a process is using.
   function closeDriver(session) {
     const driver = session.driver;
     session.driver = null;
-    try { driver?.close(); } catch { /* nothing left to close */ }
+    let closing;
+    try { closing = driver?.close(); } catch { /* nothing left to close */ }
+    return Promise.race([Promise.resolve(closing).catch(() => {}), new Promise(done => { setTimeout(done, 4000).unref?.(); })]);
   }
 
   // ---- projects and sessions ----------------------------------------------
@@ -335,9 +339,11 @@ export function createHub({ store, providers }) {
     session.stopping = true;
     session.queue.length = 0;
     cancelPermissions(session);
-    closeDriver(session);
+    await closeDriver(session);
     const tree = session.meta.worktree;
-    if (tree && !tree.removed) await git.removeWorktree(tree.repo, tree.path, tree.branch);
+    if (tree && !tree.removed) {
+      try { await git.removeWorktree(tree.repo, tree.path, tree.branch); } catch (error) { throw new HttpError(409, error.message); }
+    }
     sessions.delete(id);
     store.removeSession(id);
     broadcast({ type: 'session.deleted', sessionId: id });
@@ -379,7 +385,7 @@ export function createHub({ store, providers }) {
         return result;
       }
       if (action === 'discard') {
-        closeDriver(session);
+        await closeDriver(session);
         await git.removeWorktree(tree.repo, tree.path, tree.merged ? null : tree.branch);
         touch(session, { worktree: { ...tree, removed: true }, closed: true, archived: true });
         emitter(session).info(tree.merged ? 'Removed the worktree. The merged branch ' + tree.branch + ' was kept.' : 'Removed the worktree and its branch.');
@@ -402,14 +408,17 @@ export function createHub({ store, providers }) {
     send, interrupt,
     answer(id, permissionId, decision) { settlePermission(get(id), permissionId, decision); },
     diff: sessionDiff, gitAction,
+    // Settles once every agent has gone.
     shutdown() {
+      const closing = [];
       for (const session of sessions.values()) {
         session.stopping = true;
         if (session.busy) { session.meta.status = 'idle'; store.saveMeta(session.meta); }
         flush(session);
-        closeDriver(session);
+        closing.push(closeDriver(session));
       }
       store.flush();
+      return Promise.all(closing);
     }
   };
 }

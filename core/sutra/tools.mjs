@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { killTree } from '../proc.mjs';
 import { clip } from '../util.mjs';
 
 const SKIP = new Set(['.git', 'node_modules', '.next', 'dist', 'build', 'target', '__pycache__', '.venv', 'venv', '.cache', '.build']);
@@ -90,6 +91,8 @@ export function createToolbox({ cwd, home }) {
   const root = real(cwd);
   const inside = path => { const rel = relative(root, real(abs(path))); return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel)); };
   const running = new Set();
+  // A command runs in its own process group, or on Windows its own tree, so what it started ends with it.
+  const end = child => { try { process.platform === 'win32' ? killTree(child) : process.kill(-child.pid, 'SIGKILL'); } catch { /* already gone */ } };
 
   const impl = {
     read_file({ path, offset, limit }) {
@@ -165,7 +168,7 @@ export function createToolbox({ cwd, home }) {
           : spawn('/bin/sh', ['-c', command], { cwd, detached: true });
         running.add(child);
         let output = '', done = false;
-        const kill = () => { try { windows ? child.kill() : process.kill(-child.pid, 'SIGKILL'); } catch { /* already gone */ } };
+        const kill = () => end(child);
         const limit = Math.min(Math.max(seconds || 120, 1), 600) * 1000;
         const timer = setTimeout(() => { output += '\n[stopped after ' + limit / 1000 + ' seconds]'; kill(); }, limit);
         const onAbort = () => { output += '\n[stopped by the user]'; kill(); };
@@ -214,6 +217,11 @@ export function createToolbox({ cwd, home }) {
       const result = await impl[name](input, options);
       return typeof result === 'string' ? { text: result, isError: false } : result;
     },
-    stop() { for (const child of running) { try { process.platform === 'win32' ? child.kill() : process.kill(-child.pid, 'SIGKILL'); } catch { /* gone */ } } }
+    // Settles once every command has gone, so the folder they ran in can be removed.
+    stop() {
+      const waits = [...running].map(child => new Promise(done => child.once('close', done)));
+      for (const child of running) end(child);
+      return Promise.all(waits);
+    }
   };
 }

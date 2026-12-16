@@ -204,7 +204,7 @@ export function openClaude(ctx, definition) {
     },
     setMode(mode) { request({ subtype: 'set_permission_mode', mode: MODES[mode] || 'default' }); },
     setModel(model) { request({ subtype: 'set_model', model: model || null }); },
-    close() { closing = true; proc?.stop(); }
+    close() { closing = true; return proc?.stop(); }
   };
 }
 

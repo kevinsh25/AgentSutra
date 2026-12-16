@@ -1,5 +1,6 @@
-import { existsSync, readFileSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { run } from './proc.mjs';
 
 const git = (cwd, args, options) => run('git', args, { cwd, ...options });
@@ -29,9 +30,25 @@ export async function addWorktree(repo, path, branch, base) {
   await must(repo, ['worktree', 'add', '-b', branch, path, base]);
 }
 
+// Whether a folder is a linked worktree of this repository, judged by the folder's own .git file.
+async function isWorktreeOf(repo, path) {
+  let pointer;
+  try { pointer = /^gitdir: (.+)$/m.exec(readFileSync(join(path, '.git'), 'utf8')); } catch { return false; }
+  const common = await git(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  if (!pointer || common.code !== 0) return false;
+  const real = value => { try { return realpathSync.native(value); } catch { return resolve(value); } };
+  const sub = relative(join(real(common.stdout.trim()), 'worktrees'), real(resolve(path, pointer[1].trim())));
+  return !!sub && !sub.startsWith('..') && !isAbsolute(sub);
+}
+
 export async function removeWorktree(repo, path, branch) {
+  const linked = await isWorktreeOf(repo, path);
   await git(repo, ['worktree', 'remove', '--force', path]);
+  // Git stops at the first file it cannot delete, and on Windows a virus scanner or an indexer can hold
+  // one for a moment. Finish the job with retries, but only for a folder that was this repository's worktree.
+  if (linked && existsSync(path)) await rm(path, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 }).catch(() => {});
   await git(repo, ['worktree', 'prune']);
+  if (linked && existsSync(path)) throw new Error('The folder ' + path + ' is still in use, so it could not be removed. Close any program that has it open, then try again.');
   if (branch) await git(repo, ['branch', '-D', branch]);
 }
 

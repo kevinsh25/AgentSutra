@@ -258,6 +258,9 @@ export function openSutra(ctx, definition) {
     },
     interrupt() { controller?.abort(new Error('Stopped.')); toolbox.stop(); },
     setMode() { /* the mode is read from the session on every tool call */ },
-    close() { controller?.abort(new Error('Stopped.')); toolbox.stop(); for (const client of servers.values()) client.close(); }
+    close() {
+      controller?.abort(new Error('Stopped.'));
+      return Promise.all([toolbox.stop(), ...[...servers.values()].map(client => client.close())]);
+    }
   };
 }
