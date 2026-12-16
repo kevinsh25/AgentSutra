@@ -1,8 +1,8 @@
-import { chmodSync, existsSync, readFileSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, rmSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
-import { agentEnv, killTree, spawnProgram } from './proc.mjs';
+import { agentEnv, killGroup, spawnProgram } from './proc.mjs';
 import { createSecrets, redact } from './secrets.mjs';
-import { HttpError, now, record, writeAtomic } from './util.mjs';
+import { HttpError, now, record, which, writeAtomic } from './util.mjs';
 
 export const OUTPUT_LIMIT = 48000;
 const BARE = /^[A-Za-z0-9._+@-]{1,200}$/;
@@ -16,7 +16,7 @@ export function parseCheck(value) {
   const bad = message => new HttpError(400, message);
   if (!record(value)) throw bad('The check must be an object with a command, or null to remove it.');
   for (const key of Object.keys(value)) if (!['command', 'args', 'auto', 'timeoutSeconds'].includes(key)) throw bad('Unknown check setting "' + key.slice(0, 40) + '".');
-  const { command, args = [], auto = true, timeoutSeconds = 900 } = value;
+  const { command, args = [], auto = false, timeoutSeconds = 900 } = value;
   if (typeof command !== 'string' || !command) throw bad('Enter the program to run, for example npm or node.');
   if (command.length > 500 || CONTROL.test(command) || SHELLISH.test(command)) throw bad('The program must be a plain name or a full path, with no shell characters.');
   if (!(BARE.test(command) || isAbsolute(command)) || command !== command.trim()) throw bad('The program must be a plain name such as npm, or a full path. Put the arguments in the arguments list.');
@@ -36,34 +36,43 @@ export function createChecks({ store, touch }) {
   const outputPath = id => join(store.sessionDir(id), 'check.log');
 
   // Saved keys and the variables the model settings read keys from: none of them belongs in a stored log.
-  function hidden(text) {
+  // `cut` says the start of the text was dropped, which can leave the tail of a key there that no longer
+  // matches the whole key. Drop as much as the longest key from the start in that case.
+  function hidden(text, cut = false) {
     const settings = store.state.settings;
     const keys = createSecrets(store.root).all();
     for (const name of [settings.sutra?.keyVar, ...(settings.models || []).map(model => model.keyVar)]) {
       if (typeof name === 'string' && name && typeof process.env[name] === 'string') keys.push(process.env[name]);
     }
-    return redact(text, ...keys).slice(-OUTPUT_LIMIT);
+    const longest = keys.reduce((max, key) => Math.max(max, String(key).length), 0);
+    const clean = redact(text, ...keys);   // whole keys first, then the possible fragment at the start
+    return (cut ? clean.slice(longest) : clean).slice(-OUTPUT_LIMIT);
   }
 
-  function start(session, check) {
+  // `digest` identifies the changes the check is run against, so a later reader can tell whether they are still the same.
+  function start(session, check, digest) {
     const { meta } = session;
     if (runs.has(meta.id)) throw new HttpError(409, 'The check is already running.');
-    let buffer = '';
+    let buffer = '', cut = false;
     let stopRequested = false, timedOut = false, finished = false;
     let release;
     const gone = new Promise(resolve => { release = resolve; });
-    const run = { gone, output: () => hidden(buffer), stop() { stopRequested = true; return halt(); } };
+    const run = { gone, output: () => hidden(buffer, cut), stop() { stopRequested = true; return halt(); } };
     runs.set(meta.id, run);
     const startedAt = now();
-    touch(session, { check: { status: 'running', exitCode: null, startedAt, finishedAt: null } });
+    try { rmSync(outputPath(meta.id), { force: true }); } catch { /* the earlier output stays until this run ends */ }
+    touch(session, { check: { status: 'running', exitCode: null, startedAt, finishedAt: null, digest } });
 
     let child = null, killTimer = null, drainTimer = null, limit = null;
-    const add = text => { buffer = (buffer + text).slice(-2 * OUTPUT_LIMIT); };
+    const add = text => {
+      buffer += text;
+      if (buffer.length > 2 * OUTPUT_LIMIT) { buffer = buffer.slice(-2 * OUTPUT_LIMIT); cut = true; }
+    };
     function halt() {
       if (finished) return gone;
-      killTree(child);
+      killGroup(child);
       if (process.platform !== 'win32' && child && !killTimer) {
-        killTimer = setTimeout(() => { try { child.kill('SIGKILL'); } catch { /* gone */ } }, 1500);
+        killTimer = setTimeout(() => killGroup(child, 'SIGKILL'), 1500);
         killTimer.unref?.();
       }
       return gone;
@@ -72,17 +81,27 @@ export function createChecks({ store, touch }) {
       if (finished) return;
       finished = true;
       for (const timer of [limit, killTimer, drainTimer]) clearTimeout(timer);
-      const text = hidden(buffer);
+      // A test server or a watcher the program started must not stay behind in the session's folder.
+      if (child && process.platform !== 'win32') killGroup(child, 'SIGKILL');
+      runs.delete(meta.id);
+      if (session.gone) return release();   // the session was deleted meanwhile: write nothing for it
       try {
-        writeAtomic(outputPath(meta.id), text, 0o600);
+        writeAtomic(outputPath(meta.id), hidden(buffer, cut), 0o600);
         try { chmodSync(outputPath(meta.id), 0o600); } catch { /* not supported here */ }
       } catch { /* the session folder was removed meanwhile */ }
-      runs.delete(meta.id);
-      try { touch(session, { check: { status, exitCode, startedAt, finishedAt: now() } }); } finally { release(); }
+      try { touch(session, { check: { status, exitCode, startedAt, finishedAt: now(), digest } }); } finally { release(); }
+    }
+
+    // A Windows .cmd or .bat file is started by cmd, which reads some characters specially even inside quotes.
+    const batch = process.platform === 'win32' && /\.(cmd|bat)$/i.test(which(check.command) || check.command);
+    if (batch && check.args.some(arg => /["%!^&|<>]/.test(arg))) {
+      add(check.command + ' is a .cmd or .bat file here, and Windows cannot pass it an argument containing " % ! ^ & | < or > exactly as written. Use the program\'s .exe, or node with the full path of its script.\n');
+      finish('error', null);
+      return;
     }
 
     try {
-      child = spawnProgram(check.command, check.args, { cwd: meta.cwd, env: agentEnv(), stdin: 'ignore' });
+      child = spawnProgram(check.command, check.args, { cwd: meta.cwd, env: agentEnv(), stdin: 'ignore', group: true });
     } catch (error) {
       add('Could not start ' + check.command + ': ' + error.message + '\n');
       finish('error', null);

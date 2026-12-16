@@ -199,6 +199,14 @@ test('removing a worktree never deletes a folder that is not one', async t => {
   assert.ok(readFileSync(join(tree, 'README.md'), 'utf8'));
   await gitOps.removeWorktree(elsewhere, tree, 'sutra/else');
   assert.throws(() => readFileSync(join(tree, 'README.md')));
+
+  // An attempt that got as far as deleting the folder's .git file can still be finished later.
+  const half = join(tempDir(t), 'half');
+  await gitOps.addWorktree(repo, half, 'sutra/half', (await gitOps.repoInfo(repo)).head);
+  rmSync(join(half, '.git'));
+  await gitOps.removeWorktree(repo, half, 'sutra/half');
+  assert.throws(() => readFileSync(join(half, 'README.md')), 'the rest of the folder is removed');
+  assert.equal(git(repo, 'branch', '--list', 'sutra/half'), '');
 });
 
 test('stopping a child process settles once it and what it started have gone', async t => {

@@ -16,6 +16,13 @@ if (mode === 'secret') console.log('the token is sk-test-secret-12345 and nothin
 if (mode === 'big') { process.stdout.write('x'.repeat(100000)); console.log('\\nEND'); }
 if (mode === 'fail') { console.error('1 test failed'); process.exit(3); }
 if (mode === 'wait') { console.log('waiting'); setInterval(() => {}, 1000); }
+if (mode === 'flood') { for (let i = 0; i < 950; i++) process.stdout.write(process.argv[3]); console.log('\\nEND'); }
+if (mode === 'bg') {
+  const { spawn } = await import('node:child_process');
+  const inner = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  console.log('inner ' + inner.pid);
+  setInterval(() => {}, 1000);
+}
 `;
 
 function fixtureRepo(t) {
@@ -64,7 +71,7 @@ test('a project check is validated strictly and only the API can set it', async 
   await assert.rejects(call('PATCH', 'projects/pr_missing', { check: null }), error => error.status === 404);
 
   const saved = await call('PATCH', 'projects/' + project.id, { check: { command: 'node', args: ['--test'] } });
-  assert.deepEqual(saved.check, { command: 'node', args: ['--test'], auto: true, timeoutSeconds: 900 });
+  assert.deepEqual(saved.check, { command: 'node', args: ['--test'], auto: false, timeoutSeconds: 900 }, 'running by itself is a choice, not the default');
   const full = await call('PATCH', 'projects/' + project.id, { check: { command: process.execPath, args: [], auto: false, timeoutSeconds: 7200 } });
   assert.equal(full.check.timeoutSeconds, 7200);
   assert.equal((await call('GET', 'state')).projects[0].check.command, process.execPath);
@@ -133,6 +140,16 @@ test('check output is kept in the data folder, capped and scrubbed of saved keys
   const big = (await call('GET', 'sessions/' + session.id + '/check')).output;
   assert.equal(big.length, 48000);
   assert.ok(big.endsWith('END\n'), 'the end of the output is what is kept');
+
+  // A key cut in half where the output was shortened no longer matches the whole key. No part of it is kept.
+  const long = 'sk-' + 'Zq9'.repeat(30) + 'TAILSECRETMARK';
+  createSecrets(home).set('conn2', long);
+  await call('PATCH', 'projects/' + project.id, { check: checkOf('flood', { args: ['check.mjs', 'flood', long] }) });
+  await call('POST', 'sessions/' + session.id + '/check', {});
+  await until100(call, session.id);
+  const flood = (await call('GET', 'sessions/' + session.id + '/check')).output;
+  assert.ok(!flood.includes('TAILSECRET') && !flood.includes('Zq9Zq9'), 'no fragment of the key survives: ' + flood.slice(0, 120));
+  assert.ok(!readFileSync(join(home, 'sessions', session.id, 'check.log'), 'utf8').includes('TAILSECRET'));
 });
 async function until100(call, id) {
   for (let i = 0; i < 400; i++) {
@@ -176,9 +193,9 @@ test('a running check is stopped by a new message, by discard and by delete, and
   const first = await idleSession();
   await call('POST', 'sessions/' + first.id + '/check', {});
   await call('POST', 'sessions/' + first.id + '/messages', { text: 'another note' });
-  await finished(first.id, 'stopped');
-  await until(first.id, idle);
-  assert.equal((await call('GET', 'sessions/' + first.id)).session.check.status, 'stopped');
+  const after = await until(first.id, idle);
+  assert.equal(after.session.check, undefined, 'the earlier result said nothing about the files as they are now');
+  assert.match((await call('GET', 'sessions/' + first.id + '/check')).output, /^$/);
 
   const second = await idleSession('second one');
   await call('POST', 'sessions/' + second.id + '/check', {});
@@ -197,6 +214,112 @@ test('a running check is stopped by a new message, by discard and by delete, and
   await call('POST', 'sessions/' + fourth.id + '/check', {});
   await app.hub.shutdown();
   assert.equal(app.hub.sessions().find(meta => meta.id === fourth.id).check.status, 'stopped');
+});
+
+test('stopping a check also ends what its program started', async t => {
+  const { call, idleSession, finished } = await setup(t, checkOf('bg'));
+  const session = await idleSession();
+  await call('POST', 'sessions/' + session.id + '/check', {});
+  let inner;
+  for (let i = 0; i < 200 && !inner; i++) {
+    inner = /inner (\d+)/.exec((await call('GET', 'sessions/' + session.id + '/check')).output)?.[1];
+    if (!inner) await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  assert.ok(inner, 'the program reported the process it started');
+  const alive = () => { try { process.kill(+inner, 0); return true; } catch { return false; } };
+  assert.ok(alive());
+  await call('DELETE', 'sessions/' + session.id + '/check');
+  await finished(session.id, 'stopped');
+  for (let i = 0; i < 80 && alive(); i++) await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(alive(), false, 'nothing is left running in the session folder');
+});
+
+test('a result only counts for the changes it was run on, and nothing is committed while a check runs', async t => {
+  const { call, idleSession, finished, project } = await setup(t, checkOf('pass'));
+  const session = await idleSession();
+  await call('POST', 'sessions/' + session.id + '/check', {});
+  await finished(session.id, 'passed');
+  assert.equal((await call('GET', 'sessions/' + session.id + '/brief')).check.status, 'passed');
+
+  // Someone edits a file afterwards: the patch is no longer the one that passed.
+  appendFileSync(join(session.worktree.path, 'notes.txt'), 'edited later\n');
+  const brief = await call('GET', 'sessions/' + session.id + '/brief');
+  assert.equal(brief.check.status, 'outdated');
+  assert.deepEqual(Object.keys(brief.check).sort(), ['exitCode', 'finishedAt', 'startedAt', 'status']);
+
+  await call('PATCH', 'projects/' + project.id, { check: checkOf('wait') });
+  await call('POST', 'sessions/' + session.id + '/check', {});
+  for (const action of ['commit', 'merge']) {
+    await assert.rejects(call('POST', 'sessions/' + session.id + '/git', { action }), error => error.status === 409 && /check/.test(error.data.error));
+  }
+  await call('DELETE', 'sessions/' + session.id + '/check');
+});
+
+test('a session being deleted takes no new work and never comes back', async t => {
+  const { call, until, start, project, app, home } = await setup(t, checkOf('pass'));
+  const [session] = await start(project.id, 'slow and steady', { mode: 'full' });
+  await until(session.id, view => view.session.status === 'running' && view.items.some(item => item.type === 'assistant'));
+
+  const deleting = app.hub.deleteSession(session.id);
+  assert.throws(() => app.hub.send(session.id, 'one more thing'), /being removed/);
+  await assert.rejects(app.hub.startCheck(session.id), /being removed/);
+  await assert.rejects(app.hub.gitAction(session.id, { action: 'commit' }), /being removed/);
+  await deleting;
+
+  // The stopped turn finishes a moment later. It must not write the session back or announce it.
+  const seen = [];
+  const stop = app.hub.subscribe(event => { if (event.sessionId === session.id || event.session?.id === session.id) seen.push(event.type); });
+  await new Promise(resolve => setTimeout(resolve, 400));
+  stop();
+  assert.deepEqual(seen, []);
+  assert.ok(!existsSync(join(home, 'sessions', session.id)), 'no session files reappear');
+  assert.ok(!existsSync(session.worktree.path));
+  assert.ok(!app.hub.sessions().some(meta => meta.id === session.id));
+});
+
+test('a person\'s Git settings do not change the patch, and a nested repository is refused', async t => {
+  const { call, raw, idleSession, repo } = await setup(t, null);
+  // Settings like these rewrite paths or content in an ordinary diff.
+  git(repo, 'config', 'diff.noprefix', 'true');
+  git(repo, 'config', 'diff.mnemonicPrefix', 'true');
+  git(repo, 'config', 'diff.upper.textconv', 'sutra-no-such-filter');
+  const source = await idleSession();
+  const tree = source.worktree.path;
+  mkdirSync(join(tree, 'sub'));
+  writeFileSync(join(tree, 'sub', 'new.txt'), 'lower\n');
+  writeFileSync(join(tree, '.gitattributes'), '*.txt diff=upper\n');
+  appendFileSync(join(tree, 'notes.txt'), 'four\n');
+
+  const text = Buffer.from(await (await raw('GET', '/api/sessions/' + source.id + '/patch')).arrayBuffer()).toString('utf8');
+  assert.match(text, /^diff --git a\/sub\/new\.txt b\/sub\/new\.txt$/m);
+  assert.match(text, /^\+lower$/m);
+  const { session: next } = await call('POST', 'sessions/' + source.id + '/handoff', { provider: 'demo', mode: 'plan' });
+  assert.equal(readFileSync(join(next.worktree.path, 'sub', 'new.txt'), 'utf8'), 'lower\n', 'the file lands where it was, with what it held');
+  assert.equal(readFileSync(join(next.worktree.path, 'notes.txt'), 'utf8'), 'one\ntwo\nthree\nfour\n');
+
+  // A folder that is its own repository would be left out of a patch without a word.
+  const other = await idleSession('another one');
+  const nested = join(other.worktree.path, 'scaffold');
+  mkdirSync(nested);
+  git(nested, 'init', '-q', '-b', 'main');
+  writeFileSync(join(nested, 'app.js'), '1\n');
+  git(nested, 'add', '.');
+  git(nested, 'commit', '-qm', 'scaffold');
+  for (const path of ['brief', 'patch']) {
+    const response = await raw('GET', '/api/sessions/' + other.id + '/' + path);
+    assert.equal(response.status, 409);
+    assert.match((await response.json()).error, /Git repository of its own/);
+  }
+  const before = (await call('GET', 'state')).sessions.length;
+  await assert.rejects(call('POST', 'sessions/' + other.id + '/handoff', { provider: 'demo' }), error => error.status === 409);
+
+  // A message too long to send is refused before anything is made.
+  const folders = () => readdirSync(join(tree, '..')).length;
+  const branches = () => git(repo, 'branch', '--list', 'sutra/*').split('\n').length;
+  const had = [folders(), branches()];
+  await assert.rejects(call('POST', 'sessions/' + source.id + '/handoff', { provider: 'demo', prompt: 'x'.repeat(399990) }), error => error.status === 413);
+  assert.deepEqual([folders(), branches()], had, 'no worktree folder or branch was left behind');
+  assert.equal((await call('GET', 'state')).sessions.length, before);
 });
 
 test('a check left running when the app stopped reads as stopped after a restart', async t => {

@@ -48,6 +48,7 @@ export function createStore(home = process.env.AGENTSUTRA_HOME || join(homedir()
     return join(sessionsDir, id);
   };
   const metaTimers = new Map();
+  const removed = new Set();   // sessions deleted in this run: a turn that ends late must not write them back
 
   return {
     root,
@@ -69,6 +70,7 @@ export function createStore(home = process.env.AGENTSUTRA_HOME || join(homedir()
       return out;
     },
     saveMeta(meta) {
+      if (removed.has(meta.id)) return;
       const write = () => writeAtomic(join(dirOf(meta.id), 'meta.json'), JSON.stringify(meta, null, 2));
       const existing = metaTimers.get(meta.id);
       if (existing) { existing.write = write; return; }
@@ -78,6 +80,7 @@ export function createStore(home = process.env.AGENTSUTRA_HOME || join(homedir()
     // The transcript is an append-only log of item snapshots. The last
     // snapshot of an id wins and items keep the order they first appeared in.
     appendItem(id, item) {
+      if (removed.has(id)) return;
       mkdirSync(dirOf(id), { recursive: true });
       appendFileSync(join(dirOf(id), 'items.jsonl'), JSON.stringify(item) + '\n', { mode: 0o600 });
     },
@@ -96,6 +99,7 @@ export function createStore(home = process.env.AGENTSUTRA_HOME || join(homedir()
       return items;
     },
     removeSession(id) {
+      removed.add(id);
       const timer = metaTimers.get(id);
       if (timer) { clearTimeout(timer.handle); metaTimers.delete(id); }
       rmSync(dirOf(id), { recursive: true, force: true });
