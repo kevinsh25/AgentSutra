@@ -9,9 +9,9 @@
     "model": null
   },
   "mode": "auto-edit",
-  "startedAt": "2026-12-16T11:43:41.695Z",
-  "endedAt": "2026-12-16T11:43:45.735Z",
-  "durationMs": 4040,
+  "startedAt": "2026-12-16T12:10:15.257Z",
+  "endedAt": "2026-12-16T12:10:19.318Z",
+  "durationMs": 4061,
   "timeLimitSeconds": 600,
   "status": "finished",
   "check": {
@@ -19,6 +19,8 @@
     "exitCode": 1,
     "outputTail": "CHECK FAILED:\n- README.md does not mention APP_HOST.\n- README.md does not mention APP_PORT.\n- README.md does not mention APP_LOG_LEVEL.\n- README.md does not mention APP_CACHE_TTL.\n- README.md does not list the log level \"debug\".\n- README.md does not list the log level \"info\".\n- README.md does not list the log level \"warn\".\n- README.md does not list the log level \"error\".\n- README.md does not give the allowed range of APP_PORT (1 to 65535).\n- README.md does not say that APP_CACHE_TTL=0 turns the cache off.\n- README.md mentions APP_DEBUG, which src/config.mjs does not read.\n"
   },
+  "protectedFilesChanged": [],
+  "stopFailed": false,
   "filesChanged": 1,
   "linesAdded": 5,
   "linesRemoved": 0,
