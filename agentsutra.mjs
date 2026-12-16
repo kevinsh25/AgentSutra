@@ -6,7 +6,7 @@ import { probe } from './cli/probe.mjs';
 const usage = `AgentSutra • run your coding agents side by side
 
   node agentsutra.mjs ui     [--port N] [--host H] [--no-open] [--demo]
-  node agentsutra.mjs ui     --remote (--public-host NAME | --tls-cert FILE --tls-key FILE)   reach it from a phone, see docs/remote.md
+  node agentsutra.mjs ui     --remote (--public-host NAME [--tunnel-port N] | --tls-cert FILE --tls-key FILE)   reach it from a phone, see docs/remote.md
 
 The Studio task board (patch handoffs and review briefs):
 
@@ -35,22 +35,25 @@ async function ui(args) {
     else if (arg === '--host' && args[i + 1]) options.host = args[++i];
     else if (arg === '--remote') remoteFlags.remote = true;
     else if (['--public-host', '--tls-cert', '--tls-key'].includes(arg) && args[i + 1]) remoteFlags[arg.slice(2).replace(/-(\w)/g, (_, c) => c.toUpperCase())] = args[++i];
+    else if (arg === '--tunnel-port' && /^\d+$/.test(args[i + 1] || '')) options.tunnelPort = Number(args[++i]);
     else throw new Error(usage);
   }
   const { remoteFromFlags } = await import('./core/remote.mjs');
   const remote = remoteFromFlags({ ...remoteFlags, host: options.host });   // refuses before anything starts
   if (remote) options.remote = remote;
+  if (options.tunnelPort !== undefined && !remote?.publicHost) throw new Error('--tunnel-port only works together with --remote --public-host.');
   const { startServer } = await import('./core/server.mjs');
   let app;
   try {
     app = await startServer(options);
   } catch (error) {
-    if (error.code !== 'EADDRINUSE' || options.port) throw error.code === 'EADDRINUSE' ? new Error('Port ' + options.port + ' is in use. Choose another with --port.') : error;
+    if (error.code !== 'EADDRINUSE' || options.port || options.tunnelPort) throw error.code === 'EADDRINUSE' && !error.tunnel ? new Error('Port ' + options.port + ' is in use. Choose another with --port.') : error;
     app = await startServer({ ...options, port: 0 });
   }
   console.log('AgentSutra is running.\n\n  ' + app.url + '\n\nThis link is private to this run. Press Ctrl+C to stop.');
   if (app.remote) {
     const where = app.remote.publicHost ? 'https://' + app.remote.publicHost + '/pair' : 'the https address of this computer, path /pair';
+    if (app.tunnelPort) console.log('\nPoint the tunnel or proxy for https://' + app.remote.publicHost + ' at http://127.0.0.1:' + app.tunnelPort + ' and have it pass the Host header through unchanged.\nThat port is only for the tunnel. Never point it at the port in the private link above.');
     console.log('\nRemote access is on. Pair a phone or tablet from Settings, Devices, then open ' + where + ' on it.' +
       (app.remote.tls && !options.host ? '\nIt is listening on this computer only; add --host 0.0.0.0 to accept other devices.' : ''));
   } else if (options.host && !['127.0.0.1', 'localhost', '::1'].includes(options.host)) {

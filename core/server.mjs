@@ -14,7 +14,7 @@ import { compareRoutes } from './routes/compare.mjs';
 import { dashboardRoutes } from './routes/dashboard.mjs';
 import { modelRoutes } from './routes/models.mjs';
 import { remoteRoutes } from './routes/remote.mjs';
-import { createRemote } from './remote.mjs';
+import { createRemote, deviceDecision, eventForDevice } from './remote.mjs';
 import { sessionRoutes } from './routes/sessions.mjs';
 import { reviewRoutes } from './routes/review.mjs';
 import { createScheduler } from './scheduler.mjs';
@@ -29,7 +29,7 @@ const COOKIE = 'agentsutra_session';
 // The app can run commands as the user, so every request must prove it comes
 // from the browser tab this process opened: a local Host, a same-origin
 // request, and the secret token handed over in the launch URL.
-export async function startServer({ port = 4517, host = '127.0.0.1', home, demo = false, token = randomBytes(24).toString('base64url'), remote: remoteSettings, recheckMs } = {}) {
+export async function startServer({ port = 4517, host = '127.0.0.1', home, demo = false, token = randomBytes(24).toString('base64url'), remote: remoteSettings, recheckMs, tunnelPort } = {}) {
   const store = createStore(home);
   // Off unless asked for (see core/remote.mjs). With it off, none of the code below behaves differently.
   const remote = remoteSettings ? createRemote({ root: store.root, recheckMs, ...remoteSettings }) : null;
@@ -39,10 +39,16 @@ export async function startServer({ port = 4517, host = '127.0.0.1', home, demo 
   const hub = createHub({ store, providers });
   const scheduler = createScheduler({ store, hub });
   const streams = new Set();
+  const deviceStreams = new Set();   // these get only what core/remote.mjs lets a device see
 
   hub.subscribe(event => {
     const frame = 'data: ' + JSON.stringify(event) + '\n\n';
-    for (const stream of streams) stream.write(frame);
+    for (const stream of streams) if (!deviceStreams.has(stream)) stream.write(frame);
+    if (!deviceStreams.size) return;
+    const shown = eventForDevice(event);
+    if (!shown) return;
+    const deviceFrame = shown === event ? frame : 'data: ' + JSON.stringify(shown) + '\n\n';
+    for (const stream of deviceStreams) stream.write(deviceFrame);
   });
 
   const sameToken = value => {
@@ -195,7 +201,7 @@ export async function startServer({ port = 4517, host = '127.0.0.1', home, demo 
       case 'POST sessions/:id/git': return json(response, 200, await hub.gitAction(id, body));
       case 'POST sessions/:id/permissions/:id': {
         if (!['allow', 'always', 'deny'].includes(body.decision)) throw new HttpError(400, 'Unknown decision.');
-        hub.answer(id, sub, { decision: body.decision, answers: record(body.answers) ? body.answers : undefined,
+        hub.answer(id, sub, { decision: device ? deviceDecision(body.decision) : body.decision, answers: record(body.answers) ? body.answers : undefined,
           message: typeof body.message === 'string' ? body.message.slice(0, 2000) : undefined });
         return json(response, 200, { ok: true });
       }
@@ -237,13 +243,13 @@ export async function startServer({ port = 4517, host = '127.0.0.1', home, demo 
     createReadStream(file).pipe(response);
   }
 
-  const onRequest = async (request, response) => {
+  const onRequest = async (request, response, viaTunnel = false) => {
     const actualPort = server.address()?.port;
     try {
       const url = new URL(request.url, 'http://localhost');
       let device = null, owner = true;   // a paired device, or this computer's own session
       if (remote) {
-        const early = await remote.preflight(request, response, url, { readBody });
+        const early = await remote.preflight(request, response, url, { readBody, viaTunnel });
         if (early.handled) return;
         owner = early.kind === 'owner';
         if (!owner) device = remote.authenticate(request, response);
@@ -281,8 +287,8 @@ export async function startServer({ port = 4517, host = '127.0.0.1', home, demo 
         response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive', 'x-accel-buffering': 'no' });
         response.write('retry: 1500\n\ndata: ' + JSON.stringify({ type: 'hello', version: VERSION }) + '\n\n');
         streams.add(response);
-        if (device) remote.attachStream(response, device.id, streams);
-        request.on('close', () => streams.delete(response));
+        if (device) { deviceStreams.add(response); remote.attachStream(response, device.id, streams); }
+        request.on('close', () => { streams.delete(response); deviceStreams.delete(response); });
         return;
       }
       await api(request, response, url, device);
@@ -293,7 +299,9 @@ export async function startServer({ port = 4517, host = '127.0.0.1', home, demo 
       json(response, status, { error: status === 500 ? 'Something went wrong inside AgentSutra: ' + error.message : error.message });
     }
   };
-  const server = remote?.tls ? createSecureServer(remote.tls, onRequest) : createServer(onRequest);
+  const server = remote?.tls ? createSecureServer(remote.tls, (request, response) => onRequest(request, response)) : createServer((request, response) => onRequest(request, response));
+  // With a public host the tunnel gets a port of its own, so a visitor can never be taken for this computer's own browser.
+  const tunnel = remote?.publicHost ? createServer((request, response) => onRequest(request, response, true)) : null;
 
   const beat = setInterval(() => { for (const stream of streams) stream.write(': keep-alive\n\n'); }, 20000);
   beat.unref();
@@ -303,12 +311,23 @@ export async function startServer({ port = 4517, host = '127.0.0.1', home, demo 
     server.listen(port, host, resolveListen);
   });
   const address = server.address();
-  remote?.listening(address.port);
+  if (tunnel) {
+    try {
+      await new Promise((resolveListen, reject) => {
+        tunnel.once('error', reject);
+        tunnel.listen(tunnelPort ?? (port ? port + 1 : 0), host, resolveListen);
+      });
+    } catch (error) {
+      server.close();
+      throw error.code === 'EADDRINUSE' ? Object.assign(new Error('The port for the tunnel is in use. Choose another with --tunnel-port.'), { code: 'EADDRINUSE', tunnel: true }) : error;
+    }
+  }
+  remote?.listening(address.port, tunnel?.address().port);
   const shown = host === '::1' ? '[::1]' : host === '0.0.0.0' ? '127.0.0.1' : host;
   scheduler.start();
   return {
     url: (remote?.tls ? 'https://localhost' : 'http://' + shown) + ':' + address.port + '/?token=' + token,
-    port: address.port, token, hub, store, providers, scheduler, remote,
+    port: address.port, tunnelPort: tunnel?.address().port, token, hub, store, providers, scheduler, remote,
     async close() {
       clearInterval(beat);
       remote?.close();
@@ -317,7 +336,8 @@ export async function startServer({ port = 4517, host = '127.0.0.1', home, demo 
       store.flush();
       for (const stream of streams) stream.end();
       server.closeAllConnections?.();
-      await new Promise(done => server.close(done));
+      tunnel?.closeAllConnections?.();
+      await Promise.all([new Promise(done => server.close(done)), tunnel && new Promise(done => tunnel.close(done))]);
       await agentsGone;
       store.flush();
     }
