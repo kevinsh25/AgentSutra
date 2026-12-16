@@ -1,17 +1,37 @@
 # Contributing to AgentSutra
 
-## Try the smallest working example
+## Run it
 
-From a clone with Node.js 22 or later, run the following.
+From a clone with Node.js 22 or later and Git:
 
 ```sh
-node agentsutra.mjs check examples/demo.json
-node agentsutra.mjs probe examples/demo.json
-node --test test/cli.test.mjs test/studio.test.mjs
-node agentsutra.mjs studio --demo
+node agentsutra.mjs ui --demo     # the app, with the offline demo agent
+npm test                          # every test, about fifteen seconds
 ```
 
-Studio also needs Git. The Node tests use temporary worktrees and local programs. No credentials, package install or network access are needed. The browser and schema checks install test-only packages in CI. The examples implement different MCP versions so you can exercise both discovery paths locally. On Linux, `node docs/capture.mjs` regenerates the terminal capture with util-linux `script`.
+Nothing needs installing: there are no package dependencies and no build step. The desktop app is the one exception and is separate: `cd desktop && npm install && npm run smoke` starts it with the demo agent and checks the window, the menu, quitting and the MCP launcher (on Linux without a display, prefix `xvfb-run -a`; it needs Playwright). No test needs credentials or network access. Agents are replaced by `examples/demo-agent.mjs`, which speaks the Claude Code, Codex and Agent Client Protocol wire formats from a script, and model APIs are replaced by small local servers.
+
+## How the code is laid out
+
+| Path | What it holds |
+| --- | --- |
+| `agentsutra.mjs`, `cli/` | The command line: `ui`, and the MCP manifest commands |
+| `core/server.mjs` | The local HTTP API, access checks and static files |
+| `core/hub.mjs` | Sessions, transcripts, approvals, worktrees and the event stream |
+| `core/routes/`, `core/dashboard.mjs` | API routes kept out of `server.mjs`, and the dashboard's session buckets, folder sizes and cleanup |
+| `core/providers/` | One driver per kind of agent: `claude`, `codex`, `acp`, `sutra` |
+| `core/sutra/` | The built-in agent's model backends and tools, and `catalog.mjs`, the list of model services |
+| `core/models.mjs`, `core/secrets.mjs` | Model connections: validation, key lookup, the connection test, and the saved-key file |
+| `web/` | The interface: plain ES modules with Preact and htm, served as they are |
+| `studio/` | The Studio task board from 1.2.0-beta.1: its own small server, engine and page, started with `agentsutra studio` |
+| `desktop/` | The Electron app. It has its own `package.json`; nothing outside it depends on Electron |
+| `test/` | `server`, `drivers`, `sutra`, `units`, `dashboard`, `models`, `models-security`, `desktop-env`, `studio` and `cli` suites |
+
+A driver receives a context and returns `send`, `interrupt` and `close`. It reports what happens through `emit` (text, thinking, tool calls, plans, usage) and asks the user through `requestPermission`. Adding an agent that speaks ACP needs no code: add its command under **Agents**, or a preset in `core/providers/index.mjs`.
+
+CI also runs a browser check of Studio (`.github/check-studio.mjs`) and validates the manifest schema (`.github/check-schema.py`); both install test-only packages there.
+
+The MCP examples implement different protocol versions so both discovery paths can be exercised locally. `node docs/screenshots.mjs` regenerates the README screenshots if Playwright is installed. On Linux, `node docs/capture.mjs` regenerates the terminal capture with util-linux `script`.
 
 ## Find a task
 
@@ -37,6 +57,8 @@ On macOS 14.5 or newer with Xcode installed, run `swift build --package-path mcp
 
 ## Review checklist
 
+- Keep the core free of package dependencies, and the interface free of a build step.
+- Text from an agent or a model is untrusted. Render it as text, validate tool input before running it, and keep approvals on the server side.
 - Keep JSON-RPC data on stdout and human diagnostics on stderr in server mode.
 - Avoid implicit client edits, shell expansion, credential logging or automatic installation.
 - Include tests for malformed input, deadlines and cleanup when changing discovery.

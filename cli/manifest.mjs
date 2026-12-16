@@ -7,6 +7,19 @@ const record = value => value !== null && typeof value === 'object' && !Array.is
 const text = value => typeof value === 'string' && !/[\x00-\x1f\x7f]/.test(value);
 const only = (object, keys) => record(object) && Object.keys(object).every(k => keys.includes(k));
 
+// One entry's rules, shared by the CLI and the app so both reject the same input.
+export function validate(name, spec) {
+  if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(name)) throw new Error('Invalid server name.');
+  if (!only(spec, ['command', 'args', 'envVars', 'enabled'])) throw new Error(name + ': unknown setting.');
+  const { command, args = [], envVars = [], enabled = true } = spec;
+  if (!text(command) || !command.trim() || command.trim() !== command ||
+      !Array.isArray(args) || !args.every(text) || typeof enabled !== 'boolean' ||
+      !Array.isArray(envVars) || !envVars.every(v => text(v) && /^[A-Za-z_][A-Za-z_0-9]*$/.test(v))) {
+    throw new Error(name + ': invalid command, args, envVars or enabled flag.');
+  }
+  return { command, args, envVars, enabled };
+}
+
 export function load(file) {
   const path = resolve(file);
   let doc;
@@ -20,14 +33,7 @@ export function load(file) {
   }
   const servers = new Map();
   for (const [name, spec] of Object.entries(doc.servers)) {
-    if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(name)) throw new Error('Invalid server name.');
-    if (!only(spec, ['command', 'args', 'envVars', 'enabled'])) throw new Error(name + ': unknown setting.');
-    const { command, args = [], envVars = [], enabled = true } = spec;
-    if (!text(command) || !command.trim() || command.trim() !== command ||
-        !Array.isArray(args) || !args.every(text) || typeof enabled !== 'boolean' ||
-        !Array.isArray(envVars) || !envVars.every(v => text(v) && /^[A-Za-z_][A-Za-z_0-9]*$/.test(v))) {
-      throw new Error(name + ': invalid command, args, envVars or enabled flag.');
-    }
+    const { command, args, envVars, enabled } = validate(name, spec);
     if (!enabled) continue;
     const cwd = dirname(path);
     const binary = command === 'node' ? process.execPath :
@@ -49,6 +55,8 @@ export function options(server) {
     }
     env[key] = process.env[key];
   }
+  // `node` maps to process.execPath, which inside Electron is the Electron binary.
+  if (process.versions.electron && server.command === process.execPath) env.ELECTRON_RUN_AS_NODE = '1';
   return { cwd: server.cwd, env, shell: false, windowsHide: true };
 }
 
@@ -67,17 +75,21 @@ export function render(servers, client) {
   for (const server of servers.values()) {
     const args = [entry, 'run', server.path, server.name];
     const command = process.execPath;
+    // The desktop app's executable is Electron, which must be told to run as Node.
+    const env = process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : null;
     if (client === 'codex') {
       // JSON string escaping is TOML-compatible for these validated paths and names.
       if ([command, ...args].some(v => !text(v))) throw new Error('Unsupported control character in path.');
       const lines = ['[mcp_servers.' + server.name + ']',
         'command = ' + JSON.stringify(command), 'args = ' + JSON.stringify(args)];
       if (server.envVars.length) lines.push('env_vars = ' + JSON.stringify(server.envVars));
+      if (env) lines.push('env = { ELECTRON_RUN_AS_NODE = "1" }');
       sections.push(lines.join('\n'));
     } else {
-      if (client === 'opencode') hosts[server.name] = { type: 'local', command: [command, ...args], enabled: true };
-      else if (client === 'vscode' || client === 'claude-code') hosts[server.name] = { type: 'stdio', command, args };
-      else hosts[server.name] = { command, args };
+      const extra = env ? { env } : {};
+      if (client === 'opencode') hosts[server.name] = { type: 'local', command: [command, ...args], enabled: true, ...(env ? { environment: env } : {}) };
+      else if (client === 'vscode' || client === 'claude-code') hosts[server.name] = { type: 'stdio', command, args, ...extra };
+      else hosts[server.name] = { command, args, ...extra };
     }
   }
   if (client === 'codex') return sections.join('\n\n');

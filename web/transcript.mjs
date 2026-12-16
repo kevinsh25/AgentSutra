@@ -1,0 +1,194 @@
+import { Component, html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact-htm.mjs';
+import { InlineDiff, diffStats } from '/diff.mjs';
+import { Markdown } from '/markdown.mjs';
+import { api, attempt } from '/store.mjs';
+import { Button, Icon } from '/ui.mjs';
+
+const KIND_ICON = { bash: 'terminal', read: 'file', edit: 'edit', search: 'search', web: 'globe', mcp: 'plug', task: 'bot', other: 'dots' };
+const KIND_VERB = { bash: 'Run', read: 'Read', edit: 'Edit', search: 'Search', web: 'Web', mcp: 'MCP', task: 'Subagent', other: '' };
+
+function ToolStatus({ status }) {
+  if (status === 'running' || status === 'pending') return html`<span class="spinner" title="Running" />`;
+  if (status === 'ok') return html`<${Icon} name="check" size=${14} class="ok" />`;
+  if (status === 'cancelled') return html`<span class="muted small">stopped</span>`;
+  return html`<${Icon} name="x" size=${14} class="bad" />`;
+}
+
+function Tool({ item }) {
+  const hasDiff = Array.isArray(item.diffs) && item.diffs.length > 0;
+  const expandable = hasDiff || !!item.output || ((item.kind === 'mcp' || item.sentence) && item.input && item.kind !== 'edit') || (item.kind === 'bash' && (item.title || '').includes('\n'));
+  const [open, setOpen] = useState(false);
+  const stats = hasDiff ? diffStats(item.diffs) : null;
+  const firstLine = String(item.title || item.name || 'Tool').split('\n')[0];
+  return html`<div class=${'tool tool-' + item.status + (item.parentId ? ' nested' : '')}>
+    <button class="tool-head" onClick=${() => expandable && setOpen(!open)} aria-expanded=${open} disabled=${!expandable}>
+      <${Icon} name=${KIND_ICON[item.kind] || 'dots'} size=${15} class="tool-icon" />
+      ${KIND_VERB[item.kind] && !item.sentence && html`<span class="tool-verb">${KIND_VERB[item.kind]}</span>`}
+      <span class=${'tool-title' + (item.sentence ? '' : ' mono')}>${firstLine}</span>
+      ${item.detail && html`<span class="muted small">${item.detail}</span>`}
+      ${stats && html`<span class="stat"><span class="plus">+${stats.additions}</span> <span class="minus">−${stats.deletions}</span></span>`}
+      ${item.files && !hasDiff && html`<span class="muted small">${item.files.length} ${item.files.length === 1 ? 'file' : 'files'}</span>`}
+      <span class="tool-end"><${ToolStatus} status=${item.status} />${expandable && html`<${Icon} name="chevron" size=${14} class=${'muted ' + (open ? 'turn' : '')} />`}</span>
+    </button>
+    ${open && html`<div class="tool-body">
+      ${item.kind === 'bash' && !item.sentence && html`<pre class="code cmd"><code>$ ${item.title}</code></pre>`}
+      ${item.sentence && item.input && item.kind !== 'edit' && html`<pre class="code"><code>${typeof item.input === 'string' ? item.input : JSON.stringify(item.input, null, 2)}</code></pre>`}
+      ${item.kind === 'mcp' && item.input && html`<pre class="code"><code>${JSON.stringify(item.input, null, 2)}</code></pre>`}
+      ${hasDiff && html`<${InlineDiff} diffs=${item.diffs} />`}
+      ${item.output && html`<pre class=${'code output' + (item.status === 'error' ? ' output-error' : '')}><code>${item.output}</code></pre>`}
+    </div>`}
+  </div>`;
+}
+
+function Thinking({ item }) {
+  const [open, setOpen] = useState(false);
+  if (!item.text && !item.streaming) return null;
+  return html`<div class="thinking">
+    <button class="thinking-head" onClick=${() => setOpen(!open)} aria-expanded=${open}>
+      <${Icon} name="brain" size=${14} /> ${item.streaming ? 'Thinking…' : 'Thought'}
+      <${Icon} name="chevron" size=${13} class=${open ? 'turn' : ''} /></button>
+    ${open && html`<div class="thinking-body"><${Markdown} text=${item.text} /></div>`}
+  </div>`;
+}
+
+function Plan({ item }) {
+  const done = item.entries.filter(entry => entry.status === 'completed').length;
+  return html`<div class="plan">
+    <div class="plan-head"><${Icon} name="list" size=${14} /> Plan <span class="muted small">${done} of ${item.entries.length} done</span></div>
+    <ul>${item.entries.map(entry => html`<li class=${'plan-' + entry.status}>
+      <span class="plan-box">${entry.status === 'completed' ? html`<${Icon} name="check" size=${12} />` : entry.status === 'in_progress' ? html`<span class="spinner" />` : null}</span>
+      <span>${entry.text}</span></li>`)}</ul>
+  </div>`;
+}
+
+function Question({ item, answer }) {
+  const [picked, setPicked] = useState({});
+  const [other, setOther] = useState({});
+  const complete = item.questions.every(q => (picked[q.question]?.length || other[q.question]?.trim()));
+  const toggle = (q, label) => {
+    const current = picked[q.question] || [];
+    setPicked({ ...picked, [q.question]: q.multiSelect ? (current.includes(label) ? current.filter(l => l !== label) : [...current, label]) : [label] });
+  };
+  const submit = () => {
+    const answers = {};
+    for (const q of item.questions) answers[q.question] = [...(picked[q.question] || []), ...(other[q.question]?.trim() ? [other[q.question].trim()] : [])].join(', ');
+    answer('allow', { answers });
+  };
+  return html`<div class="questions">
+    ${item.questions.map(q => html`<fieldset>
+      <legend>${q.question}</legend>
+      ${(q.options || []).map(option => html`<label class=${'option' + ((picked[q.question] || []).includes(option.label) ? ' on' : '')}>
+        <input type=${q.multiSelect ? 'checkbox' : 'radio'} name=${q.question} checked=${(picked[q.question] || []).includes(option.label)} onChange=${() => toggle(q, option.label)} />
+        <span><strong>${option.label}</strong>${option.description && html`<span class="muted"> ${option.description}</span>`}</span></label>`)}
+      <input class="input" placeholder="Or type your own answer" value=${other[q.question] || ''} onInput=${event => setOther({ ...other, [q.question]: event.target.value })} />
+    </fieldset>`)}
+    <div class="row"><${Button} kind="primary" disabled=${!complete} onClick=${submit}>Send answers<//>
+      <${Button} onClick=${() => answer('deny', { message: 'The user chose not to answer.' })}>Skip<//></div>
+  </div>`;
+}
+
+function Permission({ item, sessionId }) {
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState('');
+  const [declining, setDeclining] = useState(false);
+  const answer = async (decision, extra = {}) => {
+    setBusy(true);
+    await attempt(() => api('POST', 'sessions/' + sessionId + '/permissions/' + item.id, { decision, ...extra }));
+    setBusy(false);
+  };
+  if (item.status !== 'pending') {
+    const text = { allowed: item.kind === 'question' ? 'Answered' : item.always ? 'Always allowed' : 'Allowed', denied: 'Declined', cancelled: 'Cancelled' }[item.status];
+    return html`<div class=${'resolved resolved-' + item.status}><${Icon} name=${item.status === 'allowed' ? 'check' : 'x'} size=${13} />
+      ${text}: <span class="mono">${String(item.title || item.toolName).split('\n')[0]}</span>
+      ${item.answers && html`<span class="muted"> — ${Object.values(item.answers).join('; ')}</span>`}</div>`;
+  }
+  return html`<div class="permission" role="group" aria-label="Approval needed">
+    <div class="permission-head"><${Icon} name=${item.kind === 'question' ? 'alert' : 'shield'} size=${16} />
+      <strong>${item.kind === 'question' ? 'The agent has a question' : item.kind === 'plan' ? 'Plan ready for review' : 'Approval needed'}</strong>
+      ${item.kind !== 'question' && item.kind !== 'plan' && html`<span class="muted">${KIND_VERB[item.kind] || item.toolName}</span>`}</div>
+    ${item.kind === 'question' ? html`<${Question} item=${item} answer=${answer} />` : html`
+      ${item.kind === 'plan' ? html`<div class="permission-plan"><${Markdown} text=${item.plan} /></div>`
+        : html`<pre class="code cmd"><code>${item.kind === 'bash' ? '$ ' : ''}${item.title}</code></pre>`}
+      ${item.detail && html`<p class="hint">${item.detail}</p>`}
+      ${item.diffs && html`<${InlineDiff} diffs=${item.diffs} />`}
+      ${item.input && item.kind !== 'bash' && item.kind !== 'edit' && html`<pre class="code"><code>${JSON.stringify(item.input, null, 2)}</code></pre>`}
+      ${declining ? html`<form class="row" onSubmit=${event => { event.preventDefault(); answer('deny', { message: note.trim() || undefined }); }}>
+          <input class="input" autofocus placeholder="Tell the agent what to do instead (optional)" value=${note} onInput=${event => setNote(event.target.value)} />
+          <${Button} type="submit" kind="danger" busy=${busy}>Decline<//><${Button} onClick=${() => setDeclining(false)}>Back<//></form>`
+        : html`<div class="row wrap">
+          <${Button} kind="primary" icon="check" busy=${busy} onClick=${() => answer('allow')}>${item.kind === 'plan' ? 'Approve plan' : 'Allow'}<//>
+          ${item.canAlways && html`<${Button} disabled=${busy} onClick=${() => answer('always')}>Always allow<//>`}
+          <${Button} disabled=${busy} onClick=${() => setDeclining(true)}>${item.kind === 'plan' ? 'Keep planning' : 'Decline'}<//>
+        </div>`}`}
+  </div>`;
+}
+
+// Items re-render only when their own object changes, which keeps long
+// transcripts smooth while one message streams.
+class Item extends Component {
+  shouldComponentUpdate(next) { return next.item !== this.props.item; }
+  render({ item, sessionId }) {
+    switch (item.type) {
+      case 'user': return html`<div class=${'msg user' + (item.queued ? ' queued' : '') + (item.dropped ? ' dropped' : '')}>
+        <div class="bubble">${item.text}</div>
+        ${item.queued && html`<span class="muted small">Queued, sends when the agent finishes</span>`}
+        ${item.dropped && html`<span class="muted small">Not sent: the turn was stopped</span>`}</div>`;
+      case 'assistant': return item.text ? html`<div class=${'msg assistant' + (item.parentId ? ' nested' : '')}><${Markdown} text=${item.text} />${item.streaming && html`<span class="caret" />`}</div>` : null;
+      case 'thinking': return html`<${Thinking} item=${item} />`;
+      case 'tool': return html`<${Tool} item=${item} />`;
+      case 'permission': return html`<${Permission} item=${item} sessionId=${sessionId} />`;
+      case 'plan': return html`<${Plan} item=${item} />`;
+      case 'error': return html`<div class="notice notice-error" role="alert"><${Icon} name="alert" size=${15} /><span>${item.text}</span></div>`;
+      case 'info': return html`<div class="notice notice-info">${item.text}</div>`;
+      default: return null;
+    }
+  }
+}
+
+export function Transcript({ items, session, compact }) {
+  const ref = useRef();
+  const pinned = useRef(true);
+  const onScroll = () => {
+    const el = ref.current;
+    pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+  };
+  useLayoutEffect(() => { const el = ref.current; if (el && pinned.current) el.scrollTop = el.scrollHeight; });
+  useEffect(() => { pinned.current = true; const el = ref.current; if (el) el.scrollTop = el.scrollHeight; }, [session.id]);
+  const working = session.status === 'running';
+  const last = items?.at(-1);
+  const quiet = working && !(last && (last.streaming || (last.type === 'tool' && (last.status === 'running' || last.status === 'pending'))));
+  return html`<div class=${'transcript' + (compact ? ' compact' : '')} ref=${ref} onScroll=${onScroll}>
+    <div class="transcript-inner">
+      ${items === undefined ? html`<p class="muted pad">Loading…</p>`
+        : items.map(item => html`<${Item} key=${item.id} item=${item} sessionId=${session.id} />`)}
+      ${session.note && html`<div class="notice notice-info">${session.note}</div>`}
+      ${quiet && html`<div class="working"><span class="spinner" /> Working…</div>`}
+    </div>
+  </div>`;
+}
+
+export function Composer({ placeholder, busy, onSend, onStop, children, autofocus, disabled, sendLabel = 'Send' }) {
+  const [text, setText] = useState('');
+  const ref = useRef();
+  const resize = () => { const el = ref.current; if (!el) return; el.style.height = 'auto'; el.style.height = Math.min(el.scrollHeight, 260) + 'px'; };
+  useEffect(resize, [text]);
+  useEffect(() => { if (autofocus) ref.current?.focus(); }, []);
+  const submit = async () => {
+    const value = text.trim();
+    if (!value || disabled) return;
+    const ok = await onSend(value);
+    if (ok !== false) setText('');
+  };
+  return html`<div class=${'composer' + (disabled ? ' is-disabled' : '')}>
+    <textarea ref=${ref} rows="1" value=${text} placeholder=${placeholder} disabled=${disabled} aria-label="Message"
+      onInput=${event => setText(event.target.value)}
+      onKeyDown=${event => { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); submit(); } }} />
+    <div class="composer-bar">
+      <div class="composer-tools">${children}</div>
+      <div class="row">
+        ${busy && onStop && html`<${Button} icon="stop" onClick=${onStop}>Stop<//>`}
+        <${Button} kind="primary" icon="send" disabled=${!text.trim() || disabled} onClick=${submit}>${busy ? 'Queue' : sendLabel}<//>
+      </div>
+    </div>
+  </div>`;
+}

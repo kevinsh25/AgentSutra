@@ -27,3 +27,7 @@ mcp_orchestrator_ui/.build/
 .env.*
 !.env.example
 *.local.json
+
+# Desktop app
+desktop/node_modules/
+desktop/dist/
