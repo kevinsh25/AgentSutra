@@ -16,7 +16,7 @@ We looked at T3 Code, Hermes Agent and its community desktop apps, Agent Orchest
 
 ## Next
 
-- **One product, not two.** The app and the [Studio beta](docs/studio.md) overlap. Bring Studio's patch selection, handoffs, review briefs with digests and per-candidate checks into the app, then retire the separate page. [The fork review and benchmark plan](docs/field-notes.md) explains why those features matter.
+- **One product, not two.** The app now has what Studio had that it lacked: a project check run on every candidate, picking one, hand-off to another agent, and a patch with a review brief and digest ([guide](docs/compare.md)). Studio stays available as `agentsutra studio` for now. Next: decide what, if anything, is left that only Studio does, then retire the separate page. [The fork review and benchmark plan](docs/field-notes.md) explains why those features matter.
 - **Verify every preset.** Run full sessions with a signed-in Codex, Gemini CLI, opencode, Goose and Hermes, and with live keys for the main model services. Record the versions and fix what differs from the stand-ins.
 - **Signed desktop builds.** In place: the workflow and the electron-builder config sign the Windows installer and sign and notarise the macOS app when the signing secrets exist ([the secret names](docs/desktop.md#signing-and-notarising)), and the app has a **Check for Updates…** item that tells you when a newer release exists. Still needed: the owner's Apple Developer ID and a Windows code-signing certificate, a first signed build to verify, and then updates that install from within the app, which needs signed builds first.
 - **Windows.** Work through the test results on Windows, then use the app by hand there.

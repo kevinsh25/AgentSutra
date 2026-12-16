@@ -29,15 +29,22 @@ export function killTree(child, signal = 'SIGTERM') {
   } catch { plain(); }
 }
 
+// Start a program without a shell. A Windows .cmd or .bat file cannot start without one,
+// so it goes through cmd with each argument quoted. Shared by agents and project checks.
+export function spawnProgram(command, args, { cwd, env, stdin = 'pipe' }) {
+  const file = which(command, env) || command;
+  env = forChild(file, env);
+  const stdio = [stdin, 'pipe', 'pipe'];
+  const windowsShim = process.platform === 'win32' && /\.(cmd|bat)$/i.test(file);
+  return windowsShim
+    ? spawn('"' + file + '"', args.map(quoteForCmd), { cwd, env, shell: true, windowsHide: true, stdio })
+    : spawn(file, args, { cwd, env, shell: false, windowsHide: true, stdio });
+}
+
 // Start a child that speaks newline-delimited JSON on stdio. `onMessage`
 // receives each parsed line, `onClose` fires exactly once.
 export function spawnJsonLines(command, args, { cwd, env, onMessage, onClose, onStderr, maxLine = 32 * 1024 * 1024 }) {
-  const file = which(command, env) || command;
-  env = forChild(file, env);
-  const windowsShim = process.platform === 'win32' && /\.(cmd|bat)$/i.test(file);
-  const child = windowsShim
-    ? spawn('"' + file + '"', args.map(quoteForCmd), { cwd, env, shell: true, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
-    : spawn(file, args, { cwd, env, shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  const child = spawnProgram(command, args, { cwd, env });
   let pending = '', stderr = '', closed = false, exited = null, release;
   const gone = new Promise(resolve => { release = resolve; });
   const finish = (code, signal, error) => {
@@ -98,7 +105,8 @@ function quoteForCmd(arg) {
 }
 
 // Run a short command and collect its output. Never throws.
-export function run(command, args, { cwd, env, timeout = 15000, input, maxBuffer = 16 * 1024 * 1024 } = {}) {
+// With `binary`, stdout is returned as a Buffer, for output that must keep its exact bytes.
+export function run(command, args, { cwd, env, timeout = 15000, input, maxBuffer = 16 * 1024 * 1024, binary = false } = {}) {
   return new Promise(resolve => {
     let child;
     try {
@@ -106,20 +114,21 @@ export function run(command, args, { cwd, env, timeout = 15000, input, maxBuffer
     } catch (error) {
       return resolve({ code: null, stdout: '', stderr: String(error.message), error });
     }
-    let stdout = '', stderr = '', size = 0, settled = false;
+    let stdout = binary ? [] : '', stderr = '', size = 0, settled = false;
+    const text = () => binary ? Buffer.concat(stdout) : stdout;
     const done = result => { if (!settled) { settled = true; clearTimeout(timer); resolve(result); } };
-    const timer = setTimeout(() => { child.kill('SIGKILL'); done({ code: null, stdout, stderr: stderr || 'timed out', timedOut: true }); }, timeout);
-    child.stdout.setEncoding('utf8');
+    const timer = setTimeout(() => { child.kill('SIGKILL'); done({ code: null, stdout: text(), stderr: stderr || 'timed out', timedOut: true }); }, timeout);
+    if (!binary) child.stdout.setEncoding('utf8');
     child.stderr.setEncoding('utf8');
     child.stdout.on('data', chunk => {
       size += chunk.length;
-      if (size > maxBuffer) { child.kill('SIGKILL'); return done({ code: null, stdout, stderr: 'output too large', truncated: true }); }
-      stdout += chunk;
+      if (size > maxBuffer) { child.kill('SIGKILL'); return done({ code: null, stdout: text(), stderr: 'output too large', truncated: true }); }
+      if (binary) stdout.push(chunk); else stdout += chunk;
     });
     child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-16000); });
     child.stdin.on('error', () => {});
-    child.once('error', error => done({ code: null, stdout, stderr: String(error.message), error }));
-    child.once('close', code => done({ code, stdout, stderr }));
+    child.once('error', error => done({ code: null, stdout: text(), stderr: String(error.message), error }));
+    child.once('close', code => done({ code, stdout: text(), stderr }));
     if (input !== undefined) child.stdin.write(input);
     child.stdin.end();
   });

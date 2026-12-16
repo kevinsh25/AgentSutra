@@ -39,6 +39,8 @@ export function createSecrets(root) {
       return typeof key === 'string' && key ? key : '';
     },
     has(id) { return !!this.get(id); },
+    // Every saved key, for hiding them in text that is stored or shown.
+    all() { return Object.values(read()).filter(value => typeof value === 'string' && value); },
     remove(id) {
       const data = read();
       if (!(id in data)) return false;

@@ -1,6 +1,7 @@
 import { html, useEffect, useState } from '/vendor/preact-htm.mjs';
 import { api, attempt, go, useStore } from '/store.mjs';
 import { Composer } from '/transcript.mjs';
+import { CheckSettings } from '/views/candidate.mjs';
 import { Button, FolderPicker, Icon, ModeSelect, ProviderMark } from '/ui.mjs';
 
 const remembered = key => { try { return JSON.parse(localStorage.getItem('sutra.' + key)); } catch { return null; } };
@@ -18,6 +19,7 @@ export function NewSession() {
   const [isolate, setIsolate] = useState(settings.isolateByDefault !== false);
   const [model, setModel] = useState('');
   const [picker, setPicker] = useState(false);
+  const [checking, setChecking] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const project = projects.find(entry => entry.id === projectId) || projects[0];
@@ -71,6 +73,7 @@ export function NewSession() {
               ${projects.map(entry => html`<option value=${entry.id}>${entry.name} — ${entry.path}</option>`)}</select></label>`
           : html`<span class="muted grow">No project yet.</span>`}
         <${Button} icon="plus" onClick=${() => setPicker(true)}>Add folder<//>
+        ${project && html`<${Button} icon="shield" onClick=${() => setChecking(true)} title="Set a program that runs in each session's folder to check its work">${project.check ? 'Check…' : 'Set a check…'}<//>`}
       </div>
 
       <div class="field-row top">
@@ -102,6 +105,7 @@ export function NewSession() {
       ${single?.id === 'codex' && html`<p class="hint">Codex runs in its own sandbox here and cannot ask for approval, so “Ask first” and “Auto-edit” both mean it may write inside the workspace only.</p>`}
       ${mode === 'full' && html`<p class="hint warn"><${Icon} name="alert" size=${13} /> Full access lets the agent edit files and run any command without asking.</p>`}
     </div>
+    ${checking && project && html`<${CheckSettings} project=${project} onClose=${() => setChecking(false)} />`}
     ${picker && html`<${FolderPicker} start=${project?.path || home} onPick=${addProject} onClose=${() => setPicker(false)} />`}
   </main>`;
 }
