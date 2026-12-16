@@ -138,6 +138,10 @@ node agentsutra.mjs service install    # write a unit that starts it when you lo
 
 Automations need the app to be running. `serve` runs it without a window, and `service install` writes a systemd user unit, a launchd agent or a Task Scheduler task, which it enables only with `--enable`. One AgentSutra runs per data folder: a second `ui`, `serve` or desktop app on the same folder is refused with a message that names the first. Each automation can limit its runs per day, wait for its previous run, and catch up once after the app was closed or the computer slept. Daily and monthly spending limits hold back scheduled runs. They count the cost agents report for every session, including ones you start by hand; sessions that report no cost count as zero. The dashboard shows usage for today, 7 days and 30 days. See [the automations guide](docs/automations.md). The macOS and Windows service files have not been loaded on a real system yet.
 
+## Benchmarks
+
+`bench/` is a small kit for running the same coding tasks with different agents and keeping the raw measurements, including runs that did not work ([guide](docs/benchmarks.md)). Each run gets its own temporary Git repository and worktree session, and the runner records the change, the time, the approvals and the result of the task's check as one JSON file. The files that make up each check are restored from the starting commit before the check runs, and a run whose agent changed them is flagged and never counted as a clean pass. Records name no folder on your machine and hide keys. The report ranks nothing: the sample is small, and the published results come from the offline demo agent and say nothing about any real agent.
+
 ## Desktop app
 
 The desktop app is the same interface in its own window, built with Electron. It adds a tray or menu-bar item with live counts, a badge for sessions that need approval, and notifications that keep arriving while the window is closed to the tray.
