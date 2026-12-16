@@ -26,8 +26,16 @@ Local MCP servers, one manifest for every agent:
   node agentsutra.mjs export <manifest> ${Object.keys(clients).join('|')}
   node agentsutra.mjs run    <manifest> <server>
 
+Fold the original Go catalogue (~/.mcp_orchestrator) into a manifest, reversibly, see docs/catalogue.md:
+
+  node agentsutra.mjs catalogue preview [--from DIR] [--manifest FILE] [--json]
+  node agentsutra.mjs catalogue import  [--from DIR] [--manifest FILE] [--only NAME,...] [--replace]
+  node agentsutra.mjs catalogue undo    [--manifest FILE] [--force]
+  node agentsutra.mjs catalogue diff    TARGET --settings FILE [--manifest FILE] [--json]
+
 The app starts agents that can edit files and run commands with your permissions.
-Check and export only read the manifest. Probe and run execute trusted commands.`;
+Check and export only read the manifest. Probe and run execute trusted commands.
+Catalogue preview and diff write nothing. Import writes only the manifest, after a backup, with new entries disabled.`;
 
 async function ui(args, serving = false) {
   const options = { open: !serving };
@@ -110,6 +118,7 @@ async function main([action, file, arg, ...extras]) {
   if (action === 'ui' || action === 'serve') return ui([file, arg, ...extras].filter(value => value !== undefined), action === 'serve');
   if (action === 'link') return link([file, arg, ...extras].filter(value => value !== undefined));
   if (action === 'service') return service([arg, ...extras].filter(value => value !== undefined), file);
+  if (action === 'catalogue') return (await import('./cli/catalogue.mjs')).run(process.argv.slice(3));
   if (action === 'studio') {
     const { launch } = await import('./studio/server.mjs');
     return launch(process.argv.slice(3));
