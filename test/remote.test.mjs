@@ -98,11 +98,11 @@ test('with a public host a port that is taken stops the start instead of moving'
   const run = (...args) => spawnSync(process.execPath, [launcher, 'ui', '--no-open', '--remote', '--public-host', 'a.example', ...args], { encoding: 'utf8', timeout: 20000, env: { ...process.env, AGENTSUTRA_HOME: dir, CI: '1' } });
   const busy = await taken(0);
   const tunnel = run('--port', '0', '--tunnel-port', String(busy));
-  assert.equal(tunnel.status, 1, tunnel.stdout);
+  assert.equal(tunnel.status, 75, tunnel.stdout);   // 75: in use, do not retry
   assert.match(tunnel.stderr, new RegExp('Port ' + busy + ', for the tunnel, cannot be used'));
   await taken(4517);
   const main = run();
-  assert.equal(main.status, 1, main.stdout);
+  assert.equal(main.status, 75, main.stdout);
   assert.match(main.stderr, /Port 4517 is in use/);
   assert.doesNotMatch(tunnel.stdout + main.stdout, /AgentSutra is running/);
 });
@@ -712,6 +712,7 @@ test('devices survive a restart, pairing codes do not, and a stored expiry is ho
   writeFileSync(file, JSON.stringify(saved));
   const third = await remoteApp(t, { home });
   assert.equal((await third.asDevice(token, '/api/state')).status, 401);
+  await third.app.close();   // one server at a time on a data folder
 
   writeFileSync(file, '{ torn');
   const fourth = await remoteApp(t, { home });

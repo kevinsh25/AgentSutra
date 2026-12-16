@@ -3,7 +3,8 @@ import { HttpError, record } from './util.mjs';
 // Usage is added up from session metadata only (no transcripts). A session counts on the local day
 // it was created, with everything it has used so far. Cost is whatever the agent reported: many
 // agents and services report none, and those sessions are counted separately and add nothing.
-export const reported = meta => (meta.usage?.costUsd || 0) > 0;
+const count = value => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0;   // old saved sessions may hold anything
+export const reported = meta => count(meta.usage?.costUsd) > 0;
 const pad = n => String(n).padStart(2, '0');
 export const dayKey = ts => { const d = new Date(ts); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); };
 export const startOfDay = ts => { const d = new Date(ts); d.setHours(0, 0, 0, 0); return d.getTime(); };
@@ -13,8 +14,8 @@ export const startOfMonth = ts => { const d = new Date(ts); d.setDate(1); d.setH
 const empty = () => ({ sessions: 0, inputTokens: 0, outputTokens: 0, costUsd: 0, noCost: 0 });
 function add(total, meta) {
   total.sessions++;
-  total.inputTokens += meta.usage?.inputTokens || 0;
-  total.outputTokens += meta.usage?.outputTokens || 0;
+  total.inputTokens += count(meta.usage?.inputTokens);
+  total.outputTokens += count(meta.usage?.outputTokens);
   if (reported(meta)) total.costUsd = +(total.costUsd + meta.usage.costUsd).toFixed(6); else total.noCost++;
 }
 
@@ -62,6 +63,7 @@ export function parseLimits(input, current = {}) {
     const amount = typeof given === 'number' ? given : /^\d+(\.\d{1,2})?$/.test(String(given).trim()) ? Number(given) : NaN;
     if (!Number.isFinite(amount) || amount <= 0 || amount > 1e6) throw new HttpError(400, 'Enter a limit in US dollars greater than zero, or leave it empty for no limit.');
     out[key] = Math.round(amount * 100) / 100;
+    if (out[key] <= 0) throw new HttpError(400, 'The smallest limit is $0.01. Leave it empty for no limit.');
   }
   return out;
 }

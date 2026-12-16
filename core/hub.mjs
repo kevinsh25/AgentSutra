@@ -134,6 +134,8 @@ export function createHub({ store, providers, commandLimitMs }) {
       info: text => upsert(session, { id: newId('i_'), type: 'info', text }),
       error: text => upsert(session, { id: newId('e_'), type: 'error', text: clip(text, 4000) }),
       usage(usage) {
+        const count = value => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0;   // agents report whatever they like
+        usage = { inputTokens: count(usage?.inputTokens), outputTokens: count(usage?.outputTokens), costUsd: count(usage?.costUsd) };
         const total = session.meta.usage || { inputTokens: 0, outputTokens: 0, costUsd: 0, turns: 0 };
         touch(session, { usage: {
           inputTokens: total.inputTokens + (usage.inputTokens || 0),

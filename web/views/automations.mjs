@@ -143,7 +143,7 @@ export function SpendingLimits() {
         <label>Per month (US dollars)<input class="input" inputmode="decimal" value=${draft.monthlyUsd} placeholder="No limit" onInput=${event => setDraft({ ...draft, monthlyUsd: event.target.value })} /></label>
       </div>
       <p class="muted small">When a limit is reached, automations stop starting new sessions and say why in their run history. Sessions you start yourself are never blocked and a session that is running is never stopped.
-        The limit counts only the cost that agents report. Many agents and services report none, so those sessions add nothing here. A session counts on the day it was created.</p>
+        The limit counts only the cost that agents report. Many agents and services report none, so those sessions add nothing here. Every session counts, including ones you start by hand, but only scheduled runs are held back. A session counts on the day it was created.</p>
       <div><${Button} type="submit" kind="primary" size="sm" busy=${busy}>Save limits<//></div>
     </form>
   </section>`;

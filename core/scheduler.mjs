@@ -18,12 +18,24 @@ export function nextRun(schedule, from = now()) {
   return next.getTime();
 }
 
-export const HISTORY = 50;
+export const HISTORY = 50;   // runs kept in an automation's history
+export const HOLDS = 20;     // lines for held-back runs, kept apart so that they never push a real run out
+const LATE = 60000;          // a run due this long ago was missed (the computer slept): three ticks
+export const MIN_CRON_GAP = 5;   // minutes, as for the interval schedule
 export const nextRuns = (schedule, from, count = 3) => {
   const out = [];
   for (let at = from; out.length < count;) { at = nextRun(schedule, at); if (!at) break; out.push(at); }
   return out;
 };
+
+// The fewest minutes between two runs on one day, from the times of day the expression allows (and across midnight when every day matches).
+function shortestGap(cron) {
+  const times = cron.hours.flatMap(hour => cron.minutes.map(minute => hour * 60 + minute)).sort((a, b) => a - b);
+  let gap = Infinity;
+  for (let i = 1; i < times.length; i++) gap = Math.min(gap, times[i] - times[i - 1]);
+  if (times.length && cron.days.size === 31 && cron.weekdays.size === 7 && cron.months.size === 12) gap = Math.min(gap, times[0] + 1440 - times.at(-1));
+  return gap;
+}
 
 export function parseSchedule(input) {
   if (!record(input)) throw new HttpError(400, 'Choose a schedule.');
@@ -31,6 +43,8 @@ export function parseSchedule(input) {
     let cron;
     try { cron = parseCron(input.expr); } catch (error) { throw new HttpError(400, error.message); }
     if (nextCron(cron, now()) === null) throw new HttpError(400, 'That schedule never runs: no day in it exists. Check the day of month and month.');
+    const gap = shortestGap(cron);
+    if (gap < MIN_CRON_GAP) throw new HttpError(400, 'That schedule can run ' + (gap === 1 ? 'every minute' : 'only ' + gap + ' minutes after the last run') + '. Automations start whole agent sessions, so use at least ' + MIN_CRON_GAP + ' minutes between runs, as for the interval schedule.');
     return { type: 'cron', expr: String(input.expr).trim().split(/\s+/).join(' ') };
   }
   if (input.type === 'interval') {
@@ -87,7 +101,10 @@ export function createScheduler({ store, hub, clock = now }) {
       next.mode = body.mode;
     }
     if (body.isolate !== undefined) next.isolate = !!body.isolate;
-    if (body.enabled !== undefined) next.enabled = !!body.enabled;
+    if (body.enabled !== undefined) {
+      if (typeof body.enabled !== 'boolean') throw new HttpError(400, 'Send enabled as true or false.');
+      next.enabled = body.enabled;
+    }
     if (body.schedule !== undefined) next.schedule = parseSchedule(body.schedule);
     if (body.catchUp !== undefined) {
       if (!['skip', 'once'].includes(body.catchUp)) throw new HttpError(400, 'Choose whether to skip missed runs or run once when the app starts.');
@@ -97,15 +114,25 @@ export function createScheduler({ store, hub, clock = now }) {
     if (body.maxPerDay !== undefined) {
       const given = body.maxPerDay;
       if (given === null || given === '') next.maxPerDay = null;
-      else if (Number.isInteger(Number(given)) && Number(given) >= 1 && Number(given) <= 1000) next.maxPerDay = Number(given);
+      else if ((typeof given === 'number' || (typeof given === 'string' && /^\d+$/.test(given.trim()))) && Number.isInteger(Number(given)) && Number(given) >= 1 && Number(given) <= 1000) next.maxPerDay = Number(given);
       else throw new HttpError(400, 'Use a whole number from 1 to 1000 for the most runs per day, or leave it empty.');
     }
     return next;
   }
 
+  // Real runs and held-back lines have separate caps, so a hold never pushes a run out.
   const log = (automation, entry) => {
-    automation.history = [entry, ...(automation.history || [])].slice(0, HISTORY);
+    let runs = 0, holds = 0;
+    automation.history = [entry, ...(automation.history || [])].filter(item => item.skipped ? ++holds <= HOLDS : ++runs <= HISTORY);
     return entry;
+  };
+  // Runs that count against the most runs per day: the sessions this automation started today (manual ones excluded), and runs that are
+  // being started right now and have no session yet.
+  const startedToday = (automation, t) => {
+    const manual = new Set((automation.history || []).filter(entry => entry.why === 'manual' && entry.sessionId).map(entry => entry.sessionId));
+    const sessions = hub.sessions().filter(meta => meta.automationId === automation.id && meta.createdAt >= startOfDay(t) && !manual.has(meta.id)).length;
+    const starting = (automation.history || []).filter(entry => !entry.sessionId && !entry.skipped && !entry.error && entry.why !== 'manual' && entry.at >= startOfDay(t)).length;
+    return sessions + starting;
   };
 
   // Why a run that nobody asked for now should not start, as { code, note }, or null.
@@ -117,8 +144,7 @@ export function createScheduler({ store, hub, clock = now }) {
       if (running(meta)) return { code: 'running', note: meta.status === 'waiting' ? 'The previous run is waiting for approval.' : 'The previous run is still working.' };
     }
     if (automation.maxPerDay) {
-      const today = history.filter(entry => !entry.skipped && entry.why !== 'manual' && entry.at >= startOfDay(t)).length;
-      if (today >= automation.maxPerDay) return { code: 'daily-max', note: 'Already started ' + automation.maxPerDay + (automation.maxPerDay === 1 ? ' run' : ' runs') + ' today, the most allowed.' };
+      if (startedToday(automation, t) >= automation.maxPerDay) return { code: 'daily-max', note: 'Already started ' + automation.maxPerDay + (automation.maxPerDay === 1 ? ' run' : ' runs') + ' today, the most allowed.' };
     }
     const spend = limitReason(store.state.settings.limits, hub.sessions(), t);
     return spend && { code: 'spend', note: spend };
@@ -131,7 +157,7 @@ export function createScheduler({ store, hub, clock = now }) {
     const held = why === 'manual' ? null : guard(automation, t);
     if (held) {
       const last = automation.history?.[0];
-      if (last?.skipped === held.code) Object.assign(last, { at: t, why, note: held.note, count: (last.count || 1) + 1 });   // one line for a repeated skip
+      if (last?.skipped) Object.assign(last, { at: t, why, skipped: held.code, note: held.note, count: (last.count || 1) + 1 });   // one line for consecutive holds, with the latest reason
       else log(automation, { at: t, why, skipped: held.code, note: held.note });
       changed();
       return automation;
@@ -182,7 +208,17 @@ export function createScheduler({ store, hub, clock = now }) {
 
   function tick() {
     const t = clock();
-    return Promise.all(list().filter(automation => automation.enabled && automation.nextRunAt && automation.nextRunAt <= t).map(automation => fire(automation, 'schedule')));
+    const due = list().filter(automation => automation.enabled && automation.nextRunAt && automation.nextRunAt <= t);
+    let skipped = false;
+    const runs = due.map(automation => {
+      if (t - automation.nextRunAt <= LATE) return fire(automation, 'schedule');
+      // The computer slept (or the app was frozen) past the time: that run was missed, so catch-up applies as it does at start.
+      if (automation.catchUp === 'once') return fire(automation, 'catch-up');
+      automation.nextRunAt = nextRun(automation.schedule, t);
+      skipped = true;
+    });
+    if (skipped) changed();
+    return Promise.all(runs);
   }
 
   return {
@@ -203,8 +239,9 @@ export function createScheduler({ store, hub, clock = now }) {
     },
     update(id, body) {
       const automation = find(id);
+      const wasOn = automation.enabled;
       Object.assign(automation, fields(body, automation));
-      if (body.schedule !== undefined || body.enabled === true) automation.nextRunAt = nextRun(automation.schedule, clock());
+      if (body.schedule !== undefined || (automation.enabled && !wasOn)) automation.nextRunAt = nextRun(automation.schedule, clock());
       changed();
       return automation;
     },
@@ -224,6 +261,10 @@ export function createScheduler({ store, hub, clock = now }) {
         automation.nextRunAt = nextRun(automation.schedule, t);
         return late && automation.catchUp === 'once';
       });
+      // An entry with no session and no error was logged just before a crash: nothing started, so it must not count as a run.
+      for (const automation of list()) for (const entry of automation.history || []) {
+        if (!entry.sessionId && !entry.skipped && !entry.error) entry.error = 'The app closed before the session was created.';
+      }
       reconcile();
       unsubscribe = hub.subscribe?.(event => { if (event.type === 'session' && settle(event.session)) changed(); });
       timer = setInterval(tick, 20000);

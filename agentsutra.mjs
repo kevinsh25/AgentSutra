@@ -8,9 +8,10 @@ import { probe } from './cli/probe.mjs';
 const usage = `AgentSutra • run your coding agents side by side
 
   node agentsutra.mjs ui     [--port N] [--host H] [--no-open] [--demo]
-  node agentsutra.mjs serve  [--port N] [--home DIR] [--no-link]   same server with no browser, for running in the background
+  node agentsutra.mjs serve  [--port N] [--home DIR] [--no-link] [--allow-shared-home]   same server with no browser, for running in the background
+                             (exit code 75: the port or the data folder is already in use)
   node agentsutra.mjs link   [--home DIR]                           print the private link of the running background instance
-  node agentsutra.mjs service install|uninstall|status|print [--port N] [--enable]   start it at login, see docs/automations.md
+  node agentsutra.mjs service install|uninstall|status|print [--port N] [--enable] [--force]   start it at login, see docs/automations.md
   node agentsutra.mjs ui     --remote (--public-host NAME [--tunnel-port N] | --tls-cert FILE --tls-key FILE)   reach it from a phone, see docs/remote.md
 
 The Studio task board (patch handoffs and review briefs):
@@ -45,6 +46,7 @@ async function ui(args, serving = false) {
     const arg = args[i];
     if (arg === '--no-open') options.open = false;
     else if (arg === '--demo') options.demo = true;
+    else if (arg === '--allow-shared-home') options.allowSharedHome = true;
     else if (serving && arg === '--no-link') printLink = false;
     else if (arg === '--home' && args[i + 1]) options.home = args[++i];
     else if (arg === '--port' && /^\d+$/.test(args[i + 1] || '')) options.port = Number(args[++i]);
@@ -65,7 +67,7 @@ async function ui(args, serving = false) {
   } catch (error) {
     if (error.code !== 'EADDRINUSE' || error.tunnel) throw error;
     // A tunnel is set up once against fixed ports, so with a public host the ports never move by themselves.
-    if (options.port || options.remote?.publicHost) throw new Error('Port ' + (options.port ?? 4517) + ' is in use. Choose another with --port.');
+    if (options.port || options.remote?.publicHost) throw Object.assign(new Error('Port ' + (options.port ?? 4517) + ' is in use. Choose another with --port.'), { exitCode: 75 });
     app = await startServer({ ...options, port: 0 });
   }
   console.log('AgentSutra is running' + (serving ? ' in the background mode' : '') + '.\n\n' + (printLink ? '  ' + app.url + '\n\nThis link is private to this run. ' : 'Get its private link with: node agentsutra.mjs link\n\n') + 'Press Ctrl+C to stop.');
@@ -106,9 +108,10 @@ async function service(args, action) {
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--port' && /^\d+$/.test(args[i + 1] || '')) options.port = Number(args[++i]);
     else if (args[i] === '--enable') options.enable = true;
+    else if (args[i] === '--force') options.force = true;
     else throw new Error(usage);
   }
-  if (!['install', 'uninstall', 'status', 'print'].includes(action) || (options.enable && action !== 'install')) throw new Error(usage);
+  if (!['install', 'uninstall', 'status', 'print'].includes(action) || (options.enable && action !== 'install') || (options.force && !['install', 'uninstall'].includes(action))) throw new Error(usage);
   console.log(manageService(action, options).join('\n'));
 }
 
@@ -165,5 +168,5 @@ async function main([action, file, arg, ...extras]) {
 }
 main(process.argv.slice(2)).catch(error => {
   console.error(error.message);
-  process.exitCode = 1;
+  process.exitCode = error.exitCode ?? 1;
 });
