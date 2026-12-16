@@ -1,7 +1,8 @@
 import { Component, html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact-htm.mjs';
 import { InlineDiff, diffStats } from '/diff.mjs';
 import { Markdown } from '/markdown.mjs';
-import { api, attempt } from '/store.mjs';
+import { Attachments, AttachChips, ACCEPT, useAttachments } from '/attachments.mjs';
+import { api, attempt, set, toast, useStore } from '/store.mjs';
 import { Button, Icon } from '/ui.mjs';
 
 const KIND_ICON = { bash: 'terminal', read: 'file', edit: 'edit', search: 'search', web: 'globe', mcp: 'plug', task: 'bot', other: 'dots' };
@@ -14,9 +15,18 @@ function ToolStatus({ status }) {
   return html`<${Icon} name="x" size=${14} class="bad" />`;
 }
 
+const tokens = n => n >= 10000 ? Math.round(n / 1000) + 'k' : n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(n);
+
+// A sub-agent: one line of live status, then its requests, tokens and time; its steps are in the body.
+function taskLine(item) {
+  if (item.status === 'running' || item.status === 'pending') return item.queued ? 'Waiting for a free slot' : item.steps?.at(-1)?.title || (item.requests ? 'Thinking' : 'Starting');
+  const sum = (item.inputTokens || 0) + (item.outputTokens || 0);
+  return [item.requests + (item.requests === 1 ? ' request' : ' requests'), tokens(sum) + ' tokens', ((item.ms || 0) / 1000).toFixed(1) + ' s'].join(' · ');
+}
+
 function Tool({ item }) {
   const hasDiff = Array.isArray(item.diffs) && item.diffs.length > 0;
-  const expandable = hasDiff || !!item.output || ((item.kind === 'mcp' || item.sentence) && item.input && item.kind !== 'edit') || (item.kind === 'bash' && (item.title || '').includes('\n'));
+  const expandable = hasDiff || !!item.output || ((item.kind === 'mcp' || item.sentence) && item.input && item.kind !== 'edit') || (item.kind === 'bash' && (item.title || '').includes('\n')) || (item.kind === 'task' && !!item.input);
   const [open, setOpen] = useState(false);
   const stats = hasDiff ? diffStats(item.diffs) : null;
   const firstLine = String(item.title || item.name || 'Tool').split('\n')[0];
@@ -30,7 +40,12 @@ function Tool({ item }) {
       ${item.files && !hasDiff && html`<span class="muted small">${item.files.length} ${item.files.length === 1 ? 'file' : 'files'}</span>`}
       <span class="tool-end"><${ToolStatus} status=${item.status} />${expandable && html`<${Icon} name="chevron" size=${14} class=${'muted ' + (open ? 'turn' : '')} />`}</span>
     </button>
+    ${item.kind === 'task' && item.requests !== undefined && html`<div class="task-line muted small">${taskLine(item)}</div>`}
     ${open && html`<div class="tool-body">
+      ${item.kind === 'task' && item.input && html`<pre class="code"><code>${item.input.prompt}</code></pre>`}
+      ${item.kind === 'task' && item.steps?.length > 0 && html`<ul class="task-steps">
+        ${item.stepsTotal > item.steps.length && html`<li class="muted small">${item.stepsTotal - item.steps.length} earlier steps not shown</li>`}
+        ${item.steps.map(step => html`<li class=${'task-' + step.status}><${ToolStatus} status=${step.status} /><span class="mono">${step.title}</span></li>`)}</ul>`}
       ${item.kind === 'bash' && !item.sentence && html`<pre class="code cmd"><code>$ ${item.title}</code></pre>`}
       ${item.sentence && item.input && item.kind !== 'edit' && html`<pre class="code"><code>${typeof item.input === 'string' ? item.input : JSON.stringify(item.input, null, 2)}</code></pre>`}
       ${item.kind === 'mcp' && item.input && html`<pre class="code"><code>${JSON.stringify(item.input, null, 2)}</code></pre>`}
@@ -91,6 +106,7 @@ function Permission({ item, sessionId }) {
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState('');
   const [declining, setDeclining] = useState(false);
+  const device = useStore(s => s.remote?.device);   // "Always allow" is decided at the computer
   const answer = async (decision, extra = {}) => {
     setBusy(true);
     await attempt(() => api('POST', 'sessions/' + sessionId + '/permissions/' + item.id, { decision, ...extra }));
@@ -110,14 +126,17 @@ function Permission({ item, sessionId }) {
       ${item.kind === 'plan' ? html`<div class="permission-plan"><${Markdown} text=${item.plan} /></div>`
         : html`<pre class="code cmd"><code>${item.kind === 'bash' ? '$ ' : ''}${item.title}</code></pre>`}
       ${item.detail && html`<p class="hint">${item.detail}</p>`}
+      ${item.onlyAlways && html`<p class="hint">${device ? 'This agent only offers a permission that lasts, so it has to be answered at the computer. You can decline it here.' : 'This agent does not offer a one-time permission. Allowing lasts for the rest of its session.'}</p>`}
+      ${item.fromSubagent && item.canAlways && html`<p class="hint">Always allow applies to the main agent and every sub-agent in this session.</p>`}
       ${item.diffs && html`<${InlineDiff} diffs=${item.diffs} />`}
       ${item.input && item.kind !== 'bash' && item.kind !== 'edit' && html`<pre class="code"><code>${JSON.stringify(item.input, null, 2)}</code></pre>`}
       ${declining ? html`<form class="row" onSubmit=${event => { event.preventDefault(); answer('deny', { message: note.trim() || undefined }); }}>
           <input class="input" autofocus placeholder="Tell the agent what to do instead (optional)" value=${note} onInput=${event => setNote(event.target.value)} />
           <${Button} type="submit" kind="danger" busy=${busy}>Decline<//><${Button} onClick=${() => setDeclining(false)}>Back<//></form>`
         : html`<div class="row wrap">
-          <${Button} kind="primary" icon="check" busy=${busy} onClick=${() => answer('allow')}>${item.kind === 'plan' ? 'Approve plan' : 'Allow'}<//>
-          ${item.canAlways && html`<${Button} disabled=${busy} onClick=${() => answer('always')}>Always allow<//>`}
+          ${item.onlyAlways ? !device && html`<${Button} kind="primary" icon="check" busy=${busy} onClick=${() => answer('always')}>Always allow<//>`
+            : html`<${Button} kind="primary" icon="check" busy=${busy} onClick=${() => answer('allow')}>${item.kind === 'plan' ? 'Approve plan' : 'Allow'}<//>`}
+          ${item.canAlways && !item.onlyAlways && !device && html`<${Button} disabled=${busy} onClick=${() => answer('always')}>Always allow<//>`}
           <${Button} disabled=${busy} onClick=${() => setDeclining(true)}>${item.kind === 'plan' ? 'Keep planning' : 'Decline'}<//>
         </div>`}`}
   </div>`;
@@ -130,7 +149,8 @@ class Item extends Component {
   render({ item, sessionId }) {
     switch (item.type) {
       case 'user': return html`<div class=${'msg user' + (item.queued ? ' queued' : '') + (item.dropped ? ' dropped' : '')}>
-        <div class="bubble">${item.text}</div>
+        ${item.text && html`<div class="bubble">${item.text}</div>`}
+        ${item.attachments?.length > 0 && html`<${Attachments} sessionId=${sessionId} files=${item.attachments} />`}
         ${item.queued && html`<span class="muted small">Queued, sends when the agent finishes</span>`}
         ${item.dropped && html`<span class="muted small">Not sent: the turn was stopped</span>`}</div>`;
       case 'assistant': return item.text ? html`<div class=${'msg assistant' + (item.parentId ? ' nested' : '')}><${Markdown} text=${item.text} />${item.streaming && html`<span class="caret" />`}</div>` : null;
@@ -154,40 +174,72 @@ export function Transcript({ items, session, compact }) {
   };
   useLayoutEffect(() => { const el = ref.current; if (el && pinned.current) el.scrollTop = el.scrollHeight; });
   useEffect(() => { pinned.current = true; const el = ref.current; if (el) el.scrollTop = el.scrollHeight; }, [session.id]);
+  // A search result opens its session at the first matching item.
+  const target = useStore(s => s.scrollTo);
+  useEffect(() => {
+    if (!target || target.sessionId !== session.id || !items) return;
+    const node = target.itemId && ref.current?.querySelector('[data-item="' + CSS.escape(target.itemId) + '"]')?.firstElementChild;
+    set({ scrollTo: null });
+    if (!node) return;
+    pinned.current = false;
+    node.scrollIntoView({ block: 'center' });
+    node.classList.add('hit-item');
+    setTimeout(() => node.classList.remove('hit-item'), 2500);
+  }, [target, items, session.id]);
   const working = session.status === 'running';
   const last = items?.at(-1);
   const quiet = working && !(last && (last.streaming || (last.type === 'tool' && (last.status === 'running' || last.status === 'pending'))));
   return html`<div class=${'transcript' + (compact ? ' compact' : '')} ref=${ref} onScroll=${onScroll}>
     <div class="transcript-inner">
       ${items === undefined ? html`<p class="muted pad">Loading…</p>`
-        : items.map(item => html`<${Item} key=${item.id} item=${item} sessionId=${session.id} />`)}
+        : items.map(item => html`<div class="tr-item" key=${item.id} data-item=${item.id}><${Item} item=${item} sessionId=${session.id} /></div>`)}
       ${session.note && html`<div class="notice notice-info">${session.note}</div>`}
       ${quiet && html`<div class="working"><span class="spinner" /> Working…</div>`}
     </div>
   </div>`;
 }
 
-export function Composer({ placeholder, busy, onSend, onStop, children, autofocus, disabled, sendLabel = 'Send' }) {
+export function Composer({ placeholder, busy, onSend, onStop, children, autofocus, disabled, sendLabel = 'Send', attach }) {
   const [text, setText] = useState('');
+  const [over, setOver] = useState(false);
   const ref = useRef();
+  const picker = useRef();
+  // attach: { sessionId } when the agent reads attachments, { unsupported: 'Agent name' } when it does not.
+  const files = useAttachments(attach?.sessionId);
+  const canAttach = !!attach?.sessionId && !disabled;
   const resize = () => { const el = ref.current; if (!el) return; el.style.height = 'auto'; el.style.height = Math.min(el.scrollHeight, 260) + 'px'; };
   useEffect(resize, [text]);
   useEffect(() => { if (autofocus) ref.current?.focus(); }, []);
+  const ready = (text.trim() || files.list.length) && !disabled && !files.busy;
   const submit = async () => {
-    const value = text.trim();
-    if (!value || disabled) return;
-    const ok = await onSend(value);
-    if (ok !== false) setText('');
+    if (!ready) return;
+    const ids = files.list.map(file => file.id);
+    const ok = await onSend(text.trim(), ids);
+    if (ok !== false) { setText(''); files.clear(ids); }
   };
-  return html`<div class=${'composer' + (disabled ? ' is-disabled' : '')}>
+  const take = list => {
+    if (!list.length) return false;
+    if (canAttach) files.add(list); else if (attach?.unsupported) toast('Attachments are not supported for ' + attach.unsupported + ' yet.', 'error'); else return false;
+    return true;
+  };
+  return html`<div class=${'composer' + (disabled ? ' is-disabled' : '') + (over ? ' is-over' : '')}
+      onDragOver=${event => { if (attach && event.dataTransfer?.types?.includes('Files')) { event.preventDefault(); setOver(true); } }}
+      onDragLeave=${event => { if (!event.currentTarget.contains(event.relatedTarget)) setOver(false); }}
+      onDrop=${event => { setOver(false); if (attach && event.dataTransfer?.files?.length) { event.preventDefault(); take([...event.dataTransfer.files]); } }}>
+    <${AttachChips} files=${files.list} remove=${files.remove} busy=${files.busy} />
     <textarea ref=${ref} rows="1" value=${text} placeholder=${placeholder} disabled=${disabled} aria-label="Message"
       onInput=${event => setText(event.target.value)}
+      onPaste=${event => { const list = [...(event.clipboardData?.files || [])]; if (list.length && take(list)) event.preventDefault(); }}
       onKeyDown=${event => { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); submit(); } }} />
     <div class="composer-bar">
-      <div class="composer-tools">${children}</div>
+      <div class="composer-tools">
+        ${canAttach && html`<button class="icon-btn" type="button" aria-label="Attach files" title="Attach images or text files" onClick=${() => picker.current?.click()}><${Icon} name="paperclip" /></button>
+          <input ref=${picker} type="file" multiple hidden accept=${ACCEPT} onChange=${event => { take([...event.target.files]); event.target.value = ''; }} />`}
+        ${attach?.unsupported && html`<span class="muted small">Attachments are not supported for ${attach.unsupported} yet.</span>`}
+        ${children}</div>
       <div class="row">
         ${busy && onStop && html`<${Button} icon="stop" onClick=${onStop}>Stop<//>`}
-        <${Button} kind="primary" icon="send" disabled=${!text.trim() || disabled} onClick=${submit}>${busy ? 'Queue' : sendLabel}<//>
+        <${Button} kind="primary" icon="send" disabled=${!ready} onClick=${submit}>${busy ? 'Queue' : sendLabel}<//>
       </div>
     </div>
   </div>`;

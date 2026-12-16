@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { win32 } from 'node:path';
 import { which } from './util.mjs';
 
 // Agents inherit the user's environment: they need their own credentials,
@@ -18,6 +19,20 @@ function forChild(file, env) {
   return { ...(env || process.env), ELECTRON_RUN_AS_NODE: '1' };
 }
 
+// Windows looks for a program named without a path in the working directory before PATH, and the working directory
+// here is a folder an agent writes to. So the system's own tools are named by their full path, and a program that is
+// not on PATH is never looked for by its bare name.
+export const systemTool = (name, env = process.env) => win32.join(env.SystemRoot || env.SYSTEMROOT || 'C:\\Windows', 'System32', name);
+export function commandShell(env = process.env) {
+  const comspec = env.ComSpec || env.COMSPEC;
+  return typeof comspec === 'string' && win32.isAbsolute(comspec) ? comspec : systemTool('cmd.exe', env);
+}
+export function programFile(command, env, platform = process.platform) {
+  const found = which(command, env);
+  if (found || platform !== 'win32' || /[/\\]/.test(command)) return found || command;
+  return systemTool(command, env || process.env);   // not there either, so starting it fails with "not found" instead of running a file from the folder
+}
+
 // Windows has no signals: ending a process leaves whatever it started, and an agent
 // installed through npm is a .cmd file that starts the real program. taskkill ends the whole tree.
 export function killTree(child, signal = 'SIGTERM') {
@@ -25,7 +40,7 @@ export function killTree(child, signal = 'SIGTERM') {
   const plain = () => { try { child.kill(signal); } catch { /* already gone */ } };
   if (process.platform !== 'win32') return plain();
   try {
-    spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
+    spawn(systemTool('taskkill.exe'), ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
       .once('error', plain).once('exit', code => { if (code) plain(); });
   } catch { plain(); }
 }
@@ -33,14 +48,20 @@ export function killTree(child, signal = 'SIGTERM') {
 // Start a program without a shell. A Windows .cmd or .bat file cannot start without one,
 // so it goes through cmd with each argument quoted. Shared by agents and project checks.
 // With `group`, the program leads its own process group on Linux and macOS, so `killGroup` can end what it started.
-export function spawnProgram(command, args, { cwd, env, stdin = 'pipe', group = false }) {
-  const file = which(command, env) || command;
+// With `keyPipe`, the program gets a fourth descriptor (3) that carries that text and is then closed: a key
+// the program reads from a descriptor is not in its environment, so what the program runs does not inherit it.
+export function spawnProgram(command, args, { cwd, env, stdin = 'pipe', group = false, keyPipe }) {
+  const file = programFile(command, env);
   env = forChild(file, env);
-  const stdio = [stdin, 'pipe', 'pipe'];
-  const windowsShim = process.platform === 'win32' && /\.(cmd|bat)$/i.test(file);
-  return windowsShim
-    ? spawn('"' + file + '"', args.map(quoteForCmd), { cwd, env, shell: true, windowsHide: true, stdio })
+  const stdio = [stdin, 'pipe', 'pipe', ...(keyPipe === undefined ? [] : ['pipe'])];
+  const windowsShim = isCmdShim(file);
+  if (windowsShim && keyPipe !== undefined) throw new Error(command + ' is a .cmd or .bat file, which cannot be given an extra descriptor.');
+  if (windowsShim && args.some(cmdRefuses)) throw new Error(cmdRefusal(command));
+  const child = windowsShim
+    ? spawn('"' + file + '"', args.map(quoteForCmd), { cwd, env, shell: commandShell(env || process.env), windowsHide: true, stdio })
     : spawn(file, args, { cwd, env, shell: false, windowsHide: true, stdio, detached: group && process.platform !== 'win32' });
+  if (keyPipe !== undefined) { child.stdio[3]?.on('error', () => {}); child.stdio[3]?.end(keyPipe); }
+  return child;
 }
 
 // End a program started with `group` and everything it started, even after the program itself has ended.
@@ -52,8 +73,8 @@ export function killGroup(child, signal = 'SIGTERM') {
 
 // Start a child that speaks newline-delimited JSON on stdio. `onMessage`
 // receives each parsed line, `onClose` fires exactly once.
-export function spawnJsonLines(command, args, { cwd, env, onMessage, onClose, onStderr, maxLine = 32 * 1024 * 1024 }) {
-  const child = spawnProgram(command, args, { cwd, env });
+export function spawnJsonLines(command, args, { cwd, env, onMessage, onClose, onStderr, keyPipe, maxLine = 32 * 1024 * 1024 }) {
+  const child = spawnProgram(command, args, { cwd, env, keyPipe });
   let pending = '', stderr = '', closed = false, exited = null, release;
   const gone = new Promise(resolve => { release = resolve; });
   const finish = (code, signal, error) => {
@@ -112,30 +133,40 @@ export function spawnJsonLines(command, args, { cwd, env, onMessage, onClose, on
   };
 }
 
-function quoteForCmd(arg) {
+// A .cmd or .bat file is run by cmd.exe, which reads some characters itself. Inside quotes only % (and ! with
+// delayed expansion) still act, but cmd flips "in quotes" at every double quote, including one escaped for the
+// program, so text after an embedded quote can be outside quotes and & | < > ^ ( ) there run commands.
+// A line break ends the command line. Such an argument cannot be passed as written, so it is refused. A plain quote (the JSON drivers pass) is fine.
+export const isCmdShim = (file, platform = process.platform) => platform === 'win32' && /\.(cmd|bat)$/i.test(file || '');
+export const cmdRefuses = arg => /[%!\r\n]/.test(arg) || (arg.includes('"') && /[&|<>^()]/.test(arg));
+const cmdRefusal = command => command + ' is a .cmd or .bat file here, and Windows cannot pass it an argument containing % or ! or a line break, or a double quote together with & | < > ^ ( or ), exactly as written. Use the program\'s .exe, or change the text.';
+
+export function quoteForCmd(arg) {
   if (!/[\s"&|<>^%!()]/.test(arg)) return arg;
   return '"' + arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1') + '"';
 }
 
 // Run a short command and collect its output. Never throws.
 // With `binary`, stdout is returned as a Buffer, for output that must keep its exact bytes.
-export function run(command, args, { cwd, env, timeout = 15000, input, maxBuffer = 16 * 1024 * 1024, binary = false } = {}) {
+// With `group`, the program leads its own process group, and a time limit or size limit ends everything it started.
+export function run(command, args, { cwd, env, timeout = 15000, input, maxBuffer = 16 * 1024 * 1024, binary = false, group = false } = {}) {
   return new Promise(resolve => {
     let child;
     try {
-      child = spawn(command, args, { cwd, env: forChild(command, env), shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+      child = spawn(command, args, { cwd, env: forChild(command, env), shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], detached: group && process.platform !== 'win32' });
     } catch (error) {
       return resolve({ code: null, stdout: '', stderr: String(error.message), error });
     }
     let stdout = binary ? [] : '', stderr = '', size = 0, settled = false;
     const text = () => binary ? Buffer.concat(stdout) : stdout;
     const done = result => { if (!settled) { settled = true; clearTimeout(timer); resolve(result); } };
-    const timer = setTimeout(() => { child.kill('SIGKILL'); done({ code: null, stdout: text(), stderr: stderr || 'timed out', timedOut: true }); }, timeout);
+    const stop = () => group ? killGroup(child, 'SIGKILL') : child.kill('SIGKILL');
+    const timer = setTimeout(() => { stop(); done({ code: null, stdout: text(), stderr: stderr || 'timed out', timedOut: true }); }, timeout);
     if (!binary) child.stdout.setEncoding('utf8');
     child.stderr.setEncoding('utf8');
     child.stdout.on('data', chunk => {
       size += chunk.length;
-      if (size > maxBuffer) { child.kill('SIGKILL'); return done({ code: null, stdout: text(), stderr: 'output too large', truncated: true }); }
+      if (size > maxBuffer) { stop(); return done({ code: null, stdout: text(), stderr: 'output too large', truncated: true }); }
       if (binary) stdout.push(chunk); else stdout += chunk;
     });
     child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-16000); });

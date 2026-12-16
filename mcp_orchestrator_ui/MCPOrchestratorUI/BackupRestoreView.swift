@@ -223,13 +223,13 @@ struct BackupRestoreView: View {
                 case .success:
                     // Success handled in BackupManager
                     break
-                case .failure(let error):
+                case .failure:
                     // Show error dialog
                     break
                 }
             }
             
-        case .failure(let error):
+        case .failure:
             // Handle error
             break
         }
@@ -544,7 +544,7 @@ struct CreateBackupView: View {
                 switch result {
                 case .success:
                     self.dismiss()
-                case .failure(let error):
+                case .failure:
                     // Show error alert
                     break
                 }
@@ -693,7 +693,7 @@ struct RestoreBackupView: View {
                 switch result {
                 case .success:
                     self.dismiss()
-                case .failure(let error):
+                case .failure:
                     // Show error alert
                     break
                 }

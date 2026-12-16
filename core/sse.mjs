@@ -51,7 +51,8 @@ export async function postStream(url, { headers, body, signal, retries = 2, scru
 
 function sleep(ms, signal) {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(resolve, ms);
-    signal?.addEventListener('abort', () => { clearTimeout(timer); reject(signal.reason || new Error('Stopped.')); }, { once: true });
+    const onAbort = () => { clearTimeout(timer); reject(signal.reason || new Error('Stopped.')); };
+    const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
   });
 }

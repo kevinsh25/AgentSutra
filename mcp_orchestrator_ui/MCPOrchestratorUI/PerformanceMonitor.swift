@@ -4,7 +4,7 @@ import os.log
 
 // MARK: - Performance Metrics
 struct PerformanceMetrics: Codable, Identifiable {
-    let id = UUID()
+    var id = UUID()
     let timestamp: Date
     let serverMetrics: [String: ServerPerformanceMetrics]
     let systemMetrics: SystemPerformanceMetrics
@@ -199,7 +199,7 @@ enum ServerStatus: String, Codable {
 
 // MARK: - Performance Alert
 struct PerformanceAlert: Identifiable, Codable {
-    let id = UUID()
+    var id = UUID()
     let timestamp: Date
     let type: AlertType
     let severity: AlertSeverity

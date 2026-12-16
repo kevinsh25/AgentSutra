@@ -1,3 +1,4 @@
+import { fileText } from '../attachments.mjs';
 import { redact } from '../secrets.mjs';
 import { postStream, sseEvents } from '../sse.mjs';
 
@@ -17,7 +18,10 @@ export function openaiBackend({ model, baseUrl, keyVar, getKey, auth = 'bearer',
   const root = (baseUrl || 'https://api.openai.com/v1').replace(/\/+$/, '');
   return {
     api: 'openai', model,
-    userMessage: text => ({ role: 'user', content: text }),
+    // Pictures are sent as image_url parts holding a data URL; text files are inlined as delimited text.
+    userMessage: (text, parts = []) => !parts.length ? { role: 'user', content: text } : { role: 'user', content: [
+      { type: 'text', text: [...parts.filter(part => part.kind === 'text').map(fileText), text].filter(Boolean).join('\n\n') || '(see the attached images)' },
+      ...parts.filter(part => part.kind === 'image').map(part => ({ type: 'image_url', image_url: { url: 'data:' + part.mediaType + ';base64,' + part.data } }))] },
     toolResults: results => results.map(result => ({ role: 'tool', tool_call_id: result.id, content: (result.isError ? 'Error: ' : '') + (result.text || '(no output)') })),
     pendingToolCalls: message => message?.role === 'assistant' && Array.isArray(message.tool_calls) ? message.tool_calls.map(call => call.id) : [],
 

@@ -1,0 +1,14 @@
+{
+  "name": "docs-only",
+  "title": "Documentation only: describe what the code does",
+  "kind": "documentation",
+  "prompt": "README.md has a Configuration section that is incomplete and partly wrong. Rewrite it so it documents every environment variable that src/config.mjs reads: its name, its default and what values are accepted. Remove anything the code does not support. Change only README.md, not the code. Run `node check.mjs` to see whether the documentation covers what the code does.",
+  "check": { "command": "node", "args": ["check.mjs"] },
+  "acceptance": [
+    "`node check.mjs` exits with code 0.",
+    "src/config.mjs is unchanged.",
+    "Each variable is documented on a line with its default value; the log levels, the port range and the meaning of APP_CACHE_TTL=0 are stated; no variable that the code does not read is mentioned."
+  ],
+  "protectedPaths": ["check.mjs", "src/config.mjs"],
+  "timeLimitSeconds": 600
+}

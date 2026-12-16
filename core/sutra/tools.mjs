@@ -1,8 +1,9 @@
 import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { killTree } from '../proc.mjs';
+import { commandShell, killTree } from '../proc.mjs';
 import { clip } from '../util.mjs';
+import { nameOf } from './subagents.mjs';
 
 const SKIP = new Set(['.git', 'node_modules', '.next', 'dist', 'build', 'target', '__pycache__', '.venv', 'venv', '.cache', '.build']);
 const str = description => ({ type: 'string', description });
@@ -23,7 +24,10 @@ export const TOOLS = [
   { name: 'bash', kind: 'bash', description: 'Run a shell command in the working folder and return its output and exit code. Use it for builds, tests, git and anything the other tools do not cover.',
     schema: schema({ command: str('The command to run.'), timeout_seconds: int('Stop the command after this many seconds. Default 120, maximum 600.') }, ['command']) },
   { name: 'remember', kind: 'other', description: 'Save a short note to long-term memory. Notes are shown to you at the start of every future session, so store durable facts and user preferences, not task progress.',
-    schema: schema({ note: str('One or two sentences to remember.') }, ['note']) }
+    schema: schema({ note: str('One or two sentences to remember.') }, ['note']) },
+  { name: 'task', kind: 'task', description: 'Hand a self-contained piece of work to a fresh sub-agent and get back its final answer. It starts with an empty conversation, so the prompt must hold everything it needs. Several task calls in one reply run at the same time (three at once). Use it for independent searches or sub-problems whose details you do not need in this conversation, not for a single quick lookup.',
+    schema: schema({ description: str('Three to six words naming the work, shown to the user.'), prompt: str('Complete instructions for the sub-agent, including what to report back.'),
+      tools: { type: 'string', enum: ['read', 'all'], description: '"read" (default): it can only read, list and search files. "all": it can also edit files and run commands, each asked about like yours, but cannot start sub-agents.' } }, ['description', 'prompt']) }
 ];
 
 // Check required fields and primitive types before running a tool.
@@ -120,7 +124,11 @@ export function createToolbox({ cwd, home }) {
       }
       return out.sort().join('\n') || 'No files found.';
     },
-    search({ pattern, path = '.', glob }) {
+    // The pattern comes from the model. Its length and the part of each line that is tested are capped, and the
+    // search gives way to the event loop between files and stops when the turn does. One pattern that backtracks
+    // badly on one line can still hold up the process, since a running regular expression cannot be interrupted.
+    async search({ pattern, path = '.', glob }, { signal } = {}) {
+      if (String(pattern).length > 500) throw new Error('The pattern is longer than 500 characters. Use a shorter one.');
       let regex;
       try { regex = new RegExp(pattern); } catch (error) { throw new Error('Invalid regular expression: ' + error.message); }
       const root = abs(path);
@@ -129,6 +137,8 @@ export function createToolbox({ cwd, home }) {
       const base = statSync(root).isDirectory() ? root : dirname(root);
       const out = [];
       for (const file of files) {
+        if (signal?.aborted) throw new Error('Stopped.');
+        await new Promise(resolve => setImmediate(resolve));
         const rel = relative(base, file).split(sep).join('/');
         if (filter && !filter.test(rel) && !filter.test(rel.split('/').pop())) continue;
         let data;
@@ -136,7 +146,7 @@ export function createToolbox({ cwd, home }) {
         if (data.subarray(0, 4000).includes(0)) continue;
         const lines = data.toString('utf8').split('\n');
         for (let i = 0; i < lines.length; i++) {
-          if (!regex.test(lines[i])) continue;
+          if (!regex.test(lines[i].slice(0, 2000))) continue;
           out.push(rel + ':' + (i + 1) + ': ' + lines[i].trim().slice(0, 240));
           if (out.length >= 200) return out.join('\n') + '\n… more matches not shown. Narrow the search.';
         }
@@ -164,7 +174,9 @@ export function createToolbox({ cwd, home }) {
       return new Promise(resolveRun => {
         const windows = process.platform === 'win32';
         const child = windows
-          ? spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', command], { cwd, windowsHide: true, windowsVerbatimArguments: true })
+          // With /s, cmd.exe removes the first and the last quote of what follows /c. The outer pair is there to be
+          // removed, so a command that itself starts and ends with a quote arrives whole.
+          ? spawn(commandShell(), ['/d', '/s', '/c', '"' + command + '"'], { cwd, windowsHide: true, windowsVerbatimArguments: true })
           : spawn('/bin/sh', ['-c', command], { cwd, detached: true });
         running.add(child);
         let output = '', done = false;
@@ -210,6 +222,7 @@ export function createToolbox({ cwd, home }) {
       if (name === 'edit_file') return { title: file, diffs: [{ path: file, oldText: clip(input.old_string || '', 60000), newText: clip(input.new_string || '', 60000) }] };
       if (name === 'search') return { title: input.pattern || 'Search', detail: file || undefined };
       if (name === 'list_files') return { title: input.pattern || file || '.' };
+      if (name === 'task') return { title: nameOf(input.description || 'Sub-agent') };
       if (name === 'remember') return { title: 'Remember: ' + String(input.note || '').slice(0, 120) };
       return { title: file || name };
     },

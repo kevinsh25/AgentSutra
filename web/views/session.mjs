@@ -2,6 +2,8 @@ import { html, useEffect, useRef, useState } from '/vendor/preact-htm.mjs';
 import { ChangesPanel } from '/diff.mjs';
 import { api, attempt, go, loadSession, useStore } from '/store.mjs';
 import { Composer, Transcript } from '/transcript.mjs';
+import { exportSession } from '/views/search.mjs';
+import { CommandsButton, CommandsPanel } from '/views/commands.mjs';
 import { CandidateActions, CheckChip, CheckOutput, ParentLine, PickButton } from '/views/candidate.mjs';
 import { Button, Confirm, Empty, Icon, ModeSelect, ProviderMark, StatusDot, tokens, useProvider } from '/ui.mjs';
 
@@ -11,8 +13,8 @@ export function useSessionItems(id) {
   return items;
 }
 
-export function sendMessage(id, text) {
-  return attempt(() => api('POST', 'sessions/' + id + '/messages', { text }));
+export function sendMessage(id, text, attachments = []) {
+  return attempt(() => api('POST', 'sessions/' + id + '/messages', { text, ...(attachments.length ? { attachments } : {}) }));
 }
 
 export function SessionMenu({ session }) {
@@ -36,6 +38,7 @@ export function SessionMenu({ session }) {
       <button role="menuitem" onClick=${rename}><${Icon} name="edit" size=${14} /> Rename</button>
       <button role="menuitem" onClick=${() => attempt(() => api('PATCH', 'sessions/' + session.id, { archived: !session.archived }))}>
         <${Icon} name="archive" size=${14} /> ${session.archived ? 'Unarchive' : 'Archive'}</button>
+      <button role="menuitem" onClick=${() => exportSession(session.id)}><${Icon} name="download" size=${14} /> Export as Markdown</button>
       <button role="menuitem" class="danger" onClick=${() => setDialog('delete')}><${Icon} name="trash" size=${14} /> Delete…</button>
     </div>`}
     ${dialog === 'delete' && html`<${Confirm} title="Delete this session?" danger action="Delete session"
@@ -50,6 +53,7 @@ export function SessionView({ id }) {
   const items = useSessionItems(id);
   const provider = useProvider(session?.provider);
   const [output, setOutput] = useState(false);
+  const [commands, setCommands] = useState(false);
   const [changes, setChanges] = useState(() => localStorage.getItem('sutra.changes') !== '0');
   useEffect(() => { try { localStorage.setItem('sutra.changes', changes ? '1' : '0'); } catch { /* private mode */ } }, [changes]);
   useEffect(() => {
@@ -71,6 +75,7 @@ export function SessionView({ id }) {
           <span class="spacer" />
           <${CandidateActions} session=${session} />
           <${Button} size="sm" icon="diff" kind=${changes ? 'active' : 'default'} onClick=${() => setChanges(!changes)} aria-pressed=${changes}>Changes<//>
+          <${CommandsButton} open=${commands} onClick=${() => setCommands(!commands)} />
           <${SessionMenu} session=${session} />
         </div>
         <div class="session-meta">
@@ -84,10 +89,12 @@ export function SessionView({ id }) {
         </div>
       </header>
       <${Transcript} items=${items} session=${session} />
+      ${commands && html`<${CommandsPanel} session=${session} onClose=${() => setCommands(false)} />`}
       <div class="composer-dock">
         ${session.closed ? html`<div class="notice notice-info">This session is closed because its worktree was removed. The transcript is kept for reference.</div>`
           : html`<${Composer} autofocus busy=${working} placeholder=${working ? 'Add a follow-up; it is sent when the agent finishes…' : 'Reply to ' + provider.label + '…'}
-              onSend=${text => sendMessage(id, text)} onStop=${() => attempt(() => api('POST', 'sessions/' + id + '/interrupt', {}))}>
+              attach=${provider.kind === 'sutra' ? { sessionId: id } : { unsupported: provider.label }}
+              onSend=${(text, attachments) => sendMessage(id, text, attachments)} onStop=${() => attempt(() => api('POST', 'sessions/' + id + '/interrupt', {}))}>
             <${ModeSelect} value=${session.mode} onChange=${mode => update({ mode })} />
             <input class="input input-sm mono" list=${'models-' + id} placeholder="Model (default)" defaultValue=${session.model} key=${session.model}
               onChange=${event => update({ model: event.target.value.trim() })} aria-label="Model" disabled=${working} />

@@ -4,6 +4,10 @@ import { connectMcp } from '../mcp-client.mjs';
 import { DEFAULT_MODEL, anthropicAvailable, anthropicBackend } from '../sutra/anthropic.mjs';
 import { openaiAvailable, openaiBackend } from '../sutra/openai.mjs';
 import { TOOLS, createToolbox, validateInput } from '../sutra/tools.mjs';
+import { createSubagents } from '../sutra/subagents.mjs';
+import { attachmentParts } from '../attachments.mjs';
+import { compactHistory, due, estimate, isContextError, windowOf } from '../sutra/compact.mjs';
+import { dropImages, isRefusal, limitImages } from '../sutra/images.mjs';
 import { clip, newId, writeAtomic } from '../util.mjs';
 import { extraHeaders, resolveKey } from '../models.mjs';
 import { createSecrets, redact } from '../secrets.mjs';
@@ -64,6 +68,7 @@ function systemPrompt({ cwd, home, mode }) {
     parts.push('Skills are instructions for particular kinds of task. When one fits the request, read its file before starting:\n\n' +
       skills.map(skill => '- ' + skill.name + ': ' + skill.description + ' (' + skill.file + ')').join('\n'));
   }
+  parts.push('The task tool hands a self-contained piece of work to a fresh sub-agent that returns only its final answer. Use it for independent searches or sub-problems whose details you do not need in this conversation, and send several task calls in one reply to run them at once. Do not use it for a single quick lookup or for work that depends on what you are doing right now: the sub-agent sees nothing of this conversation, so its prompt must be complete.');
   if (mode === 'plan') parts.push('The session is in plan mode: explore with the read-only tools and propose a plan. Edits and commands are unavailable until the user switches mode.');
   return parts.join('\n\n');
 }
@@ -80,7 +85,7 @@ export function openSutra(ctx, definition) {
   const run = newId();
   const always = new Set();
   const servers = new Map();
-  let history = null, controller = null, backend = null, connected = false;
+  let history = null, controller = null, backend = null, connected = false, windowTokens = 0, requests = 0;
 
   function load() {
     if (history || !existsSync(historyPath)) return;
@@ -105,6 +110,11 @@ export function openSutra(ctx, definition) {
     }
     // A conversation stays on the API it started with, and its prompt and tool
     // list stay frozen, so earlier turns replay exactly as the model saw them.
+    // Only an empty one may switch; any other is left as it is and the turn fails.
+    if (history?.messages?.length && history.api !== api) {
+      const name = format => format === 'openai' ? 'OpenAI' : 'Anthropic';
+      throw new Error('This conversation was started with the ' + name(history.api) + ' format. Start a new session to use the ' + name(api) + ' format, or switch the setting back.');
+    }
     if (!history || history.api !== api) history = { api, system: systemPrompt({ cwd, home, mode: ctx.session.mode }), tools: null, messages: [] };
     const model = ctx.session.model || config.model;
     let options = { ...config, model };
@@ -114,6 +124,7 @@ export function openSutra(ctx, definition) {
       options = { model, baseUrl: connection.baseUrl, keyVar: connection.keyVar, auth: connection.auth, headers: extraHeaders(connection), getKey: () => key };
     }
     backend = api === 'openai' ? openaiBackend(options) : anthropicBackend(options);
+    windowTokens = windowOf(config, api);
   }
   const save = () => writeAtomic(historyPath, JSON.stringify(history));
 
@@ -140,46 +151,60 @@ export function openSutra(ctx, definition) {
     }
   }
 
-  async function permitted(tool, call, described) {
+  // `who` names the sub-agent asking, if one is.
+  async function permitted(tool, call, described, who) {
     const mode = ctx.session.mode;
     const outside = typeof call.input.path === 'string' && !toolbox.inside(call.input.path);
     if (READ_ONLY.has(tool.name) && !outside) return { allow: true };
-    if (tool.name === 'remember') return { allow: true };
+    if (tool.name === 'task' && (call.input.tools !== 'all' || mode === 'plan')) return { allow: true };   // its own calls are checked one by one
     if (mode === 'plan' && !READ_ONLY.has(tool.name)) return { allow: false, message: 'Plan mode is read-only. Present your plan; the user will switch modes when they want changes made.' };
+    if (tool.name === 'remember') return { allow: true };
     if (mode === 'full') return { allow: true };
     if (mode === 'auto-edit' && EDITS.has(tool.name) && !outside) return { allow: true };
     if (always.has(tool.name) && !outside) return { allow: true };
     const answer = await ctx.requestPermission({
-      toolId: call.id, toolName: tool.name, kind: tool.kind, title: described.title, detail: outside ? 'Outside the working folder' : undefined,
-      diffs: described.diffs, input: tool.kind === 'mcp' ? call.input : undefined, canAlways: !outside
+      toolId: call.id, toolName: tool.name, kind: tool.kind, title: described.title, detail: [outside && 'Outside the working folder', who && 'Asked by sub-agent: ' + who].filter(Boolean).join('. ') || undefined, fromSubagent: who ? true : undefined,
+      diffs: described.diffs, input: tool.kind === 'mcp' || tool.kind === 'task' ? call.input : undefined, canAlways: !outside
     });
     if (answer.allow && answer.always) always.add(tool.name);
     return answer;
   }
 
-  async function execute(call, signal) {
+  // `call.uid` is the id of the transcript item and of the question to the person, unique in the reply;
+  // the result goes back under `call.id`. `place` is what subagents.claim() said about a task call.
+  async function execute(call, signal, usage, place) {
+    const uid = call.uid || call.id;
     const tool = history.tools.find(entry => entry.name === call.name);
     if (!tool) return { id: call.id, text: 'Unknown tool ' + call.name + '.', isError: true };
     const problem = call.invalid ? 'The tool input was not valid JSON.' : validateInput(tool, call.input);
     const described = tool.kind === 'mcp' ? { title: tool.server + ' · ' + tool.tool } : problem ? { title: tool.name } : toolbox.describe(tool.name, call.input);
-    emit.tool({ id: call.id, name: tool.name, kind: tool.kind, ...described, input: tool.kind === 'mcp' ? call.input : undefined, status: 'running' });
-    const fail = text => { emit.tool({ id: call.id, status: 'error', output: text }); return { id: call.id, text, isError: true }; };
+    emit.tool({ id: uid, name: tool.name, kind: tool.kind, ...described, input: tool.kind === 'mcp' ? call.input : undefined, status: 'running' });
+    const fail = text => { emit.tool({ id: uid, status: 'error', output: text }); return { id: call.id, text, isError: true }; };
     if (problem) return fail(problem + ' Send the call again with corrected input.');
-    const answer = await permitted(tool, call, described);
-    if (!answer.allow) return fail(answer.message || (answer.cancelled ? 'The user stopped the turn.' : 'The user declined this action.'));
+    const answer = place === 'limit' ? { allow: true } : await permitted(tool, { ...call, id: uid }, described);   // over the limit: refused by run(), nothing to ask
+    if (!answer.allow) {
+      if (place === 'claimed') subagents.unclaim();
+      return fail(answer.message || (answer.cancelled ? 'The user stopped the turn.' : 'The user declined this action.'));
+    }
     try {
+      if (tool.name === 'task') return { id: call.id, ...await subagents.run({ ...call, uid }, signal, usage, place) };   // it ends its own transcript item
       let result;
       if (tool.kind === 'mcp') {
         const client = servers.get(tool.server);
         if (!client) throw new Error('The MCP server ' + tool.server + ' is not running in this session.');
         result = await client.call(tool.tool, call.input);
       } else result = await toolbox.run(tool.name, call.input, { signal });
-      emit.tool({ id: call.id, status: result.isError ? 'error' : 'ok', output: result.text });
+      emit.tool({ id: uid, status: result.isError ? 'error' : 'ok', output: result.text });
       return { id: call.id, text: result.text, isError: result.isError };
     } catch (error) {
       return fail(error.code === 'ENOENT' ? 'No such file or folder: ' + (call.input.path || '') : error.message);
     }
   }
+
+  const subagents = createSubagents({
+    emit, toolbox, servers, guarded, permitted, validate: validateInput, cancelPermission: ctx.cancelPermission,
+    system: () => history.system, tools: () => history.tools, backend: () => { bind(); return backend; }
+  });
 
   // A service can echo the key it rejected in its error message. That message
   // is shown in the transcript, so the key is removed before it leaves here.
@@ -191,6 +216,14 @@ export function openSutra(ctx, definition) {
     }
   }
 
+  // A call that is not run: the turn was stopped, or the reply was cut off at the output limit (its input may be truncated).
+  function skipped(call, stop, signal) {
+    if (signal.aborted) return { id: call.id, text: 'Interrupted before this ran.', isError: true };
+    if (stop !== 'max_tokens') return null;
+    emit.tool({ id: call.uid, status: 'error', output: 'Cut off at the output limit.' });
+    return { id: call.id, text: 'Your reply hit the output limit before this call was complete. Retry with a smaller input.', isError: true };
+  }
+
   // If a turn was cut off after the model asked for tools, answer those calls
   // so the saved conversation is still valid for the next request.
   function repair() {
@@ -199,8 +232,22 @@ export function openSutra(ctx, definition) {
     if (open.length) history.messages.push(...[].concat(backend.toolResults(open.map(id => ({ id, text: 'Interrupted before this ran.', isError: true })))));
   }
 
+  // ---- keeping a long conversation inside the context window ---------------------
+  // How full the next request will be: what the last one measured plus what has been added since.
+  function fullness() {
+    const last = history.size;
+    return last?.input ? last.input + last.output + estimate(history.messages.slice(last.count + 1)) : estimate([history.system, history.tools, history.messages]);
+  }
+
+  // See compactHistory: a failure leaves the history as it was, a pass that frees little is dropped.
+  async function compact(signal, usage) {
+    const done = await compactHistory({ history, backend, window: windowTokens, signal, usage, guarded, emit, full: fullness() });
+    save();
+    return done;
+  }
+
   return {
-    async send(text) {
+    async send(text, attachments = []) {
       load();
       bind();
       emit.model(backend.model);
@@ -208,27 +255,51 @@ export function openSutra(ctx, definition) {
       repair();
       controller = new AbortController();
       const { signal } = controller;
-      history.messages.push(backend.userMessage(text));
+      subagents.reset();
+      history.messages.push(backend.userMessage(text, attachments.length ? attachmentParts(ctx.dataDir, attachments) : []));
       save();
       const usage = { inputTokens: 0, outputTokens: 0 };
       try {
         for (let step = 0; step < MAX_STEPS; step++) {
           if (step) bind();
-          const prefix = run + ':' + history.messages.length + ':';
-          const open = new Set();
-          const result = await guarded(() => backend.turn({
-            system: history.system, tools: history.tools, messages: history.messages, signal,
-            onText: (index, delta) => { open.add(prefix + index); emit.text(prefix + index, delta); },
-            onThinking: (index, delta) => { open.add(prefix + 't' + index); emit.thinking(prefix + 't' + index, delta); },
-            onToolStart: (id, name) => {
-              const tool = history.tools.find(entry => entry.name === name);
-              emit.tool({ id, name, kind: tool?.kind || 'other', title: tool?.kind === 'mcp' ? tool.server + ' · ' + tool.tool : name, status: 'pending' });
+          // A request that was already nearly full is not sent as it is: the older part is summarised first.
+          if (due(history, windowTokens, fullness())) { await compact(signal, usage); bind(); }
+          let result, shrunk = false;
+          for (;;) {
+            const prefix = run + ':' + (++requests) + ':';
+            const open = new Set(), started = [];
+            let reply = null, failure = null;
+            try {
+              reply = await guarded(() => backend.turn({
+                system: history.system, tools: history.tools, messages: limitImages(history.messages), signal,
+                onText: (index, delta) => { open.add(prefix + index); emit.text(prefix + index, delta); },
+                onThinking: (index, delta) => { open.add(prefix + 't' + index); emit.thinking(prefix + 't' + index, delta); },
+                onToolStart: (id, name) => {
+                  started.push(id);
+                  const tool = history.tools.find(entry => entry.name === name);
+                  emit.tool({ id, name, kind: tool?.kind || 'other', title: tool?.kind === 'mcp' ? tool.server + ' · ' + tool.tool : name, status: 'pending' });
+                }
+              }));
+            } catch (error) { failure = error; }
+            for (const id of open) emit.done(id);
+            // The service says the conversation is too big: summarise once and send the request again.
+            if (failure ? isContextError(failure) : reply.stop === 'context') {
+              if (!shrunk && !signal.aborted && await compact(signal, usage)) {
+                // The reply that was cut off stays out of the saved history, so it leaves the transcript too.
+                for (const id of open) emit.done(id, '');
+                for (const id of started) emit.tool({ id, status: 'cancelled' });
+                shrunk = true; bind(); continue;
+              }
+              if (failure) throw failure;
             }
-          }));
-          for (const id of open) emit.done(id);
+            if (failure) throw failure;
+            result = reply;
+            break;
+          }
           usage.inputTokens += result.usage.inputTokens;
           usage.outputTokens += result.usage.outputTokens;
           if (result.servedBy && result.servedBy !== backend.model) emit.model(result.servedBy);
+          history.size = { input: result.usage.inputTokens, output: result.usage.outputTokens, count: history.messages.length };
           history.messages.push(result.message);
           save();
           if (result.stop === 'refusal') throw new Error('The model declined this request.');
@@ -237,20 +308,47 @@ export function openSutra(ctx, definition) {
             if (result.stop === 'max_tokens') emit.info('The reply hit the output limit and was cut off.');
             break;
           }
-          const results = [];
-          for (const call of result.toolCalls) {
-            if (signal.aborted) { results.push({ id: call.id, text: 'Interrupted before this ran.', isError: true }); continue; }
-            // A reply cut off at the output limit may hold a truncated tool input, so it is never run.
-            if (result.stop === 'max_tokens') {
-              emit.tool({ id: call.id, status: 'error', output: 'Cut off at the output limit.' });
-              results.push({ id: call.id, text: 'Your reply hit the output limit before this call was complete. Retry with a smaller input.', isError: true });
-            } else results.push(await execute(call, signal));
+          // Within one reply the main agent's own calls run first, one at a time, and then the sub-agents start
+          // together, so an edit and a sub-agent never work in the folder at the same moment. Results go back in call order.
+          const results = new Array(result.toolCalls.length), seen = new Set(), started = [];
+          const calls = result.toolCalls.map((call, index) => {
+            const uid = seen.has(call.id) ? call.id + '#' + index : call.id;   // two calls with one id stay two items
+            seen.add(uid);
+            return { ...call, uid };
+          });
+          try {
+            for (const [index, call] of calls.entries()) {
+              if (call.name === 'task') continue;
+              results[index] = skipped(call, result.stop, signal) || await execute(call, signal, usage);
+            }
+            for (const [index, call] of calls.entries()) {
+              if (call.name !== 'task') continue;
+              results[index] = skipped(call, result.stop, signal);
+              if (results[index]) continue;
+              const task = execute(call, signal, usage, subagents.claim(call)).catch(error => ({ id: call.id, text: error.message, isError: true }));
+              started.push(task);
+              results[index] = task;
+            }
+            results.splice(0, results.length, ...await Promise.all(results));
+          } catch (error) {
+            // Nothing is left running with no way to stop it.
+            controller.abort(new Error('Stopped.'));
+            await Promise.allSettled(started);
+            throw error;
           }
           history.messages.push(...[].concat(backend.toolResults(results)));
           save();
           if (signal.aborted) break;
           if (step === MAX_STEPS - 1) emit.info('Paused after ' + MAX_STEPS + ' steps. Send a message to continue.');
         }
+      } catch (error) {
+        // A service that refuses the picture would refuse every later message too, so the picture is taken out.
+        const removed = !signal.aborted && isRefusal(error) && !isContextError(error) ? dropImages(history.api, history.messages) : 0;
+        if (removed) {
+          save();
+          emit.info('The model service refused the request, so ' + (removed === 1 ? 'the image' : removed + ' images') + ' attached to your last message ' + (removed === 1 ? 'was' : 'were') + ' removed from the conversation. Text files stay. Send the message again without ' + (removed === 1 ? 'it' : 'them') + ', or with a smaller one, or choose a model that reads images.');
+        }
+        throw error;
       } finally {
         emit.usage(usage);
         controller = null;
@@ -260,7 +358,7 @@ export function openSutra(ctx, definition) {
     setMode() { /* the mode is read from the session on every tool call */ },
     close() {
       controller?.abort(new Error('Stopped.'));
-      return Promise.all([toolbox.stop(), ...[...servers.values()].map(client => client.close())]);
+      return Promise.all([toolbox.stop(), subagents.idle(), ...[...servers.values()].map(client => client.close())]);
     }
   };
 }

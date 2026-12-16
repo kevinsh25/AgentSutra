@@ -1,0 +1,13 @@
+diff --git a/src/dates.mjs b/src/dates.mjs
+index 6da8f85..532b5e8 100644
+--- a/src/dates.mjs
++++ b/src/dates.mjs
+@@ -2,7 +2,7 @@
+ 
+ export function parseDate(text) {
+   const [year, month, day] = text.split('-').map(Number);
+-  return new Date(year, month, day);
++  return new Date(year, month - 1, day);
+ }
+ 
+ // FIXME: the rounding below is wrong around daylight saving changes. Rewrite it to use

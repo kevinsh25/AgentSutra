@@ -51,7 +51,7 @@ function Picker({ groups, catalog, onPick, onClose }) {
 // ---- the form for one connection -----------------------------------------
 
 function ConnectionForm({ preset, connection, dataDir, tested, onClose, onSaved }) {
-  const start = connection || { label: preset.label, baseUrl: preset.baseUrl, keyVar: preset.keyVar || '', api: preset.api, auth: preset.auth || 'bearer', model: '', enabled: true };
+  const start = connection || { label: preset.label, baseUrl: preset.baseUrl, keyVar: preset.keyVar || '', api: preset.api, auth: preset.auth || 'bearer', model: '', enabled: true, agentTool: false };
   const [current, setCurrent] = useState(connection || null);   // set once the connection exists, even if a later step fails
   const [label, setLabel] = useState(start.label);
   const [baseUrl, setBaseUrl] = useState(start.baseUrl);
@@ -60,6 +60,8 @@ function ConnectionForm({ preset, connection, dataDir, tested, onClose, onSaved 
   const [apiFormat, setApiFormat] = useState(start.api);
   const [auth, setAuth] = useState(start.auth);
   const [enabled, setEnabled] = useState(start.enabled !== false);
+  const [windowText, setWindowText] = useState(start.contextWindow ? String(start.contextWindow) : '');
+  const [agentTool, setAgentTool] = useState(start.agentTool === true);
   const [key, setKey] = useState('');
   const [saved, setSaved] = useState(connection?.keySource === 'saved');
   const [replacing, setReplacing] = useState(false);
@@ -70,6 +72,7 @@ function ConnectionForm({ preset, connection, dataDir, tested, onClose, onSaved 
   const regions = preset.regions || [];
   const suggestions = [...new Set([...(tested || []), ...(preset.examples || [])])];
   const listId = 'mdl-models-' + (current?.id || preset.id);
+  const toolName = apiFormat === 'anthropic' ? 'Claude Code' : 'Codex';
   // Saving a different address removes the saved key (the server does it), so a new one is asked for.
   const moved = saved && !!originOf(current?.baseUrl) && originOf(baseUrl.trim()) !== originOf(current.baseUrl);
   const showKeyInput = auth !== 'none' && (!saved || replacing || moved);
@@ -84,14 +87,21 @@ function ConnectionForm({ preset, connection, dataDir, tested, onClose, onSaved 
   const save = async (andTest, event) => {
     event?.preventDefault();
     if (!label.trim() || busy) return;
+    // Checked first, so nothing is saved when this value is refused (the range mirrors core/sutra/compact.mjs).
+    const size = windowText.trim() ? Number(windowText) : null;
+    if (size !== null && !(Number.isInteger(size) && size >= 4096 && size <= 2000000)) { setError('The context window must be a whole number of tokens from 4096 to 2000000, or empty to use the default.'); return; }
     setBusy(andTest ? 'test' : 'save');
     setError('');
     try {
-      const payload = { label: label.trim(), baseUrl: baseUrl.trim(), model: model.trim(), keyVar: keyVar.trim(), api: apiFormat, auth, enabled };
+      const payload = { label: label.trim(), baseUrl: baseUrl.trim(), model: model.trim(), keyVar: keyVar.trim(), api: apiFormat, auth, enabled, agentTool };
       let result = current ? await api('PATCH', 'models/' + current.id, payload) : await api('POST', 'models', { preset: preset.id, ...payload });
       const removed = !!result.keyRemoved;
       setCurrent(result);
       if (removed) setSaved(false);
+      if (windowText.trim() !== (result.contextWindow ? String(result.contextWindow) : '')) {
+        await api('PUT', 'models/' + result.id + '/context-window', { contextWindow: size });
+        result = { ...result, contextWindow: size ?? undefined };
+      }
       // The key goes in after the address is saved, so a key typed with a new address is kept.
       if (key.trim() && auth !== 'none') { result = await api('PUT', 'models/' + result.id + '/key', { key: key.trim() }); setKey(''); setSaved(true); }
       onSaved(result, andTest, false, removed && !key.trim());
@@ -143,6 +153,16 @@ function ConnectionForm({ preset, connection, dataDir, tested, onClose, onSaved 
           ${suggestions.length > 8 && html`<span class="muted small">and ${suggestions.length - 8} more in the list above</span>`}
         </div>`}
 
+        <div class="mdl-tool">
+          <label class="check"><input type="checkbox" checked=${agentTool} onChange=${event => setAgentTool(event.target.checked)} aria-describedby="mdl-tool-hint" />
+            <span>Also offer ${toolName} on ${label.trim() || 'this connection'}</span></label>
+          <p class="hint" id="mdl-tool-hint">Off by default. Turning it on gives this connection's key to the ${toolName} program on this computer each time such a session starts, and that program, not AgentSutra, then decides where requests go.
+            ${toolName === 'Codex' ? 'Codex is told to keep the key out of the commands it runs.' : 'Claude Code reads the key once when it starts, not from its environment, so the commands it runs do not inherit it. On Windows it can only be given the key as an environment variable, which its commands can read.'}
+            A command that runs with full access can still read another program's environment on this computer, and ${toolName} keeps its own history files, which AgentSutra cannot clean.
+            It appears in the agent list as "${toolName} on ${label.trim() || 'Name'}".${apiFormat === 'openai' ? ' Codex speaks only the OpenAI Responses API to a custom service, so the service must offer /responses, not just /chat/completions.' : ''}
+            ${toolName} must be installed on this computer.</p>
+        </div>
+
         <details class="mdl-advanced">
           <summary>Advanced</summary>
           <div class="form">
@@ -151,6 +171,8 @@ function ConnectionForm({ preset, connection, dataDir, tested, onClose, onSaved 
             <label>How the key is sent<select class="input" value=${auth} onChange=${event => setAuth(event.target.value)}>
               <option value="bearer">Authorization: Bearer header</option><option value="api-key">api-key header (Azure)</option><option value="none">No key</option></select>
               ${apiFormat === 'anthropic' && html`<span class="hint">Anthropic-format services always receive the key in an x-api-key header.</span>`}</label>
+            <label>Context window, in tokens<input class="input mono" type="number" min="4096" max="2000000" step="1" value=${windowText} onInput=${event => setWindowText(event.target.value)} placeholder=${apiFormat === 'openai' ? '32000' : '100000'} />
+              <span class="hint">How much the model can read at once. Long conversations are summarised before they reach it. Leave empty to use ${apiFormat === 'openai' ? '32,000' : '100,000'}.</span></label>
             <label>Environment variable<input class="input mono" value=${keyVar} maxlength="64" onInput=${event => setKeyVar(event.target.value)} placeholder="optional" spellcheck="false" />
               <span class="hint">Used when no key is saved here. Only the name is stored.</span></label>
             ${connection && html`<label class="check"><input type="checkbox" checked=${enabled} onChange=${event => setEnabled(event.target.checked)} /><span>Show in the agent list</span></label>`}
@@ -186,6 +208,7 @@ function Card({ connection, result, onEdit, onTest, onRemove }) {
       <div class="mdl-facts">
         <span class="mono">${connection.model || 'No model chosen'}</span>
         <span class="muted">${hostOf(connection.baseUrl) || 'No address yet'}</span>
+        ${connection.agentTool && html`<span class="muted">Also runs ${connection.api === 'anthropic' ? 'Claude Code' : 'Codex'}</span>`}
         <span class=${'mdl-keyline' + (connection.keySource === 'none' && connection.auth !== 'none' && !connection.ambient ? ' none' : '')}>${keyLine(connection)}</span>
       </div>
       ${result && html`<${TestResult} result=${result} />`}

@@ -1,6 +1,8 @@
 import { forClaude } from '../mcp.mjs';
 import { agentEnv, spawnJsonLines } from '../proc.mjs';
 import { clip, newId, shortPath } from '../util.mjs';
+import { redact } from '../secrets.mjs';
+import { claudeLaunch } from './derived.mjs';
 
 const MODES = { ask: 'default', 'auto-edit': 'acceptEdits', plan: 'plan', full: 'bypassPermissions' };
 
@@ -38,22 +40,29 @@ function resultText(content) {
 // from stdin. Permission prompts arrive as control requests on the same pipe.
 export function openClaude(ctx, definition) {
   const { emit, cwd } = ctx;
-  let proc = null, turn = null, closing = false;
+  let proc = null, turn = null, closing = false, launched = null, secret = '';
   const streamed = new Set();          // message ids that arrived as partial events
   const blocks = new Map();            // "<message>:<index>" -> { id, type }
   const current = new Map();           // parent tool id -> message id being streamed
   const counters = new Map();
   const todo = new Set();
 
-  function start() {
+  // On a model connection the key, address and model come from the connection, read again
+  // for every turn. The process is replaced when any of them changed, before a message is sent.
+  const launching = () => definition.derived ? claudeLaunch(ctx, definition) : null;
+
+  function start(launch) {
+    launched = launch?.fingerprint ?? null;
+    secret = launch?.secret || '';
     const args = [...(definition.args || []), '-p', '--output-format', 'stream-json', '--input-format', 'stream-json', '--verbose',
       '--include-partial-messages', '--permission-prompt-tool', 'stdio',
       '--permission-mode', MODES[ctx.session.mode] || 'default'];
     if (ctx.session.model) args.push('--model', ctx.session.model);
+    if (launch) args.push(...launch.args);
     if (ctx.session.providerSessionId) args.push('--resume', ctx.session.providerSessionId);
     if (ctx.mcpServers.size) args.push('--mcp-config', JSON.stringify(forClaude(ctx.mcpServers)));
     proc = spawnJsonLines(definition.command, args, {
-      cwd, env: agentEnv(), onMessage: receive,
+      cwd, env: launch ? launch.env : agentEnv(), keyPipe: launch?.keyPipe, onMessage: receive,
       onClose({ code, error, stderr }) {
         proc = null;
         const pending = turn;
@@ -61,7 +70,7 @@ export function openClaude(ctx, definition) {
         if (!pending || closing) return pending?.resolve();
         const reason = error?.code === 'ENOENT' ? 'Could not start ' + definition.command + '. Is Claude Code installed?'
           : 'Claude Code stopped unexpectedly' + (code != null ? ' (exit ' + code + ')' : '') + (stderr ? ': ' + stderr.split('\n').slice(-4).join(' ') : '.');
-        pending.reject(new Error(reason));
+        pending.reject(new Error(redact(reason, secret)));
       }
     });
   }
@@ -150,7 +159,7 @@ export function openClaude(ctx, definition) {
     turn = null;
     if (!pending) return;
     if (message.is_error && message.subtype !== 'error_during_execution') {
-      pending.reject(new Error(typeof message.result === 'string' && message.result ? message.result : 'Claude Code reported ' + (message.subtype || 'an error') + '.'));
+      pending.reject(new Error(redact(typeof message.result === 'string' && message.result ? message.result : 'Claude Code reported ' + (message.subtype || 'an error') + '.', secret)));
     } else pending.resolve();
   }
   // Claude Code reports a running total for the whole conversation, and a resumed
@@ -188,8 +197,12 @@ export function openClaude(ctx, definition) {
   const request = body => proc?.write({ type: 'control_request', request_id: newId('c_'), request: body });
 
   return {
-    send(text) {
-      if (!proc) start();
+    async send(text) {
+      let launch;
+      // The connection was removed, turned off or lost its key: the idle process still holds the old key, so it ends now.
+      try { launch = launching(); } catch (error) { if (proc && !turn) { await proc.stop(); proc = null; } throw error; }
+      if (proc && launch && launch.fingerprint !== launched) { await proc.stop(); proc = null; }
+      if (!proc) start(launch);
       return new Promise((resolve, reject) => {
         turn = { resolve, reject };
         proc.write({ type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null, session_id: ctx.session.providerSessionId || '' });

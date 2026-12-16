@@ -1,19 +1,29 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { createReadStream, readdirSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { createServer as createSecureServer } from 'node:https';
 import { homedir } from 'node:os';
-import { dirname, extname, join, normalize, resolve, sep } from 'node:path';
+import { basename, dirname, extname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { render } from '../cli/manifest.mjs';
+import { readingUpload } from './attachments.mjs';
 import { branches, repoInfo } from './git.mjs';
 import { createHub } from './hub.mjs';
 import { enabledServers, probeAll, readManifest, writeManifest } from './mcp.mjs';
 import { createProviders } from './providers/index.mjs';
+import { commandsRoutes } from './routes/commands.mjs';
 import { compareRoutes } from './routes/compare.mjs';
+import { automationRoutes } from './routes/automations.mjs';
 import { dashboardRoutes } from './routes/dashboard.mjs';
 import { modelRoutes } from './routes/models.mjs';
+import { remoteRoutes } from './routes/remote.mjs';
+import { createRemote, deviceDecision, eventForDevice } from './remote.mjs';
+import { sessionRoutes } from './routes/sessions.mjs';
+import { reviewRoutes } from './routes/review.mjs';
 import { createScheduler } from './scheduler.mjs';
+import { EXIT_IN_USE, removeInstance, takeLock, writeInstance } from './service.mjs';
 import { createStore } from './store.mjs';
+import { parseLimits } from './usage.mjs';
 import { HttpError, VERSION, isDirectory, record } from './util.mjs';
 
 const webRoot = fileURLToPath(new URL('../web/', import.meta.url));
@@ -24,17 +34,32 @@ const COOKIE = 'agentsutra_session';
 // The app can run commands as the user, so every request must prove it comes
 // from the browser tab this process opened: a local Host, a same-origin
 // request, and the secret token handed over in the launch URL.
-export async function startServer({ port = 4517, host = '127.0.0.1', home, demo = false, token = randomBytes(24).toString('base64url') } = {}) {
-  const store = createStore(home);
+// One server per data folder: the folder is locked before anything else starts (see takeLock in core/service.mjs).
+export async function startServer(options = {}) {
+  const store = createStore(options.home);
+  const lock = takeLock(store.root);
+  try { return await run(options, store, lock); } catch (error) { lock.release(); throw error; }
+}
+
+async function run({ port = 4517, host = '127.0.0.1', demo = false, token = randomBytes(24).toString('base64url'), remote: remoteSettings, recheckMs, tunnelPort, commandLimitMs, allowSharedHome = false }, store, lock) {
+  // Off unless asked for (see core/remote.mjs). With it off, none of the code below behaves differently.
+  const remote = remoteSettings ? createRemote({ root: store.root, recheckMs, ...remoteSettings }) : null;
+  if (remote?.publicHost && !['127.0.0.1', 'localhost', '::1'].includes(host)) throw new Error('With a public host the app listens on this computer only.');
   const providers = createProviders({ store, demo });
   await providers.detect();
-  const hub = createHub({ store, providers });
+  const hub = createHub({ store, providers, commandLimitMs });
   const scheduler = createScheduler({ store, hub });
   const streams = new Set();
+  const deviceStreams = new Set();   // these get only what core/remote.mjs lets a device see
 
   hub.subscribe(event => {
     const frame = 'data: ' + JSON.stringify(event) + '\n\n';
-    for (const stream of streams) stream.write(frame);
+    for (const stream of streams) if (!deviceStreams.has(stream)) stream.write(frame);
+    if (!deviceStreams.size) return;
+    const shown = eventForDevice(event);
+    if (!shown) return;
+    const deviceFrame = shown === event ? frame : 'data: ' + JSON.stringify(shown) + '\n\n';
+    for (const stream of deviceStreams) stream.write(deviceFrame);
   });
 
   const sameToken = value => {
@@ -83,12 +108,13 @@ export async function startServer({ port = 4517, host = '127.0.0.1', home, demo 
     });
   }
 
-  function state() {
-    return {
+  function state(device) {
+    const full = {
       version: VERSION, platform: process.platform, home: homedir(), dataDir: store.root,
       projects: store.state.projects, sessions: hub.sessions(), providers: providers.list(),
       settings: store.state.settings, automations: store.state.automations
     };
+    return remote ? remote.decorate(full, device) : full;
   }
 
   function listFolders(path) {
@@ -111,12 +137,14 @@ export async function startServer({ port = 4517, host = '127.0.0.1', home, demo 
     if (['ask', 'auto-edit', 'plan', 'full'].includes(patch.defaultMode)) settings.defaultMode = patch.defaultMode;
     if (typeof patch.isolateByDefault === 'boolean') settings.isolateByDefault = patch.isolateByDefault;
     if (typeof patch.shareMcp === 'boolean') settings.shareMcp = patch.shareMcp;
+    if (patch.limits !== undefined) settings.limits = parseLimits(patch.limits, settings.limits);
     if (record(patch.agents)) {
       for (const [id, value] of Object.entries(patch.agents)) {
         if (!/^[a-z][a-z0-9_-]{0,31}$/.test(id) || !record(value)) continue;
         const entry = {};
         if (typeof value.command === 'string' && value.command.trim()) entry.command = value.command.trim().slice(0, 500);
         if (typeof value.enabled === 'boolean') entry.enabled = value.enabled;
+        if (typeof value.appServer === 'boolean') entry.appServer = value.appServer;
         if (Array.isArray(value.args)) entry.args = value.args.filter(arg => typeof arg === 'string').slice(0, 40);
         settings.agents[id] = { ...settings.agents[id], ...entry };
         if (value.command === '') delete settings.agents[id].command;
@@ -127,7 +155,8 @@ export async function startServer({ port = 4517, host = '127.0.0.1', home, demo 
       settings.customAgents = [];
       for (const agent of patch.customAgents.slice(0, 20)) {
         if (!record(agent) || typeof agent.command !== 'string' || !agent.command.trim()) throw new HttpError(400, 'Each custom agent needs a command.');
-        const label = String(agent.label || agent.command).trim().slice(0, 40);
+        // With no name given, the program's file name: the label is shown to paired devices, the command is not.
+        const label = String(agent.label && agent.label !== agent.command ? agent.label : basename(agent.command.trim().replace(/\\/g, '/')).split(/\s+-/)[0] || 'Agent').trim().slice(0, 40);
         let id = /^[a-z][a-z0-9_-]{0,31}$/.test(agent.id || '') ? agent.id : 'x-' + label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24);
         while (seen.has(id)) id += '-2';
         seen.add(id);
@@ -146,16 +175,20 @@ export async function startServer({ port = 4517, host = '127.0.0.1', home, demo 
     return settings;
   }
 
-  async function api(request, response, url) {
+  async function api(request, response, url, device) {
     const parts = url.pathname.split('/').filter(Boolean).slice(1).map(decodeURIComponent);
     const method = request.method;
-    const body = method === 'GET' || method === 'DELETE' ? {} : await readBody(request);
     const route = method + ' ' + parts.map((part, index) => index % 2 === 1 && parts[0] !== 'mcp' && parts[0] !== 'providers' ? ':id' : part).join('/');
+    if (device) remote.gate(route);   // a paired device may use only the routes listed in core/remote.mjs
+    const body = method === 'GET' || method === 'DELETE' ? {} : route === 'POST sessions/:id/attachments' ? await readingUpload(() => readBody(request, 8 * 1024 * 1024)) : await readBody(request);
+    if (device) remote.gate(route, body);
     const id = parts[1], sub = parts[3];
+    // A device gets a session without the folders core/remote.mjs keeps from it, whichever reply carries it.
+    const shown = reply => !device || !record(reply) ? reply : reply.worktree ? remote.sessionForDevice(reply) : record(reply.session) ? { ...reply, session: remote.sessionForDevice(reply.session) } : reply;
 
     // Feature areas keep their routes in their own modules.
-    for (const handle of [dashboardRoutes, modelRoutes, compareRoutes]) {
-      const answer = await handle({ route, method, parts, id, sub, body, url, store, hub, providers, scheduler });
+    for (const handle of [automationRoutes, dashboardRoutes, modelRoutes, compareRoutes, commandsRoutes, sessionRoutes, reviewRoutes, remoteRoutes]) {
+      const answer = await handle({ route, method, parts, id, sub, body, url, store, hub, providers, scheduler, remote, device });
       if (answer?.bytes) {   // a file download
         response.writeHead(answer.status || 200, { ...answer.headers, 'cache-control': 'no-store', 'content-length': answer.bytes.length });
         return response.end(answer.bytes);
@@ -164,7 +197,7 @@ export async function startServer({ port = 4517, host = '127.0.0.1', home, demo 
     }
 
     switch (route) {
-      case 'GET state': return json(response, 200, state());
+      case 'GET state': return json(response, 200, state(device));
       case 'GET fs': return json(response, 200, listFolders(url.searchParams.get('path')));
       case 'POST projects': return json(response, 201, await hub.addProject(body));
       case 'DELETE projects/:id': hub.removeProject(id); return json(response, 200, { ok: true });
@@ -175,16 +208,21 @@ export async function startServer({ port = 4517, host = '127.0.0.1', home, demo 
         return json(response, 200, { ...info, branches: info.git ? await branches(project.path) : [] });
       }
       case 'POST sessions': return json(response, 201, { sessions: await hub.createSessions(body) });
-      case 'GET sessions/:id': return json(response, 200, hub.session(id));
-      case 'PATCH sessions/:id': return json(response, 200, hub.updateSession(id, body));
+      case 'GET sessions/:id': return json(response, 200, shown(hub.session(id)));
+      case 'PATCH sessions/:id': return json(response, 200, shown(hub.updateSession(id, body)));
       case 'DELETE sessions/:id': await hub.deleteSession(id); return json(response, 200, { ok: true });
-      case 'POST sessions/:id/messages': return json(response, 202, hub.send(id, body.text));
-      case 'POST sessions/:id/interrupt': return json(response, 200, await hub.interrupt(id));
+      case 'POST sessions/:id/messages': return json(response, 202, shown(hub.send(id, body.text, body.attachments)));
+      case 'POST sessions/:id/interrupt': return json(response, 200, shown(await hub.interrupt(id)));
       case 'GET sessions/:id/diff': return json(response, 200, await hub.diff(id));
       case 'POST sessions/:id/git': return json(response, 200, await hub.gitAction(id, body));
       case 'POST sessions/:id/permissions/:id': {
         if (!['allow', 'always', 'deny'].includes(body.decision)) throw new HttpError(400, 'Unknown decision.');
-        hub.answer(id, sub, { decision: body.decision, answers: record(body.answers) ? body.answers : undefined,
+        // Some agents offer no one-time permission. Allowing then lasts, which is a choice for the person at the computer to make knowingly.
+        if (body.decision !== 'deny' && hub.session(id).items.find(item => item.id === sub)?.onlyAlways) {
+          if (device) throw new HttpError(403, 'This agent only offers a permission that lasts. Answer it at the computer, or decline.');
+          if (body.decision === 'allow') throw new HttpError(400, 'This agent only offers a permission that lasts. Choose Always allow, or decline.');
+        }
+        hub.answer(id, sub, { decision: device ? deviceDecision(body.decision) : body.decision, answers: record(body.answers) ? body.answers : undefined,
           message: typeof body.message === 'string' ? body.message.slice(0, 2000) : undefined });
         return json(response, 200, { ok: true });
       }
@@ -226,51 +264,65 @@ export async function startServer({ port = 4517, host = '127.0.0.1', home, demo 
     createReadStream(file).pipe(response);
   }
 
-  const server = createServer(async (request, response) => {
+  const onRequest = async (request, response, viaTunnel = false) => {
     const actualPort = server.address()?.port;
     try {
       const url = new URL(request.url, 'http://localhost');
-      if (!localHost(request, actualPort)) throw new HttpError(403, 'Open AgentSutra with the address it printed at startup.');
+      let device = null, owner = true;   // a paired device, or this computer's own session
+      if (remote) {
+        const early = await remote.preflight(request, response, url, { readBody, viaTunnel });
+        if (early.handled) return;
+        owner = early.kind === 'owner';
+        if (!owner) device = remote.authenticate(request, response);
+      } else if (!localHost(request, actualPort)) throw new HttpError(403, 'Open AgentSutra with the address it printed at startup.');
 
       // The launch link carries the token once; it becomes a cookie and leaves the address bar.
       if (url.pathname === '/' && url.searchParams.has('token')) {
         if (!sameToken(url.searchParams.get('token'))) throw new HttpError(403, 'That link has expired. Use the address AgentSutra printed at startup.');
-        response.writeHead(302, { location: '/', 'set-cookie': COOKIE + '=' + token + '; HttpOnly; SameSite=Strict; Path=/', 'cache-control': 'no-store' });
+        response.writeHead(302, { location: '/', 'set-cookie': COOKIE + '=' + token + '; HttpOnly; SameSite=Strict; Path=/' + (remote?.ownerCookieFlags(request) || ''), 'cache-control': 'no-store' });
         return response.end();
       }
-      const authed = sameToken(cookieOf(request));
+      const authed = owner && sameToken(cookieOf(request));
+      const signedIn = authed || !!device;
       if (!url.pathname.startsWith('/api/')) {
-        if (!authed && (url.pathname === '/' || url.pathname === '/index.html')) {
+        // With remote access on, nothing but the manifest and icons is served to a visitor who is not signed in.
+        if (!signedIn && (remote ? !remote.publicAsset(url.pathname) : url.pathname === '/' || url.pathname === '/index.html')) {
           response.writeHead(401, { 'content-type': 'text/html; charset=utf-8' });
-          return response.end('<!doctype html><meta charset="utf-8"><title>AgentSutra</title><body style="font:16px system-ui;max-width:34rem;margin:15vh auto;padding:0 1.5rem;line-height:1.5"><h1 style="font-size:1.3rem">Open AgentSutra from your terminal</h1><p>This page needs the private link that AgentSutra printed when it started. Copy that link into this browser, or run <code>node agentsutra.mjs ui</code> again.</p>');
+          return response.end('<!doctype html><meta charset="utf-8"><title>AgentSutra</title><body style="font:16px system-ui;max-width:34rem;margin:15vh auto;padding:0 1.5rem;line-height:1.5"><h1 style="font-size:1.3rem">Open AgentSutra from your terminal</h1><p>This page needs the private link that AgentSutra printed when it started. Copy that link into this browser, or run <code>node agentsutra.mjs ui</code> again.</p>' + (remote && !owner ? '<p><a href="/pair">Pair this device</a></p>' : ''));
         }
         if (request.method !== 'GET') throw new HttpError(405, 'Method not allowed.');
         return serveStatic(request, response, url);
       }
-      if (!authed) throw new HttpError(401, 'Not signed in. Open the link AgentSutra printed at startup.');
+      if (!signedIn) throw new HttpError(401, 'Not signed in. Open the link AgentSutra printed at startup.');
+      if (device) remote.checkOrigin(request);
       const origin = request.headers.origin;
       // "null" (sandboxed pages) or garbage cannot be parsed: treat as foreign instead of crashing.
       const originHost = origin ? (() => { try { return new URL(origin).host; } catch { return null; } })() : undefined;
-      if (origin && originHost !== request.headers.host) throw new HttpError(403, 'Cross-site requests are not allowed.');
+      if (!device && origin && originHost !== request.headers.host) throw new HttpError(403, 'Cross-site requests are not allowed.');
       if (request.method !== 'GET' && !(request.headers['content-type'] || '').startsWith('application/json') && request.method !== 'DELETE') {
         throw new HttpError(415, 'Send JSON.');
       }
 
       if (url.pathname === '/api/events') {
+        if (device) remote.gate('GET events');
         response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive', 'x-accel-buffering': 'no' });
         response.write('retry: 1500\n\ndata: ' + JSON.stringify({ type: 'hello', version: VERSION }) + '\n\n');
         streams.add(response);
-        request.on('close', () => streams.delete(response));
+        if (device) { deviceStreams.add(response); remote.attachStream(response, device.id, streams); }
+        request.on('close', () => { streams.delete(response); deviceStreams.delete(response); });
         return;
       }
-      await api(request, response, url);
+      await api(request, response, url, device);
     } catch (error) {
       if (response.headersSent) return response.end();
       const status = error instanceof HttpError ? error.status : 500;
       if (status === 500) console.error(error);
       json(response, status, { error: status === 500 ? 'Something went wrong inside AgentSutra: ' + error.message : error.message });
     }
-  });
+  };
+  const server = remote?.tls ? createSecureServer(remote.tls, (request, response) => onRequest(request, response)) : createServer((request, response) => onRequest(request, response));
+  // With a public host the tunnel gets a port of its own, so a visitor can never be taken for this computer's own browser.
+  const tunnel = remote?.publicHost ? createServer((request, response) => onRequest(request, response, true)) : null;
 
   const beat = setInterval(() => { for (const stream of streams) stream.write(': keep-alive\n\n'); }, 20000);
   beat.unref();
@@ -280,21 +332,52 @@ export async function startServer({ port = 4517, host = '127.0.0.1', home, demo 
     server.listen(port, host, resolveListen);
   });
   const address = server.address();
+  if (tunnel) {
+    const wanted = tunnelPort ?? (port ? address.port + 1 : 0);
+    try {
+      if (wanted > 65535) throw Object.assign(new Error(), { code: 'EADDRINUSE' });
+      await new Promise((resolveListen, reject) => {
+        tunnel.once('error', reject);
+        tunnel.listen(wanted, host, resolveListen);
+      });
+    } catch (error) {
+      server.close();
+      throw error.code === 'EADDRINUSE' ? Object.assign(new Error('Port ' + wanted + ', for the tunnel, cannot be used. Choose another with --tunnel-port.'), { code: 'EADDRINUSE', tunnel: true, exitCode: EXIT_IN_USE }) : error;
+    }
+  }
+  remote?.listening(address.port, tunnel?.address().port);
   const shown = host === '::1' ? '[::1]' : host === '0.0.0.0' ? '127.0.0.1' : host;
+  try {
+    writeInstance(store.root, { port: address.port, token, scheme: remote?.tls ? 'https' : 'http', host, allowSharedHome });   // for `agentsutra link`: a secret, see core/service.mjs
+  } catch (error) {
+    // Without that file nobody can find the link, so a server that runs on is worse than one that does not start.
+    clearInterval(beat);
+    remote?.close();
+    server.closeAllConnections?.(); tunnel?.closeAllConnections?.();
+    await Promise.all([new Promise(done => server.close(done)), tunnel && new Promise(done => tunnel.close(done))]);
+    await hub.shutdown();
+    store.flush();
+    throw new Error('Could not write ' + store.root + '/instance.json, which `agentsutra link` needs: ' + error.message);
+  }
   scheduler.start();
   return {
-    url: 'http://' + shown + ':' + address.port + '/?token=' + token,
-    port: address.port, token, hub, store, providers, scheduler,
+    url: (remote?.tls ? 'https://localhost' : 'http://' + shown) + ':' + address.port + '/?token=' + token,
+    port: address.port, tunnelPort: tunnel?.address().port, token, hub, store, providers, scheduler, remote,
     async close() {
-      clearInterval(beat);
-      scheduler.stop();
-      const agentsGone = hub.shutdown();
-      store.flush();
-      for (const stream of streams) stream.end();
-      server.closeAllConnections?.();
-      await new Promise(done => server.close(done));
-      await agentsGone;
-      store.flush();
+      try {
+        clearInterval(beat);
+        removeInstance(store.root, token);
+        remote?.close();
+        scheduler.stop();
+        const agentsGone = hub.shutdown();
+        store.flush();
+        for (const stream of streams) stream.end();
+        server.closeAllConnections?.();
+        tunnel?.closeAllConnections?.();
+        await Promise.all([new Promise(done => server.close(done)), tunnel && new Promise(done => tunnel.close(done))]);
+        await agentsGone;
+        store.flush();
+      } finally { lock.release(); }   // last, so a new start cannot overlap with our final writes
     }
   };
 }

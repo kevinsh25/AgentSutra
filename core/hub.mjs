@@ -1,9 +1,14 @@
 import { mkdirSync, realpathSync } from 'node:fs';
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
+import { resolveAttachments } from './attachments.mjs';
 import { createChecks, parseCheck } from './checks.mjs';
+import { createCommands } from './commands.mjs';
+import { createComments } from './comments.mjs';
 import * as git from './git.mjs';
 import { enabledServers } from './mcp.mjs';
 import { applyPatch, patchName, sha256, snapshotPatch } from './patch.mjs';
+import { createPublish, PUBLISHING } from './publish.mjs';
+import { createPull } from './pull.mjs';
 import { HttpError, clip, isDirectory, newId, now, record, slug, titleFrom } from './util.mjs';
 
 export const MODES = ['ask', 'auto-edit', 'plan', 'full'];
@@ -19,7 +24,9 @@ function within(root, path) {
   return sub.startsWith('..') || isAbsolute(sub) ? '' : sub;
 }
 
-export function createHub({ store, providers }) {
+const COMMAND_WAIT = 'Wait for the command to finish, or stop it first.';
+
+export function createHub({ store, providers, commandLimitMs }) {
   const listeners = new Set();
   const sessions = new Map();   // id -> runtime
   const creating = new Set();   // worktree folders being made right now, before their session exists
@@ -62,6 +69,7 @@ export function createHub({ store, providers }) {
     broadcast({ type: 'session', session: session.meta });
   }
   const checks = createChecks({ store, touch });
+  const commands = createCommands({ store, get, leaving, broadcast, limitMs: commandLimitMs });   // typed by a person in the commands panel; see core/commands.mjs
   function project(id) {
     const found = store.state.projects.find(p => p.id === id);
     if (!found) throw new HttpError(404, 'That project no longer exists.');
@@ -126,6 +134,8 @@ export function createHub({ store, providers }) {
       info: text => upsert(session, { id: newId('i_'), type: 'info', text }),
       error: text => upsert(session, { id: newId('e_'), type: 'error', text: clip(text, 4000) }),
       usage(usage) {
+        const count = value => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0;   // agents report whatever they like
+        usage = { inputTokens: count(usage?.inputTokens), outputTokens: count(usage?.outputTokens), costUsd: count(usage?.costUsd) };
         const total = session.meta.usage || { inputTokens: 0, outputTokens: 0, costUsd: 0, turns: 0 };
         touch(session, { usage: {
           inputTokens: total.inputTokens + (usage.inputTokens || 0),
@@ -141,11 +151,14 @@ export function createHub({ store, providers }) {
   }
 
   // ---- permissions --------------------------------------------------------
-  function requestPermission(session, request) {
+  // `tag` names the request to the agent that made it, so that one request can be withdrawn without the others on the same tool.
+  function requestPermission(session, request, tag) {
     return new Promise(resolvePermission => {
       const id = newId('p_');
       const item = upsert(session, { id, type: 'permission', status: 'pending', ...request });
-      session.permissions.set(id, { item, resolve: resolvePermission });
+      session.permissions.set(id, { item, resolve: resolvePermission, tag });
+      // A request can arrive when no turn is running. The status it interrupted comes back once it is answered.
+      if (!session.busy && !session.resumeStatus) session.resumeStatus = session.meta.status;
       touch(session, { status: 'waiting', pending: session.permissions.size });
     });
   }
@@ -157,6 +170,8 @@ export function createHub({ store, providers }) {
     upsert(session, { id, status: decision.cancelled ? 'cancelled' : allow ? 'allowed' : 'denied',
       ...(decision.answers ? { answers: decision.answers } : {}), ...(decision.decision === 'always' ? { always: true } : {}) });
     if (session.busy) touch(session, { status: session.permissions.size ? 'waiting' : 'running', pending: session.permissions.size });
+    else if (!session.permissions.size) touch(session, { status: session.resumeStatus || 'idle', pending: 0 });
+    if (!session.permissions.size) session.resumeStatus = undefined;
     pending.resolve({ allow, always: decision.decision === 'always', answers: decision.answers, message: decision.message, cancelled: !!decision.cancelled });
   }
   function cancelPermissions(session) {
@@ -176,19 +191,19 @@ export function createHub({ store, providers }) {
       home: store.root,
       mcpServers: store.state.settings.shareMcp ? enabledServers(store.manifestPath) : new Map(),
       emit: emitter(session),
-      requestPermission: request => requestPermission(session, request),
-      cancelPermission(toolId) {
+      requestPermission: (request, tag) => requestPermission(session, request, tag),
+      cancelPermission(toolId, tag) {
         for (const [id, pending] of session.permissions) {
-          if (pending.item.toolId === toolId) settlePermission(session, id, { decision: 'deny', cancelled: true });
+          if (tag !== undefined ? pending.tag === tag : pending.item.toolId === toolId) settlePermission(session, id, { decision: 'deny', cancelled: true });
         }
       }
     };
   }
 
-  async function runTurn(session, text, userItemId) {
+  async function runTurn(session, text, userItemId, files = []) {
     session.busy = true;
     session.stopping = false;
-    touch(session, { status: 'running', note: undefined, lastError: undefined });
+    touch(session, { status: 'running', note: undefined, lastError: undefined, stopped: undefined });
     if (userItemId) upsert(session, { id: userItemId, queued: false });
     let failed = null;
     try {
@@ -202,7 +217,7 @@ export function createHub({ store, providers }) {
         if (session.removing || session.gone) { try { await driver.close(); } catch { /* already gone */ } leaving(session); }
         session.driver = driver;
       }
-      await session.driver.send(text);
+      await session.driver.send(text, files);
     } catch (error) {
       if (!session.stopping) failed = error;
     }
@@ -219,10 +234,10 @@ export function createHub({ store, providers }) {
     if (session.stopping) {
       for (const queued of session.queue.splice(0)) upsert(session, { id: queued.id, queued: false, dropped: true });
     }
-    touch(session, { status: failed ? 'error' : 'idle', pending: 0, lastError: failed ? clip(failed.message, 300) : undefined,
+    touch(session, { status: failed ? 'error' : 'idle', pending: 0, stopped: session.stopping || undefined, lastError: failed ? clip(failed.message, 300) : undefined,
       unread: !failed || undefined });
     broadcast({ type: 'turn', sessionId: session.meta.id, ok: !failed });
-    if (next) runTurn(session, next.text, next.id);
+    if (next) runTurn(session, next.text, next.id, next.files);
     else if (!failed && !session.stopping) autoCheck(session);
   }
 
@@ -230,6 +245,11 @@ export function createHub({ store, providers }) {
   // sit in that folder, and nothing would stop it once the session is gone.
   function leaving(session) {
     if (session.removing || session.gone) throw new HttpError(409, 'This session is being removed.');
+  }
+
+  // While a branch is being published nothing else may touch it: Git is committing and pushing it.
+  function publishing(session) {
+    if (session.publishing) throw new HttpError(409, PUBLISHING);
   }
 
   // After a clean turn, run the project's check if it is set to run by itself and there is a folder to run it in.
@@ -245,7 +265,7 @@ export function createHub({ store, providers }) {
     if (tree && !tree.removed && isDirectory(tree.path)) {
       try { digest = sha256((await snapshotPatch(tree.path, tree.base)).bytes); } catch { /* unknown: a brief will then call the result outdated */ }
     }
-    if (session.busy || session.removing || session.gone || session.meta.closed || checks.running(session) || !isDirectory(session.meta.cwd)) return false;
+    if (session.busy || session.publishing || session.removing || session.gone || session.meta.closed || checks.running(session) || !isDirectory(session.meta.cwd)) return false;
     checks.start(session, check, digest);
     return true;
   }
@@ -253,7 +273,9 @@ export function createHub({ store, providers }) {
     const session = get(id);
     const check = project(session.meta.projectId).check;
     leaving(session);
+    publishing(session);
     if (session.busy) throw new HttpError(409, 'Wait for the agent to finish, or stop it first.');
+    if (commands.running(session)) throw new HttpError(409, COMMAND_WAIT);
     if (!check) throw new HttpError(409, 'This project has no check yet. Set one from the project\'s card on the dashboard.');
     if (session.meta.closed || !isDirectory(session.meta.cwd)) throw new HttpError(409, 'This session\'s folder no longer exists, so there is nothing to check.');
     if (checks.running(session)) throw new HttpError(409, 'The check is already running.');
@@ -266,22 +288,27 @@ export function createHub({ store, providers }) {
     return session.meta;
   }
 
-  function send(id, text) {
+  function send(id, text, attachments) {
     const session = get(id);
-    if (typeof text !== 'string' || !text.trim()) throw new HttpError(400, 'Write a message first.');
+    // Only the built-in agent reads attachments; the other agents are started and spoken to as before.
+    if (attachments?.length && providers.get(session.meta.provider)?.kind !== 'sutra') throw new HttpError(409, 'Attachments are not supported for this agent yet. Only the built-in agent can read them.');
+    const files = attachments?.length ? resolveAttachments(store.sessionDir(id), attachments) : [];
+    if (typeof text !== 'string' || (!text.trim() && !files.length)) throw new HttpError(400, 'Write a message first.');
     if (text.length > 400000) throw new HttpError(413, 'That message is too long.');
     if (session.meta.closed) throw new HttpError(409, 'This session is closed because its worktree was removed.');
     leaving(session);
+    publishing(session);
     const itemId = newId('u_');
+    const extra = files.length ? { attachments: files } : {};
     if (session.busy) {
-      upsert(session, { id: itemId, type: 'user', text, queued: true });
-      session.queue.push({ id: itemId, text });
+      upsert(session, { id: itemId, type: 'user', text, queued: true, ...extra });
+      session.queue.push({ id: itemId, text, files });
       return session.meta;
     }
-    upsert(session, { id: itemId, type: 'user', text });
+    upsert(session, { id: itemId, type: 'user', text, ...extra });
     checks.stop(session);   // runTurn waits for it to be gone
-    if (!session.meta.titled) touch(session, { title: titleFrom(text), titled: true });
-    runTurn(session, text);
+    if (!session.meta.titled) touch(session, { title: titleFrom(text || files[0].name), titled: true });
+    runTurn(session, text, undefined, files);
     return session.meta;
   }
 
@@ -409,12 +436,13 @@ export function createHub({ store, providers }) {
 
   async function deleteSession(id) {
     const session = get(id);
+    publishing(session);
     session.removing = true;
     session.stopping = true;
     session.queue.length = 0;
     cancelPermissions(session);
     try {
-      await Promise.all([closeDriver(session), checks.stop(session)]);
+      await Promise.all([closeDriver(session), checks.stop(session), commands.stop(session)]);
       const tree = session.meta.worktree;
       if (tree && !tree.removed) await git.removeWorktree(tree.repo, tree.path, tree.branch);
     } catch (error) {
@@ -438,9 +466,11 @@ export function createHub({ store, providers }) {
     const session = get(id);
     const meta = session.meta;
     leaving(session);
+    publishing(session);
     if (session.busy) throw new HttpError(409, 'Wait for the agent to finish, or stop it first.');
     // A check may be writing files at this moment; committing or merging now would take them along.
     if (action !== 'discard' && checks.running(session)) throw new HttpError(409, 'Wait for the check to finish, or stop it first.');
+    if (action !== 'discard' && commands.running(session)) throw new HttpError(409, COMMAND_WAIT);
     const tree = meta.worktree;
     const note = typeof message === 'string' && message.trim() ? message.trim().slice(0, 2000) : meta.title;
     if (tree?.removed) throw new HttpError(409, 'This session is closed because its worktree was removed.');
@@ -468,7 +498,7 @@ export function createHub({ store, providers }) {
       if (action === 'discard') {
         session.removing = true;
         try {
-          await Promise.all([closeDriver(session), checks.stop(session)]);
+          await Promise.all([closeDriver(session), checks.stop(session), commands.stop(session)]);
           await git.removeWorktree(tree.repo, tree.path, tree.merged ? null : tree.branch);
         } finally { session.removing = false; }
         touch(session, { worktree: { ...tree, removed: true }, closed: true, archived: true });
@@ -533,7 +563,9 @@ export function createHub({ store, providers }) {
   async function handoff(id, { provider, model, mode, prompt } = {}) {
     const source = get(id);
     const meta = source.meta;
+    publishing(source);
     if (source.busy) throw new HttpError(409, 'Wait for the agent to finish, or stop it first.');
+    if (commands.running(source)) throw new HttpError(409, COMMAND_WAIT);   // the snapshot of the worktree would take half-written files
     const tree = changesOf(source);
     const agent = providers.get(provider);
     if (typeof provider !== 'string' || !agent) throw new HttpError(400, 'Choose an agent to hand this over to.');
@@ -547,6 +579,7 @@ export function createHub({ store, providers }) {
     if (!isDirectory(target.path)) throw new HttpError(409, 'The project folder is missing.');
     const { bytes } = await snapshotPatch(tree.path, tree.base);
     if (!bytes.length) throw new HttpError(409, 'This session has no changes to hand over yet.');
+    publishing(source);
     if (source.busy) throw new HttpError(409, 'Wait for the agent to finish, or stop it first.');
 
     const newSessionId = newId('s_');
@@ -582,7 +615,21 @@ export function createHub({ store, providers }) {
     return created;
   }
 
+  // Comments on diff lines, publishing a branch, and the pull request's status; see core/comments.mjs, publish.mjs, pull.mjs.
+  const review = {
+    ...createComments({ store, get, leaving, diff: sessionDiff, send }),
+    ...createPublish({ get, leaving, checks, touch, diff: sessionDiff, note: (session, text) => emitter(session).info(text) }),
+    ...createPull({ get })
+  };
+  const publish = review.publish;   // publish.mjs only knows about checks
+  review.publish = async (id, body) => {
+    if (commands.running(get(id))) throw new HttpError(409, COMMAND_WAIT);
+    return publish(id, body);
+  };
+
   return {
+    commandRunning: id => { const found = sessions.get(id); return !!found && commands.running(found); },
+    review, commands: { start: (id, line) => { if (get(id).publishing) throw new HttpError(409, 'This session\'s branch is being published. Wait for it to finish.'); return commands.start(id, line); }, state: commands.state, stop: id => commands.stop(get(id)).then(() => commands.state(id)) },
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     broadcast,
     sessions: () => [...sessions.values()].map(s => s.meta),
@@ -601,7 +648,7 @@ export function createHub({ store, providers }) {
         session.stopping = true;
         if (session.busy) { session.meta.status = 'idle'; store.saveMeta(session.meta); }
         flush(session);
-        closing.push(closeDriver(session), checks.stop(session));
+        closing.push(closeDriver(session), checks.stop(session), commands.stop(session));
       }
       store.flush();
       return Promise.all(closing);

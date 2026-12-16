@@ -343,3 +343,17 @@ test('a path inside a session folder is recognised through either spelling of th
   assert.equal(shortPath(link, join(base, 'elsewhere.txt')), join(base, 'elsewhere.txt'));
   assert.equal(shortPath(link, undefined), '');
 });
+
+// Windows looks in the working directory before PATH, and that is a folder an agent writes to.
+test('system tools are named by full path, and a missing program is never looked for by bare name on Windows', async () => {
+  const { commandShell, programFile, systemTool } = await import('../core/proc.mjs');
+  const env = { SystemRoot: 'C:\\Windows', PATH: '' };
+  assert.equal(systemTool('taskkill.exe', env), 'C:\\Windows\\System32\\taskkill.exe');
+  assert.equal(systemTool('cmd.exe', {}), 'C:\\Windows\\System32\\cmd.exe');
+  assert.equal(commandShell(env), 'C:\\Windows\\System32\\cmd.exe');
+  assert.equal(commandShell({ ...env, ComSpec: 'cmd.exe' }), 'C:\\Windows\\System32\\cmd.exe', 'a bare ComSpec is not trusted');
+  assert.equal(commandShell({ ...env, ComSpec: 'D:\\tools\\cmd.exe' }), 'D:\\tools\\cmd.exe');
+  assert.equal(programFile('no-such-agent', env, 'win32'), 'C:\\Windows\\System32\\no-such-agent');
+  assert.equal(programFile('.\\local\\tool.exe', env, 'win32'), '.\\local\\tool.exe', 'a path the person wrote is used as written');
+  assert.equal(programFile('no-such-agent', env, 'linux'), 'no-such-agent');
+});

@@ -1,5 +1,5 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, isAbsolute, resolve, sep } from 'node:path';
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { forAcp } from '../mcp.mjs';
 import { agentEnv, spawnJsonLines } from '../proc.mjs';
 import { VERSION, clip, newId, relativeIn, shortPath } from '../util.mjs';
@@ -20,7 +20,19 @@ export function openAcp(ctx, definition) {
   const waiting = new Map();
   const tools = new Map();
   const run = newId();              // keeps item ids unique when a session is reopened
-  const inside = path => relativeIn(cwd, path) !== null;
+  // Where a path really is, with links followed as far as the path exists, so a link inside the session
+  // folder cannot stand for a file outside it.
+  const real = path => {
+    const target = resolve(path);
+    try { return realpathSync.native(target); } catch { /* not there yet */ }
+    const parent = dirname(target);
+    return parent === target ? target : join(real(parent), basename(target));
+  };
+  const folder = real(ctx.session?.worktree?.path || cwd);
+  const inside = path => relativeIn(folder, real(path)) !== null || relativeIn(real(cwd), real(path)) !== null;
+  // The app's data folder holds the launch token, saved keys and every other session's transcript.
+  // An agent reads its own session folder, which may be a worktree inside the data folder, and nothing else there.
+  const ownData = path => !!ctx.home && relativeIn(real(ctx.home), real(path)) !== null && !inside(path);
 
   function call(method, params) {
     return new Promise((resolveCall, reject) => {
@@ -113,6 +125,7 @@ export function openAcp(ctx, definition) {
       if (method === 'session/request_permission') return reply(id, await permission(params));
       if (method === 'fs/read_text_file') {
         if (!isAbsolute(params.path)) return fail(id, -32602, 'Path must be absolute.');
+        if (ownData(params.path)) return fail(id, -32602, 'AgentSutra\'s own data folder is not readable by agents.');
         let content = readFileSync(params.path, 'utf8');
         if (params.line || params.limit) {
           const lines = content.split('\n'), from = Math.max(0, (params.line || 1) - 1);
@@ -134,19 +147,22 @@ export function openAcp(ctx, definition) {
   }
 
   async function permission({ toolCall = {}, options = [] }) {
-    const pick = kinds => options.find(option => kinds.includes(option.kind));
+    // By kind, not by the order the agent lists its options: a plain Allow must never become a standing
+    // permission. An agent that offers no one-time option gets its "always" option only when that was the answer.
+    const pick = kinds => kinds.map(kind => options.find(option => option.kind === kind)).find(Boolean);
+    const once = pick(['allow_once']), always = pick(['allow_always']);
     const selected = option => ({ outcome: option ? { outcome: 'selected', optionId: option.optionId } : { outcome: 'cancelled' } });
     if (toolCall.toolCallId) toolUpdate(toolCall, true);
-    if (ctx.session.mode === 'full') return selected(pick(['allow_once', 'allow_always']));
+    if (ctx.session.mode === 'full') return selected(once || always);
     const known = tools.get(toolCall.toolCallId) || {};
     const answer = await ctx.requestPermission({
       toolId: toolCall.toolCallId, toolName: toolCall.title || known.title || 'Tool', kind: KINDS[toolCall.kind] || known.kind || 'other',
       title: toolCall.title || known.title || 'The agent wants to use a tool', input: toolCall.rawInput ? clipObject(toolCall.rawInput) : undefined,
-      diffs: diffsOf(toolCall.content), canAlways: !!pick(['allow_always'])
+      diffs: diffsOf(toolCall.content), canAlways: !!always, ...(always && !once ? { onlyAlways: true } : {})
     });
     if (answer.cancelled) return { outcome: { outcome: 'cancelled' } };
-    if (answer.allow) return selected((answer.always && pick(['allow_always'])) || pick(['allow_once', 'allow_always']));
-    return selected(pick(['reject_once', 'reject_always']));
+    const chosen = answer.allow ? (answer.always && always) || once : null;
+    return selected(chosen || pick(['reject_once', 'reject_always']));
   }
 
   function diffsOf(content) {

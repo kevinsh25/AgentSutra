@@ -32,12 +32,16 @@ Prefer a window of its own? The same app runs as a [desktop app](#desktop-app) w
 - **Compare agents on the same task.** Pick several agents and send one prompt. Each works in a separate worktree and branch. Read the results in columns and merge the one you prefer.
 - **Worktrees by default.** A session gets a private branch and folder, so parallel agents never share files and your checkout stays untouched until you merge. Commit, merge and discard from the app.
 - **Approvals with diffs.** In *Ask first* mode an edit or command waits for you, with the proposed change shown as a diff. *Auto-edit*, *Plan only* and *Full access* are one click away, and you can change mode mid-session.
+- **Review before you merge.** Comment on lines of a diff and send the comments back to the agent. Publish the session's branch, open the pull request on GitHub yourself, and watch its checks and reviews from the session.
+- **Answer from your phone.** Pair a phone or another computer with a one-time code and read sessions, answer approvals and send messages over a tunnel or certificate you control. A paired device cannot start sessions or change settings.
 - **A live transcript.** Streaming replies, collapsed thinking, plans that tick off, tool calls with their output, a Stop button, and follow-ups that queue while the agent works.
 - **Shared MCP servers.** Define your Model Context Protocol servers once. Every agent session gets them through a launcher that reads secrets from your environment, so keys never enter a settings file.
 - **Notifications.** Opt in under Settings to be told when a session needs approval, or finishes while you are looking elsewhere. Nothing asks for permission until you turn it on.
-- **Automations.** Run a prompt on a schedule, every few minutes or daily at a set time, while the app is open. Each run is a normal session you can read and continue.
+- **Automations.** Run a prompt on a schedule: an interval, a daily time or a cron expression. Each run is a normal session you can read and continue. The app can run in the background without a window, with limits on runs per day and on spending.
+- **Search, export and commands.** Search every session with Ctrl+K, export one as Markdown, and run a command line in a session's folder from the Commands panel.
 - **Any model, with your own key.** Connect OpenRouter, OpenAI, Gemini, DeepSeek, Kimi, Qwen, Cloudflare, a local Ollama server or any of about fifty services under **Models**. Each connection becomes an agent you can run and compare like the others.
-- **A built-in agent.** *Sutra* needs no other CLI. It runs those connections, and the Claude API, with file, search and shell tools, MCP tools, saved memory and skills.
+- **A built-in agent.** *Sutra* needs no other CLI. It runs those connections, and the Claude API, with file, search and shell tools, MCP tools, saved memory and skills. It reads attached files and images, summarises long conversations and can hand parts of a task to sub-agents.
+- **Claude Code or Codex on another service.** For a connection with a compatible endpoint, the real Claude Code or Codex program can run against it, as one more agent to compare. The commands those programs run do not inherit the connection's key.
 - **Yours to inspect.** Sessions are plain JSON files in `~/.agentsutra`. The server listens on loopback only and requires the launch token.
 
 ![A session with a plan, tool calls and the approved edit on the left, and the changes panel with a diff and merge button on the right.](docs/session.png)
@@ -55,12 +59,13 @@ Two cleanup buttons remove merged worktrees and leftover folders. They only ever
 | Agent | How it connects | Approvals | Status |
 | --- | --- | --- | --- |
 | Claude Code | `claude` stream-JSON protocol | Per tool, with diffs | Tested against the real CLI (2.1): turns, approvals, resume, stop |
-| Codex | `codex exec --json`, one process per turn | Codex's own sandbox. It cannot ask in this mode | Tested against a scripted stand-in. Flags checked against Codex 0.177. Not yet run with a signed-in account |
+| Codex | `codex app-server`, one process per session. Without it, `codex exec --json` for *Plan only* and *Full access* | Per command and per patch, with diffs | Approval protocol checked against the real Codex 0.178.0 with a local stand-in for the model. Not yet run with a signed-in account |
 | Gemini CLI | Agent Client Protocol (`gemini --acp`) | Per tool | Handshake checked against Gemini CLI 0.73. Full turns tested with the demo ACP agent only |
 | opencode, Goose, Hermes | Agent Client Protocol | Per tool | Presets, not yet run against the real tools |
 | Any ACP agent | Your command | Per tool | Add it under **Agents** |
 | Sutra (built in) | Claude API or an OpenAI-compatible API | Per tool, with diffs | Tested against local API stand-ins. Not yet run against a live API |
 | A model connection | Sutra, through the service's OpenAI-format or Anthropic-format API | Per tool, with diffs | Same as Sutra. No service in the catalogue has been called live yet |
+| Claude Code or Codex on a connection | The real program, pointed at the connection's address with its key | As for that program | Off until you turn it on for a connection. Tested with stand-ins for the program and the service |
 
 If a preset does not work with your version of a tool, please [open an issue](https://github.com/kevinsh25/AgentSutra/issues/new/choose) with the version number.
 
@@ -68,10 +73,12 @@ If a preset does not work with your version of a tool, please [open an issue](ht
 
 | Mode | Claude Code and Sutra | Codex | ACP agents |
 | --- | --- | --- | --- |
-| Ask first | Asks before edits and commands | Writes inside the workspace only | Asks whenever the agent requests permission |
-| Auto-edit | Edits freely, asks before commands | Writes inside the workspace only | Switches the agent to its own auto-edit mode when it has one |
+| Ask first | Asks before edits and commands | Asks before file changes and all but a few read-only commands | Asks whenever the agent requests permission |
+| Auto-edit | Edits freely, asks before commands | Edits inside the workspace, runs commands in its sandbox, asks to go outside it | Switches the agent to its own auto-edit mode when it has one |
 | Plan only | Read-only planning | Read-only sandbox | Switches the agent to its own plan mode when it has one |
 | Full access | No prompts | No sandbox and no prompts | Every permission request is approved for you |
+
+The Codex column describes a Codex that has an app-server. A Codex without one cannot ask, so *Ask first* and *Auto-edit* stop with a message that says why instead of running without asking; *Plan only* and *Full access* still run. [The agents guide](docs/agents.md) has the details.
 
 ### The built-in agent
 
@@ -83,6 +90,8 @@ node agentsutra.mjs ui
 ```
 
 With the Claude API it uses `claude-opus-5-5` by default, with adaptive thinking and prompt caching. On the first-party API it also turns on server-side refusal fallbacks, so a request the model declines can be retried by the API on another model. Change the model under **Agents → Sutra**. To use another service, add a connection under **Models**. The `ant` sign-in and `ANTHROPIC_AUTH_TOKEN` are only ever sent to `https://api.anthropic.com`.
+
+Sutra can give a self-contained piece of work to a sub-agent, a fresh copy of itself that returns only its final answer. Up to three run at once and at most eight per turn, they are read-only unless given every tool, and their edits and commands go through the same approval prompts, each naming the sub-agent that asks. Sub-agents given every tool share one folder. When a conversation fills the model's context window, Sutra summarises the older part and says so in the transcript. You can attach files and images to a message. See [the Sutra guide](docs/sutra.md) and [long sessions](docs/sessions.md).
 
 Notes saved with its `remember` tool go to `~/.agentsutra/memory.md`. Skills are folders with a `SKILL.md`, read from `~/.agentsutra/skills`, `.agentsutra/skills` and `.claude/skills` in the project. A project's `AGENTS.md` or `CLAUDE.md` is included in its instructions.
 
@@ -105,6 +114,33 @@ Notes saved with its `remember` tool go to `~/.agentsutra/memory.md`. Skills are
 A key you paste is saved in `~/.agentsutra/secrets.json`, readable only by your user account. It is never sent back to the browser, never written to a transcript or log, and only sent to the address it was saved for. If you would rather not save it, leave the field empty and set the environment variable the form names. **Test** checks the key and lists the service's models.
 
 The addresses come from each service's documentation and none has been called from here yet, so expect to correct some. Every address is editable. Details are in [the models guide](docs/models.md).
+
+## Review
+
+In a session's **Changes** panel you can comment on any line of the diff and send all comments to the agent as one message. **Publish branch…** shows what it will do, then commits, pushes the session's own branch to your remote and opens the page where you create the pull request. Once a pull request exists, the panel shows its checks and reviews for the current head commit, read through the GitHub command-line tool (`gh`), which must be installed and signed in. Failing checks and review comments can be sent to the agent after you have seen the message, marked as other people's text. The app never writes to GitHub, never force-pushes and never reads "no checks" as passing. See [the review guide](docs/review.md).
+
+## From your phone
+
+```sh
+node agentsutra.mjs ui --port 4517 --remote --public-host mypc.tail1234.ts.net
+tailscale serve --bg --https=443 http://127.0.0.1:4518
+```
+
+Remote access is off unless you pass `--remote`, and it needs an encrypted way in that you provide: a tunnel such as Tailscale that serves the name, or your own certificate. You pair a device with an eight-character code made at the computer. A paired device can read sessions and diffs, answer approvals one at a time, send messages and stop an agent. Everything else is refused on the server, including starting sessions, settings, keys, the Commands panel and any permission that lasts. Read [the remote access guide](docs/remote.md) before turning it on; it lists what this does and does not protect against. No real tunnel or phone has been used to test it yet.
+
+## In the background
+
+```sh
+node agentsutra.mjs serve              # the app with no browser window
+node agentsutra.mjs link               # print the private link of the running instance
+node agentsutra.mjs service install    # write a unit that starts it when you log in
+```
+
+Automations need the app to be running. `serve` runs it without a window, and `service install` writes a systemd user unit, a launchd agent or a Task Scheduler task, which it enables only with `--enable`. One AgentSutra runs per data folder: a second `ui`, `serve` or desktop app on the same folder is refused with a message that names the first. Each automation can limit its runs per day, wait for its previous run, and catch up once after the app was closed or the computer slept. Daily and monthly spending limits hold back scheduled runs. They count the cost agents report for every session, including ones you start by hand; sessions that report no cost count as zero. The dashboard shows usage for today, 7 days and 30 days. See [the automations guide](docs/automations.md). The macOS and Windows service files have not been loaded on a real system yet.
+
+## Benchmarks
+
+`bench/` is a small kit for running the same coding tasks with different agents and keeping the raw measurements, including runs that did not work ([guide](docs/benchmarks.md)). Each run gets its own temporary Git repository and worktree session, and the runner records the change, the time, the approvals and the result of the task's check as one JSON file. The files that make up each check are restored from the starting commit before the check runs, and a run whose agent changed them is flagged and never counted as a clean pass. Records name no folder on your machine and hide keys. The report ranks nothing: the sample is small, and the published results come from the offline demo agent and say nothing about any real agent.
 
 ## Desktop app
 
@@ -137,6 +173,9 @@ The app now has the same four things: a project check that runs on each candidat
 - The app serves `127.0.0.1` only. The link printed at startup carries a random token, which becomes an `HttpOnly` cookie. Requests without it, from another site, or addressed to another host name are refused.
 - Agents run with your operating system permissions, exactly as they do in a terminal. A worktree protects your checkout from half-finished edits. It is not a sandbox.
 - *Full access* removes every prompt. Use it for work you would be comfortable running unattended.
+- Remote access is off by default. With it on, a paired device can approve what an agent asks for, so pair only devices you control and keep *Ask first* for work you answer away from the desk.
+- The Commands panel and project checks run programs on your computer with no sandbox. Only you can type a command or set a check; nothing an agent writes becomes one.
+- Running Claude Code or Codex on a model connection gives that connection's key to that program. It is off until you turn it on.
 - MCP secrets are read from environment variables when a process starts; only the variable names are stored. Model keys can come from environment variables too, or be saved in `~/.agentsutra/secrets.json`, which is not encrypted and is readable only by your user account.
 
 Read [SECURITY.md](SECURITY.md) for the full model and how to report a problem.
@@ -151,6 +190,7 @@ The original manifest commands are unchanged and work without the app.
 | `probe FILE [--json]` | Start each enabled server, negotiate MCP, list its tools and shut it down |
 | `export FILE TARGET` | Print client settings that start each server through the launcher. Targets: `codex`, `claude`, `claude-code`, `vscode`, `gemini`, `antigravity`, `opencode`, `hermes`, `kiro`, `zed` |
 | `run FILE NAME` | Launch one server for a host over stdio |
+| `catalogue preview`, `import`, `undo`, `diff TARGET` | Add the servers of the original Go catalogue (`~/.mcp_orchestrator`) to a manifest, switched off, with a backup and an undo, and show what `export` would change in a client's settings file. See [the catalogue guide](docs/catalogue.md) |
 
 ```sh
 node agentsutra.mjs probe examples/demo.json
@@ -162,17 +202,21 @@ See the [client guide](CLIENT_INSTALLATION_GUIDE.md) for manifest details. The a
 
 - The app is developed on Linux. macOS and Windows run the same test suite in CI and must pass. Nobody has used the app by hand on Windows yet.
 - No model service in the catalogue has been called live. Addresses and model names are taken from documentation, and a model that cannot call tools can answer but not edit files.
-- Automations run only while the app is running. A run that was due while it was closed is skipped.
+- Automations run only while the app is running, in a window or with `agentsutra serve`. A run that was due while it was closed is skipped unless the automation is set to catch up once.
+- Remote access has been tested by sending requests the way a tunnel would. No real tunnel, proxy or phone has been used. The background service has not been started through systemd, launchd or Task Scheduler.
+- Publishing a branch and reading pull request status are tested against a local Git remote and a stand-in for `gh`, not against GitHub.
+- Spending limits count only the cost an agent reports. Many agents and model services report none.
 - A worktree starts from the last commit, so uncommitted changes in your project are not visible to the session. The app tells you when that applies.
-- Codex cannot ask for approval when driven this way, so *Ask first* and *Auto-edit* both mean "write inside the workspace".
+- Codex asks for approval only through its app-server. Where that is missing or cannot start, *Ask first* and *Auto-edit* are refused. This was checked with Codex 0.178.0 and no account.
+- The Commands panel is not a terminal. A program that needs input or a TTY will not work in it.
 - The desktop installers are unsigned and do not update themselves. The macOS and Windows installers build, but have not been started yet. There is no phone app.
-- Run either the desktop app or `agentsutra ui` on one data folder, not both at once.
-- The earlier [Go backend](mcp_orchestrator) and [macOS app](mcp_orchestrator_ui) for the MCP catalogue remain in the repository as separate, experimental components.
+- One app runs per data folder. Starting the desktop app while `agentsutra ui` or `serve` uses the same folder is refused; use `agentsutra link` to open the one that is running.
+- The earlier [Go backend](mcp_orchestrator) and [macOS app](mcp_orchestrator_ui) for the MCP catalogue remain in the repository as separate, experimental components. `catalogue import` brings their servers into the shared manifest, but cannot carry over a server's working folder or any secret value: it lists the variable names for you to set.
 
 ## Project
 
 - [Roadmap](ROADMAP.md) and [release notes](CHANGELOG.md)
-- Guides: [checks, picks and hand-offs](docs/compare.md), [dashboard](docs/dashboard.md), [models and keys](docs/models.md), [desktop app](docs/desktop.md) and [Studio](docs/studio.md)
+- Guides: [agents](docs/agents.md), [the built-in agent](docs/sutra.md), [models and keys](docs/models.md), [checks, picks and hand-offs](docs/compare.md), [review and pull requests](docs/review.md), [search, export, long conversations and attachments](docs/sessions.md), [commands panel](docs/commands.md), [dashboard](docs/dashboard.md), [automations and running in the background](docs/automations.md), [remote access](docs/remote.md), [benchmarks](docs/benchmarks.md), [importing the Go catalogue](docs/catalogue.md), [desktop app](docs/desktop.md) and [Studio](docs/studio.md)
 - [Contributing](CONTRIBUTING.md): the whole test suite runs offline with `npm test`
 - [Third-party notices](THIRD_PARTY_NOTICES.md) for the two small libraries bundled with the web interface
 

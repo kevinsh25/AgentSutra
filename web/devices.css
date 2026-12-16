@@ -1,0 +1,19 @@
+/* Paired devices: the pairing dialog, the approvals list for a thumb, and controls a device may not use. */
+.pair-steps { margin: 0 0 14px; padding-left: 20px; display: grid; gap: 6px; overflow-wrap: anywhere; }
+.pair-code { font: 650 34px/1.2 ui-monospace, monospace; letter-spacing: .12em; text-align: center; padding: 18px 8px; margin: 6px 0 12px; background: var(--raised); border: 1px solid var(--line-strong); border-radius: 10px; user-select: all; }
+.device-list .row { padding: 8px 0; } .device-log li { padding: 2px 0; }
+
+.phone-asks { display: grid; gap: 14px; }
+.phone-ask { padding: 14px; background: var(--panel); border: 1px solid var(--line-strong); border-radius: 12px; display: grid; gap: 10px; }
+.phone-ask-head { display: flex; gap: 8px; align-items: center; } .phone-ask-head strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.phone-ask > div { display: grid; gap: 10px; }
+.phone-ask .code { max-height: 9em; overflow: auto; margin: 0; }
+.phone-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.phone-btn { height: 52px; font-size: 16px; font-weight: 600; }
+.phone-h { font-size: 14px; margin: 26px 0 8px; color: var(--muted); }
+.phone-row { display: flex; gap: 10px; align-items: center; min-height: 48px; padding: 0 4px; border-bottom: 1px solid var(--line); }
+
+/* A device session may not do these things, and the server refuses them, so the controls are not shown. */
+html[data-device] .session-title .menu-wrap, html[data-device] .pick, html[data-device] .composer-tools,
+html[data-device] .dash-worktrees, html[data-device] .dash-tools .btn-primary { display: none !important; }
+html[data-device] .btn, html[data-device] .icon-btn { min-height: 40px; }

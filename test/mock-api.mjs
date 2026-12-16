@@ -26,7 +26,8 @@ export async function mockApi(t, script = [], options = {}) {
         return response.end(JSON.stringify({ error: { message: typeof step.message === 'function' ? step.message(entry) : step.message || 'failed' } }));
       }
       response.writeHead(200, { 'content-type': 'text/event-stream' });
-      for (const event of step.events) response.write('data: ' + (typeof event === 'string' ? event : JSON.stringify(event)) + '\n\n');
+      // A Messages API stream names each event, as the real service does; Claude Code's client needs that.
+      for (const event of step.events) response.write((event?.type ? 'event: ' + event.type + '\n' : '') + 'data: ' + (typeof event === 'string' ? event : JSON.stringify(event)) + '\n\n');
       response.end();
     });
   });
@@ -48,7 +49,7 @@ export const openaiTool = (id, name, input) => ({ events: [
 
 // A Messages API reply that only talks.
 export const claudeText = text => ({ events: [
-  { type: 'message_start', message: { id: 'msg_1', model: 'm', usage: { input_tokens: 10, output_tokens: 1 } } },
+  { type: 'message_start', message: { id: 'msg_1', type: 'message', role: 'assistant', model: 'm', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 1 } } },
   { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
   { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } },
   { type: 'content_block_stop', index: 0 },
