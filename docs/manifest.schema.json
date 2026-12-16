@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AgentSutra local MCP manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["servers"],
+  "properties": {
+    "servers": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": { "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$" },
+      "additionalProperties": { "$ref": "#/$defs/server" },
+      "not": {
+        "additionalProperties": {
+          "type": "object",
+          "required": ["enabled"],
+          "properties": { "enabled": { "const": false } }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "server": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["command"],
+      "properties": {
+        "command": {
+          "type": "string",
+          "pattern": "^\\S(?:.*\\S)?$",
+          "not": { "pattern": "[\\u0000-\\u001f\\u007f]" },
+          "description": "Executable name or path. Supply arguments separately."
+        },
+        "args": {
+          "type": "array",
+          "default": [],
+          "items": { "type": "string", "pattern": "^[^\\u0000-\\u001f\\u007f]*$" }
+        },
+        "envVars": {
+          "type": "array",
+          "default": [],
+          "description": "Names of environment variables to forward. Never include their values.",
+          "items": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z_0-9]*$" }
+        },
+        "enabled": { "type": "boolean", "default": true }
+      }
+    }
+  }
+}

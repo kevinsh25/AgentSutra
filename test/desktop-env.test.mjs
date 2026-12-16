@@ -80,6 +80,8 @@ test('exported MCP configuration sets ELECTRON_RUN_AS_NODE only inside Electron'
   asElectron(t);
   assert.deepEqual(JSON.parse(render(servers, 'claude')).mcpServers.text.env, { ELECTRON_RUN_AS_NODE: '1' });
   assert.deepEqual(JSON.parse(render(servers, 'vscode')).servers.text.env, { ELECTRON_RUN_AS_NODE: '1' });
+  assert.deepEqual(JSON.parse(render(servers, 'claude-code')).mcpServers.text.env, { ELECTRON_RUN_AS_NODE: '1' });
+  assert.deepEqual(JSON.parse(render(servers, 'opencode')).mcp.text.environment, { ELECTRON_RUN_AS_NODE: '1' });
   const codex = render(servers, 'codex');
   assert.match(codex, /^env = \{ ELECTRON_RUN_AS_NODE = "1" \}$/m);
   assert.match(codex, /^env_vars = \["TEXT_KEY"\]$/m);

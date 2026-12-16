@@ -1,5 +1,7 @@
 # Install and connect AgentSutra
 
+For agent comparisons, follow the [Studio guide](docs/studio.md). The instructions below set up shared local MCP servers.
+
 ## Portable CLI
 
 Use [Node.js 22 or later](https://nodejs.org/) on Windows, Linux or macOS. Extract the CLI zip to a permanent directory. If you are using the source tree, start from its root. No dependency installation step is needed.
@@ -39,6 +41,42 @@ Save the example above in the repository root. The optional catalogue entry requ
 - The working directory is the manifest's directory. Shell syntax, pipes, wildcards and tilde expansion are not interpreted. Use an absolute path if necessary.
 - Use `"envVars": ["MY_SERVICE_TOKEN"]` for additional environment variables. Supply the actual value to the client outside the manifest. The launcher forwards a small base environment, including PATH, HOME, platform directories and temporary paths, plus the names you select. See [the exact list](cli/manifest.mjs). This limits accidental disclosure and does not sandbox a server.
 - Inline `env` values are rejected. Never put credentials in arguments or check them in. The demo needs no credentials.
+
+## Editor validation
+
+To associate [the schema](docs/manifest.schema.json) in a VS Code workspace rooted at AgentSutra, merge this entry into the workspace settings. Keep it out of the manifest itself.
+
+```json
+{
+  "json.schemas": [
+    {
+      "fileMatch": ["/servers.local.json", "/examples/demo.json"],
+      "url": "./docs/manifest.schema.json"
+    }
+  ]
+}
+```
+
+The manifest above includes one enabled and one disabled server. At least one must be enabled. For an invalid example, `{"servers":{"text":{"command":"node","env":{"TOKEN":"dummy"}}}}` fails because inline `env` is unsupported. Use `envVars` with names and run `check` in the client's environment to confirm required variables exist.
+
+## Ten export targets
+
+Replace `TARGET` in `node agentsutra.mjs export examples/demo.json TARGET` with the ID below. These exports describe local stdio servers. Keep existing client settings and merge only the relevant keys. Agent launch profiles for Studio are a separate feature. A client may support MCP configuration without having a built-in Studio launcher.
+
+| ID | Client | Merge into |
+| --- | --- | --- |
+| `codex` | Codex | TOML `mcp_servers` sections |
+| `claude` | Claude Desktop | JSON `mcpServers` |
+| `claude-code` | Claude Code | JSON `mcpServers` in a trusted MCP configuration |
+| `vscode` | VS Code | JSON `servers` |
+| `gemini` | Gemini CLI | JSON `mcpServers` in settings |
+| `antigravity` | Antigravity | JSON `mcpServers` in MCP configuration |
+| `opencode` | OpenCode | JSON `mcp` with a local command array |
+| `hermes` | Hermes | `mcp_servers` in `config.yaml`. The JSON output is a YAML flow mapping. Merge the entries into the existing mapping. |
+| `kiro` | Kiro | JSON `mcpServers` |
+| `zed` | Zed | JSON `context_servers` in settings |
+
+The automated suite checks the generated structures and exercises the offline launcher. We have not verified every third-party client version. Record the version, operating system, discovery result and actual tool call separately when reporting compatibility.
 
 ## Connect a client
 

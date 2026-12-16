@@ -121,6 +121,17 @@ Installers are built for macOS (`.dmg`), Windows (`.exe`) and Linux (`.AppImage`
 
 The web app can also be installed from the browser as a standalone window (Chrome and Edge: *Install AgentSutra* in the address bar). It still needs `agentsutra ui` running.
 
+## Studio
+
+Studio is the smaller task board released as [1.2.0-beta.1](https://github.com/kevinsh25/AgentSutra/releases/tag/v1.2.0-beta.1). It gives several agents the same task as a one-shot command, runs the same check on every result, and lets you select a patch, hand it to another agent or copy a review brief with a digest. It never applies a patch to your checkout.
+
+```sh
+node agentsutra.mjs studio --demo                       # two scripted fixes for a checkout bug, offline
+node agentsutra.mjs studio /path/to/project --parallel 2
+```
+
+Studio and the app are separate for now: they do not share sessions, and the app has no review briefs or per-candidate checks yet. Use the app for interactive sessions with approvals, and Studio for comparing finished patches. See [the Studio guide](docs/studio.md) and [the design notes](docs/field-notes.md).
+
 ## Trust and safety
 
 - The app serves `127.0.0.1` only. The link printed at startup carries a random token, which becomes an `HttpOnly` cookie. Requests without it, from another site, or addressed to another host name are refused.
@@ -138,7 +149,7 @@ The original manifest commands are unchanged and work without the app.
 | --- | --- |
 | `check FILE` | Validate a manifest and the environment variables it names, without printing secrets |
 | `probe FILE [--json]` | Start each enabled server, negotiate MCP, list its tools and shut it down |
-| `export FILE codex\|claude\|vscode` | Print client settings that start each server through the launcher |
+| `export FILE TARGET` | Print client settings that start each server through the launcher. Targets: `codex`, `claude`, `claude-code`, `vscode`, `gemini`, `antigravity`, `opencode`, `hermes`, `kiro`, `zed` |
 | `run FILE NAME` | Launch one server for a host over stdio |
 
 ```sh
@@ -161,7 +172,7 @@ See the [client guide](CLIENT_INSTALLATION_GUIDE.md) for manifest details. The a
 ## Project
 
 - [Roadmap](ROADMAP.md) and [release notes](CHANGELOG.md)
-- Guides: [dashboard](docs/dashboard.md), [models and keys](docs/models.md) and [desktop app](docs/desktop.md)
+- Guides: [dashboard](docs/dashboard.md), [models and keys](docs/models.md), [desktop app](docs/desktop.md) and [Studio](docs/studio.md)
 - [Contributing](CONTRIBUTING.md): the whole test suite runs offline with `npm test`
 - [Third-party notices](THIRD_PARTY_NOTICES.md) for the two small libraries bundled with the web interface
 

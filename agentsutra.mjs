@@ -1,17 +1,23 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
-import { load, options, render } from './cli/manifest.mjs';
+import { load, options, render, clients } from './cli/manifest.mjs';
 import { probe } from './cli/probe.mjs';
 
 const usage = `AgentSutra • run your coding agents side by side
 
   node agentsutra.mjs ui     [--port N] [--host H] [--no-open] [--demo]
 
+The Studio task board (patch handoffs and review briefs):
+
+  node agentsutra.mjs studio --demo
+  node agentsutra.mjs studio <project> [--config profiles.local.json] [--manifest servers.local.json]
+    [--parallel 2] [--timeout 900] [--port 0] [--ollama MODEL]
+
 Local MCP servers, one manifest for every agent:
 
   node agentsutra.mjs check  <manifest>
   node agentsutra.mjs probe  <manifest> [--json]
-  node agentsutra.mjs export <manifest> codex|claude|vscode
+  node agentsutra.mjs export <manifest> ${Object.keys(clients).join('|')}
   node agentsutra.mjs run    <manifest> <server>
 
 The app starts agents that can edit files and run commands with your permissions.
@@ -59,6 +65,10 @@ async function main([action, file, arg, ...extras]) {
   if (!action || action === '--help' || action === '-h') return console.log(usage);
   if (action === '--version' || action === '-v') return console.log((await import('./core/util.mjs')).VERSION);
   if (action === 'ui' || action === 'serve') return ui([file, arg, ...extras].filter(value => value !== undefined));
+  if (action === 'studio') {
+    const { launch } = await import('./studio/server.mjs');
+    return launch(process.argv.slice(3));
+  }
   if (!file || extras.length || !['check', 'export', 'probe', 'run'].includes(action)) throw new Error(usage);
   const servers = load(file);
   if (action === 'export') return console.log(render(servers, arg));
