@@ -42,8 +42,9 @@ export function releaseUrl(url) {
   try {
     const u = new URL(url);
     if (u.protocol !== 'https:' || u.hostname !== 'github.com' || u.port || u.username || u.password || u.search || u.hash) return null;
-    const prefix = '/' + REPO + '/releases/';
-    return u.pathname.startsWith(prefix) && u.pathname.length > prefix.length && !u.pathname.includes('..') ? u.href : null;
+    // A release's own page, never a file under /releases/download/.
+    const tag = u.pathname.startsWith('/' + REPO + '/releases/tag/') ? u.pathname.slice(('/' + REPO + '/releases/tag/').length) : '';
+    return /^[A-Za-z0-9][A-Za-z0-9._+-]{0,99}$/.test(tag) && !tag.includes('..') ? u.href : null;
   } catch { return null; }
 }
 

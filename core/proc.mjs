@@ -25,7 +25,8 @@ export function killTree(child, signal = 'SIGTERM') {
   const plain = () => { try { child.kill(signal); } catch { /* already gone */ } };
   if (process.platform !== 'win32') return plain();
   try {
-    spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).once('error', plain);
+    spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
+      .once('error', plain).once('exit', code => { if (code) plain(); });
   } catch { plain(); }
 }
 
@@ -73,7 +74,11 @@ export function spawnJsonLines(command, args, { cwd, env, onMessage, onClose, on
   child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-4000); onStderr?.(chunk); });
   child.stdin.on('error', () => {});
   child.once('error', error => finish(null, null, error));
-  child.once('exit', (code, signal) => { exited = { code, signal }; });
+  child.once('exit', (code, signal) => {
+    exited = { code, signal };
+    // Something the child started can keep the pipes open after it has ended. Do not wait for that forever.
+    setTimeout(() => { if (!closed) { child.stdout.destroy(); child.stderr.destroy(); finish(code, signal); } }, 2000).unref?.();
+  });
   child.once('close', (code, signal) => finish(code ?? exited?.code ?? null, signal ?? exited?.signal ?? null));
   return {
     child,

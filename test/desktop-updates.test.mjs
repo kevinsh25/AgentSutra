@@ -27,7 +27,8 @@ test('only release pages of this repository are accepted', () => {
   for (const bad of ['http://github.com/kevinsh25/AgentSutra/releases/tag/v1', 'https://evil.example/kevinsh25/AgentSutra/releases/tag/v1',
     'https://github.com.evil.example/kevinsh25/AgentSutra/releases/tag/v1', 'https://user@github.com/kevinsh25/AgentSutra/releases/tag/v1',
     'https://github.com:8443/kevinsh25/AgentSutra/releases/tag/v1', 'https://github.com/other/AgentSutra/releases/tag/v1', 'https://github.com/kevinsh25/AgentSutra/releases',
-    'https://github.com/kevinsh25/AgentSutra/releases/tag/v1?x=1', 'https://github.com/kevinsh25/AgentSutra/releases/../../evil', 'javascript:alert(1)', 'file:///etc/passwd', '', null, 7])
+    'https://github.com/kevinsh25/AgentSutra/releases/tag/v1?x=1', 'https://github.com/kevinsh25/AgentSutra/releases/download/v9/setup.exe',
+    'https://github.com/kevinsh25/AgentSutra/releases/tag/v1/assets', 'https://github.com/kevinsh25/AgentSutra/releases/tag/', 'https://github.com/kevinsh25/AgentSutra/releases/../../evil', 'javascript:alert(1)', 'file:///etc/passwd', '', null, 7])
     assert.equal(releaseUrl(bad), null, String(bad));
 });
 

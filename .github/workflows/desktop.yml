@@ -40,7 +40,7 @@ jobs:
           sudo apt-get install -y xvfb
           npm install --global playwright@1.63.0
           xvfb-run -a npm run smoke
-      - name: Pick up signing secrets that exist
+      - name: Build the installers
         shell: bash
         env:
           CSC_LINK: ${{ secrets.CSC_LINK }}
@@ -51,20 +51,22 @@ jobs:
           WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
           WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
         run: |
-          # Only the secrets for this system, and only when set: an empty value must not reach electron-builder.
-          # Without a certificate, certificate discovery stays off so the build is unsigned as before.
-          export_if_set() {
-            [ -n "${!1}" ] || return 0
-            echo "$1<<EOF_SIGNING_VALUE" >> "$GITHUB_ENV"; printf '%s\n' "${!1}" >> "$GITHUB_ENV"; echo "EOF_SIGNING_VALUE" >> "$GITHUB_ENV"
-          }
+          # The secrets exist only in this step. Keep the ones for this system, and only when set: an empty
+          # value must not reach electron-builder, and a Mac certificate must not be offered to the Windows build.
+          apple="APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID"
           case "$RUNNER_OS" in
-            macOS) names="CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID"; cert="$CSC_LINK" ;;
-            Windows) names="WIN_CSC_LINK WIN_CSC_KEY_PASSWORD"; cert="$WIN_CSC_LINK" ;;
-            *) names=""; cert="" ;;
+            macOS) keep="CSC_LINK CSC_KEY_PASSWORD $apple"; cert="$CSC_LINK" ;;
+            Windows) keep="WIN_CSC_LINK WIN_CSC_KEY_PASSWORD"; cert="$WIN_CSC_LINK" ;;
+            *) keep=""; cert="" ;;
           esac
-          for name in $names; do export_if_set "$name"; done
-          [ -n "$cert" ] || echo "CSC_IDENTITY_AUTO_DISCOVERY=false" >> "$GITHUB_ENV"
-      - run: npm run dist
+          for name in CSC_LINK CSC_KEY_PASSWORD WIN_CSC_LINK WIN_CSC_KEY_PASSWORD $apple; do
+            case " $keep " in *" $name "*) [ -n "${!name}" ] || unset "$name" ;; *) unset "$name" ;; esac
+          done
+          # Notarising needs all three Apple values and a certificate; with fewer, sign only or not at all.
+          if [ -z "$cert" ] || [ -z "${APPLE_ID:-}" ] || [ -z "${APPLE_APP_SPECIFIC_PASSWORD:-}" ] || [ -z "${APPLE_TEAM_ID:-}" ]; then unset $apple; fi
+          # Without a certificate, certificate discovery stays off so the build is unsigned as before.
+          [ -n "$cert" ] || export CSC_IDENTITY_AUTO_DISCOVERY=false
+          npm run dist
       - uses: actions/upload-artifact@v4
         with:
           name: agentsutra-desktop-${{ runner.os }}
