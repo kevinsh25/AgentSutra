@@ -19,7 +19,9 @@ const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 const ENTRY_POINTS = ['agentsutra.mjs', 'examples/demo-agent.mjs', 'examples/demo-server.mjs'];
 // Statements start a line (so code held in a string, such as a generated test file, is not mistaken for an import).
 const IMPORT = /(?:^[ \t]*(?:\}|import|export)\b[^\n]*?\bfrom\s*|^[ \t]*import\s*|(?<![\w'"`])import\s*\(\s*)(['"])(\.{1,2}\/[^'"\n]+)\1/gm;
-const URL_REF = /new URL\(\s*(['"`])(\.{1,2}\/[^'"`\n]*)\1\s*,\s*import\.meta\.url/g;
+// The path may start with ./ or ../ or be a bare name (`new URL('demo-agent.mjs', import.meta.url)`), but not a scheme or an absolute path.
+const URL_REF = /new URL\(\s*(['"`])((?:\.{1,2}\/)?[^'"`\n:\/][^'"`\n:]*)\1\s*,\s*import\.meta\.url/g;
+const urlRefs = source => [...source.matchAll(URL_REF)].map(match => match[2]);
 
 function reachable() {
   const files = new Set(), references = [], seen = new Set();
@@ -34,12 +36,25 @@ function reachable() {
       files.add(target);
       if (/\.(mjs|js|cjs)$/.test(target)) queue.push(target);
     }
-    for (const [, , spec] of source.matchAll(URL_REF)) references.push({ from: file, target: posix.normalize(posix.join(posix.dirname(file), spec)) });
+    for (const spec of urlRefs(source)) references.push({ from: file, target: posix.normalize(posix.join(posix.dirname(file), spec)) });
   }
   return { files: [...files], references, scanned: [...seen] };
 }
 
 const inPackage = (packed, target) => packed.has(target) || [...packed].some(path => path.startsWith(target.replace(/\/$/, '') + '/'));
+
+test('the import walk sees new URL(...) references with and without a ./ prefix', () => {
+  assert.deepEqual(urlRefs("new URL('./a.mjs', import.meta.url)"), ['./a.mjs']);
+  assert.deepEqual(urlRefs('new URL("../b/c.html", import.meta.url)'), ['../b/c.html']);
+  assert.deepEqual(urlRefs("new URL('demo-agent.mjs', import.meta.url)"), ['demo-agent.mjs']);
+  assert.deepEqual(urlRefs("new URL( `dir/x.json` , import.meta.url)"), ['dir/x.json']);
+  assert.deepEqual(urlRefs("new URL('https://example.com/x', import.meta.url)"), []);
+  assert.deepEqual(urlRefs("new URL('/abs/x', import.meta.url)"), []);
+  assert.deepEqual(urlRefs("new URL('x', base)"), []);
+  // and it is really used on the code: studio/providers.mjs starts the demo agent by a bare name
+  const { references } = reachable();
+  assert.ok(references.some(ref => ref.from === 'studio/providers.mjs' && ref.target === 'studio/demo-agent.mjs'), 'the bare-name reference in studio/providers.mjs is followed');
+});
 
 test('the package is publishable and says where it lives', () => {
   assert.notEqual(pkg.private, true, 'package.json must not be private');

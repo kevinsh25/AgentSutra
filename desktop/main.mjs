@@ -1,14 +1,14 @@
 // AgentSutra desktop shell. It runs the same server as `node agentsutra.mjs ui`,
 // in this process, and shows it in a window. The core stays dependency-free;
 // only this folder knows about Electron.
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BrowserWindow, Menu, Tray, app, dialog, ipcMain, nativeImage, screen, session, shell } from 'electron';
 import { loginShellPath } from './login-path.mjs';
-import { appBundle, downloadVerified, installMac, installWindows, planInstall, runningIdentity } from './installer.mjs';
+import { appBundle, downloadVerified, installMac, installWindows, planInstall, runningIdentity, withCleanup } from './installer.mjs';
 import { checkForUpdate, dueForQuietCheck, releaseUrl } from './updates.mjs';
 
 const RELEASES = 'https://github.com/kevinsh25/AgentSutra/releases';
@@ -105,30 +105,31 @@ async function checkUpdates({ quiet }) {
 // Runs only after the person chose "Download and install" for a plan that planInstall accepted.
 async function installUpdate(plan, identity, say, parent) {
   const dir = mkdtempSync(join(tmpdir(), 'agentsutra-update-'));
-  let keep = false;
   try {
-    parent?.setProgressBar(2);   // indeterminate until the first progress report
-    const { file } = await downloadVerified({ tag: plan.tag, name: plan.name, dir, onProgress: fraction => parent?.setProgressBar(fraction) });
-    parent?.setProgressBar(-1);
-    const { response } = await say({ buttons: ['Restart and install', 'Later'], defaultId: 0, cancelId: 1,
-      message: 'Version ' + plan.version + ' is downloaded and checked.',
-      detail: 'The checksum matches the release and the app is ready to install. Running sessions are stopped when AgentSutra restarts.' });
-    if (response !== 0) return;
-    if (process.platform === 'darwin') {
-      const bundle = appBundle(process.execPath);
-      await installMac({ zip: file, runningApp: bundle, runningTeam: identity, version: plan.version, current: appVersion() });
-      app.relaunch();
-    } else {
-      keep = true;   // the installer runs from this folder after we quit
-      await installWindows({ installer: file, runningSubject: identity });
-    }
-    shutdown();
+    // The folder is removed on every path (a refusal, an error, "Later") except after a Windows installer was
+    // verified and started: that installer runs from this folder after the app quits.
+    await withCleanup(dir, async keep => {
+      parent?.setProgressBar(2);   // indeterminate until the first progress report
+      const { file } = await downloadVerified({ tag: plan.tag, name: plan.name, dir, onProgress: fraction => parent?.setProgressBar(fraction) });
+      parent?.setProgressBar(-1);
+      const { response } = await say({ buttons: ['Restart and install', 'Later'], defaultId: 0, cancelId: 1,
+        message: 'Version ' + plan.version + ' is downloaded and checked.',
+        detail: 'The checksum matches the release and the app is ready to install. Running sessions are stopped when AgentSutra restarts.' });
+      if (response !== 0) return;
+      if (process.platform === 'darwin') {
+        const bundle = appBundle(process.execPath);
+        await installMac({ zip: file, runningApp: bundle, runningTeam: identity, version: plan.version, current: appVersion() });
+        app.relaunch();
+      } else {
+        await installWindows({ installer: file, running: identity, version: plan.version });
+        keep();
+      }
+      shutdown();
+    });
   } catch (error) {
     parent?.setProgressBar(-1);
     await say({ type: 'warning', buttons: ['OK'], message: 'The update was not installed.',
       detail: String(error?.message || error).replace(/^./, c => c.toUpperCase()) + '. Nothing was changed; you can download the release by hand.' });
-  } finally {
-    if (!keep) rmSync(dir, { recursive: true, force: true });
   }
 }
 function scheduleQuietCheck() {
