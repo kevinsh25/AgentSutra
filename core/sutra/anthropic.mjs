@@ -1,6 +1,7 @@
 import { run } from '../proc.mjs';
 import { redact } from '../secrets.mjs';
 import { postStream, sseEvents } from '../sse.mjs';
+import { fileText } from '../attachments.mjs';
 import { which } from '../util.mjs';
 
 export const DEFAULT_MODEL = 'claude-opus-5-5';
@@ -47,7 +48,7 @@ export function requestFor({ name, root, system, tools, messages }) {
     model: name, max_tokens: 64000, stream: true,
     ...(claude ? { cache_control: { type: 'ephemeral' } } : {}),
     system: [{ type: 'text', text: system }],
-    tools: tools.map(tool => ({ name: tool.name, description: tool.description, input_schema: tool.schema, ...(claude ? { eager_input_streaming: true } : {}) })),
+    ...(tools.length ? { tools: tools.map(tool => ({ name: tool.name, description: tool.description, input_schema: tool.schema, ...(claude ? { eager_input_streaming: true } : {}) })) } : {}),
     messages
   };
   if (claude && ADAPTIVE.test(name)) {
@@ -68,7 +69,10 @@ export function anthropicBackend({ model, baseUrl, keyVar, getKey, auth, headers
   const root = rootOf(baseUrl);
   return {
     api: 'anthropic', model: name,
-    userMessage: text => ({ role: 'user', content: text }),
+    // Pictures go first as image blocks; text files are inlined as delimited text ahead of the request.
+    userMessage: (text, parts = []) => !parts.length ? { role: 'user', content: text } : { role: 'user', content: [
+      ...parts.map(part => part.kind === 'image' ? { type: 'image', source: { type: 'base64', media_type: part.mediaType, data: part.data } } : { type: 'text', text: fileText(part) }),
+      ...(text ? [{ type: 'text', text }] : [])] },
     toolResults: results => ({ role: 'user', content: results.map(result => ({
       type: 'tool_result', tool_use_id: result.id, content: result.text || '(no output)', ...(result.isError ? { is_error: true } : {})
     })) }),

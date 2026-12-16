@@ -1,5 +1,5 @@
 import { html, render, useEffect, useMemo, useState } from '/vendor/preact-htm.mjs';
-import { connect, go, refresh, set, useRoute, useStore } from '/store.mjs';
+import { connect, refresh, set, useRoute, useStore } from '/store.mjs';
 import { Icon, ProviderMark, StatusDot, Toasts, ago } from '/ui.mjs';
 import { AgentsView } from '/views/agents.mjs';
 import { AutomationsView } from '/views/automations.mjs';
@@ -10,6 +10,7 @@ import { ModelsView } from '/views/models.mjs';
 import { initNotifications } from '/notify.mjs';
 import { McpView } from '/views/mcp.mjs';
 import { NewSession } from '/views/new.mjs';
+import { SearchBox, useSearchKeys } from '/views/search.mjs';
 import { SessionView } from '/views/session.mjs';
 import { SettingsView } from '/views/settings.mjs';
 
@@ -28,6 +29,7 @@ function Sidebar({ route }) {
   const sessions = useStore(s => s.sessions);
   const providers = useStore(s => s.providers);
   const [showArchived, setShowArchived] = useState(false);
+  const searching = useStore(s => !!(s.searchQuery || '').trim());
   const [, tick] = useState(0);
   useEffect(() => { const timer = setInterval(() => tick(n => n + 1), 60000); return () => clearInterval(timer); }, []);
 
@@ -55,7 +57,8 @@ function Sidebar({ route }) {
   return html`<nav class="sidebar" aria-label="Sessions">
     <a class="brand" href="#/new"><img src="/icon.svg" width="24" height="24" alt="" /><span>AgentSutra</span></a>
     ${!device && html`<a class="btn btn-primary new-btn" href="#/new"><${Icon} name="plus" /> New session</a>`}
-    <div class="nav-scroll">
+    ${!device && html`<${SearchBox} />`}
+    <div class=${'nav-scroll' + (searching ? ' hidden' : '')}>
       ${waiting > 0 && html`<div class="nav-alert"><${Icon} name="shield" size=${14} /> ${waiting} ${waiting === 1 ? 'session needs' : 'sessions need'} your approval</div>`}
       ${groups.map(({ project, rows }) => html`<section key=${project.id}>
         <h2 title=${project.path}><${Icon} name="folder" size=${13} /> ${project.name}</h2>
@@ -100,11 +103,8 @@ function App() {
     try { if (device && localStorage.getItem('sutra.changes') === null) localStorage.setItem('sutra.changes', '0'); } catch { /* private mode */ }
   }, [device]);
   useEffect(() => { document.title = (waiting ? '(' + waiting + ') ' : '') + 'AgentSutra'; }, [waiting]);
-  useEffect(() => {
-    const key = event => { if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); go('new'); } };
-    addEventListener('keydown', key);
-    return () => removeEventListener('keydown', key);
-  }, []);
+  useSearchKeys();
+  useEffect(() => { const open = () => setMenu(true); addEventListener('sutra-search', open); return () => removeEventListener('sutra-search', open); }, []);
   if (error) return html`<div class="boot"><h1>AgentSutra could not load</h1><p>${error}</p><button class="btn btn-primary" onClick=${() => location.reload()}>Try again</button></div>`;
   if (!ready) return html`<div class="boot">Starting AgentSutra…</div>`;
   // A paired device opens on the approvals and sees only sessions; the server refuses everything else anyway.
