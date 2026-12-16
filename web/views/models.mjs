@@ -51,7 +51,7 @@ function Picker({ groups, catalog, onPick, onClose }) {
 // ---- the form for one connection -----------------------------------------
 
 function ConnectionForm({ preset, connection, dataDir, tested, onClose, onSaved }) {
-  const start = connection || { label: preset.label, baseUrl: preset.baseUrl, keyVar: preset.keyVar || '', api: preset.api, auth: preset.auth || 'bearer', model: '', enabled: true };
+  const start = connection || { label: preset.label, baseUrl: preset.baseUrl, keyVar: preset.keyVar || '', api: preset.api, auth: preset.auth || 'bearer', model: '', enabled: true, agentTool: false };
   const [current, setCurrent] = useState(connection || null);   // set once the connection exists, even if a later step fails
   const [label, setLabel] = useState(start.label);
   const [baseUrl, setBaseUrl] = useState(start.baseUrl);
@@ -60,6 +60,7 @@ function ConnectionForm({ preset, connection, dataDir, tested, onClose, onSaved 
   const [apiFormat, setApiFormat] = useState(start.api);
   const [auth, setAuth] = useState(start.auth);
   const [enabled, setEnabled] = useState(start.enabled !== false);
+  const [agentTool, setAgentTool] = useState(start.agentTool === true);
   const [key, setKey] = useState('');
   const [saved, setSaved] = useState(connection?.keySource === 'saved');
   const [replacing, setReplacing] = useState(false);
@@ -70,6 +71,7 @@ function ConnectionForm({ preset, connection, dataDir, tested, onClose, onSaved 
   const regions = preset.regions || [];
   const suggestions = [...new Set([...(tested || []), ...(preset.examples || [])])];
   const listId = 'mdl-models-' + (current?.id || preset.id);
+  const toolName = apiFormat === 'anthropic' ? 'Claude Code' : 'Codex';
   // Saving a different address removes the saved key (the server does it), so a new one is asked for.
   const moved = saved && !!originOf(current?.baseUrl) && originOf(baseUrl.trim()) !== originOf(current.baseUrl);
   const showKeyInput = auth !== 'none' && (!saved || replacing || moved);
@@ -87,7 +89,7 @@ function ConnectionForm({ preset, connection, dataDir, tested, onClose, onSaved 
     setBusy(andTest ? 'test' : 'save');
     setError('');
     try {
-      const payload = { label: label.trim(), baseUrl: baseUrl.trim(), model: model.trim(), keyVar: keyVar.trim(), api: apiFormat, auth, enabled };
+      const payload = { label: label.trim(), baseUrl: baseUrl.trim(), model: model.trim(), keyVar: keyVar.trim(), api: apiFormat, auth, enabled, agentTool };
       let result = current ? await api('PATCH', 'models/' + current.id, payload) : await api('POST', 'models', { preset: preset.id, ...payload });
       const removed = !!result.keyRemoved;
       setCurrent(result);
@@ -143,6 +145,14 @@ function ConnectionForm({ preset, connection, dataDir, tested, onClose, onSaved 
           ${suggestions.length > 8 && html`<span class="muted small">and ${suggestions.length - 8} more in the list above</span>`}
         </div>`}
 
+        <div class="mdl-tool">
+          <label class="check"><input type="checkbox" checked=${agentTool} onChange=${event => setAgentTool(event.target.checked)} aria-describedby="mdl-tool-hint" />
+            <span>Also offer ${toolName} on ${label.trim() || 'this connection'}</span></label>
+          <p class="hint" id="mdl-tool-hint">Off by default. Turning it on gives this connection's key to the ${toolName} program on this computer each time such a session starts, and that program, not AgentSutra, then decides where requests go.
+            It appears in the agent list as "${toolName} on ${label.trim() || 'Name'}".${apiFormat === 'openai' ? ' Codex speaks only the OpenAI Responses API to a custom service, so the service must offer /responses, not just /chat/completions.' : ''}
+            ${toolName} must be installed on this computer.</p>
+        </div>
+
         <details class="mdl-advanced">
           <summary>Advanced</summary>
           <div class="form">
@@ -186,6 +196,7 @@ function Card({ connection, result, onEdit, onTest, onRemove }) {
       <div class="mdl-facts">
         <span class="mono">${connection.model || 'No model chosen'}</span>
         <span class="muted">${hostOf(connection.baseUrl) || 'No address yet'}</span>
+        ${connection.agentTool && html`<span class="muted">Also runs ${connection.api === 'anthropic' ? 'Claude Code' : 'Codex'}</span>`}
         <span class=${'mdl-keyline' + (connection.keySource === 'none' && connection.auth !== 'none' && !connection.ambient ? ' none' : '')}>${keyLine(connection)}</span>
       </div>
       ${result && html`<${TestResult} result=${result} />`}

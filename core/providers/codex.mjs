@@ -1,14 +1,43 @@
 import { forCodex } from '../mcp.mjs';
 import { agentEnv, spawnJsonLines } from '../proc.mjs';
+import { redact } from '../secrets.mjs';
+import { openCodexAppServer } from './codex-app.mjs';
+import { codexLaunch } from './derived.mjs';
 
 // `codex exec` cannot ask for approval, so each mode maps to one of its sandboxes.
 const SANDBOX = { plan: 'read-only', ask: 'workspace-write', 'auto-edit': 'workspace-write' };
 
+// Codex can run as an app-server that asks before edits and commands, or as one
+// `codex exec` process per turn that cannot. The installed program decides: the
+// probe in providers/index.mjs asks it, and a program that then fails the
+// handshake is replaced by `exec` for the session.
+export function openCodex(ctx, definition) {
+  if (definition.appServer !== true) return openCodexExec(ctx, definition);
+  const app = openCodexAppServer(ctx, definition);
+  let exec = null;
+  return {
+    async send(text) {
+      if (exec) return exec.send(text);
+      try { return await app.send(text); } catch (error) {
+        if (!error.unsupported) throw error;
+        ctx.emit.info('Codex\'s app-server could not be used (' + error.message + '), so it cannot ask before edits and commands in this session. Using the sandbox set by the permission mode instead.');
+        await app.close();
+        exec = openCodexExec(ctx, definition);
+        return exec.send(text);
+      }
+    },
+    interrupt: () => (exec || app).interrupt(),
+    setMode: mode => (exec || app).setMode(mode),
+    setModel: model => (exec || app).setModel(model),
+    close: () => Promise.all([app.close(), exec?.close()])
+  };
+}
+
 // Codex runs one process per turn (`codex exec --json`) and resumes the
 // thread by id on the next turn.
-export function openCodex(ctx, definition) {
+export function openCodexExec(ctx, definition) {
   const { emit } = ctx;
-  let proc = null, turns = 0;
+  let proc = null, turns = 0, secret = '';
 
   function item(prefix, event) {
     const data = event.item;
@@ -47,12 +76,15 @@ export function openCodex(ctx, definition) {
   }
 
   return {
-    send(text) {
+    async send(text) {
       const turn = ++turns;
+      const launch = definition.derived ? codexLaunch(ctx, definition) : null;
+      secret = launch?.secret || '';
       const args = [...(definition.args || []), 'exec'];
       if (ctx.session.providerSessionId) args.push('resume');
       args.push('--json', '--skip-git-repo-check');
-      if (ctx.session.model) args.push('-m', ctx.session.model);
+      if (launch) args.push(...launch.args, '-m', launch.model);
+      else if (ctx.session.model) args.push('-m', ctx.session.model);
       if (ctx.session.mode === 'full') args.push('--dangerously-bypass-approvals-and-sandbox');
       else args.push('-c', 'sandbox_mode=' + JSON.stringify(SANDBOX[ctx.session.mode] || 'workspace-write'));
       args.push(...forCodex(ctx.mcpServers));
@@ -61,7 +93,7 @@ export function openCodex(ctx, definition) {
       return new Promise((resolve, reject) => {
         let failure = null, completed = false;
         proc = spawnJsonLines(definition.command, args, {
-          cwd: ctx.cwd, env: agentEnv(),
+          cwd: ctx.cwd, env: launch ? launch.env : agentEnv(),
           onMessage(event) {
             if (event.type === 'thread.started') emit.providerSession(event.thread_id);
             else if (event.type?.startsWith('item.')) item('t' + turn + ':', event);
@@ -74,10 +106,10 @@ export function openCodex(ctx, definition) {
           onClose({ code, error, stderr }) {
             proc = null;
             if (error?.code === 'ENOENT') return reject(new Error('Could not start ' + definition.command + '. Is Codex installed?'));
-            if (failure) return reject(new Error(failure));
+            if (failure) return reject(new Error(redact(failure, secret)));
             if (code !== 0 && !completed) {
               const detail = stderr.split('\n').filter(line => line.trim() && !/^(WARNING|Reading additional input)/.test(line)).slice(-3).join(' ');
-              return reject(new Error(detail || 'Codex exited with code ' + code + '.'));
+              return reject(new Error(redact(detail || 'Codex exited with code ' + code + '.', secret)));
             }
             resolve();
           }
