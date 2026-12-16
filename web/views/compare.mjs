@@ -2,6 +2,7 @@ import { html, useEffect, useState } from '/vendor/preact-htm.mjs';
 import { api, attempt, useStore } from '/store.mjs';
 import { Composer, Transcript } from '/transcript.mjs';
 import { Button, Empty, Icon, ProviderMark, StatusDot, tokens } from '/ui.mjs';
+import { CandidateActions, CheckChip, CheckOutput, ParentLine, PickButton } from '/views/candidate.mjs';
 import { sendMessage, useSessionItems } from '/views/session.mjs';
 
 function Column({ session }) {
@@ -11,6 +12,7 @@ function Column({ session }) {
   const provider = providers.find(entry => entry.id === session.provider) || { label: session.provider };
   const [stats, setStats] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [output, setOutput] = useState(false);
   useEffect(() => { api('GET', 'sessions/' + session.id + '/diff').then(setStats, () => {}); }, [session.id, turn, session.worktree?.merged]);
   const tree = session.worktree;
   const working = session.status === 'running' || session.status === 'waiting';
@@ -29,13 +31,17 @@ function Column({ session }) {
         ${session.usage?.outputTokens > 0 && html`<span class="muted small">${tokens(session.usage.outputTokens)} out${session.usage.costUsd ? ' · $' + session.usage.costUsd.toFixed(3) : ''}</span>`}
         ${tree?.merged && html`<span class="chip chip-ok">merged</span>`}
       </div>
+      <div class="column-check"><${CheckChip} session=${session} onClick=${() => setOutput(true)} /><${PickButton} session=${session} /></div>
+      ${session.parentId && html`<div><${ParentLine} session=${session} /></div>`}
     </header>
     <${Transcript} items=${items} session=${session} compact />
     <footer>
       <a class="btn btn-default btn-sm" href=${'#/s/' + session.id}>Open</a>
       ${tree && !tree.removed && html`<${Button} size="sm" kind="primary" icon="branch" busy=${busy} disabled=${working || tree.merged || !stats?.files?.length} onClick=${merge}>Merge this one<//>`}
       ${working && html`<${Button} size="sm" icon="stop" onClick=${() => attempt(() => api('POST', 'sessions/' + session.id + '/interrupt', {}))}>Stop<//>`}
+      <${CandidateActions} session=${session} up />
     </footer>
+    ${output && html`<${CheckOutput} session=${session} onClose=${() => setOutput(false)} />`}
   </section>`;
 }
 
@@ -50,7 +56,7 @@ export function CompareView({ id }) {
   return html`<main class="compare">
     <header class="compare-head">
       <div><h1>${sessions[0].title}</h1>
-        <p class="muted">${sessions.length} agents on the same task, each in its own worktree. Merge the result you prefer.</p></div>
+        <p class="muted">${sessions.length} agents on the same task, each in its own worktree. Pick the one you prefer, then merge it. A pick on its own changes nothing.</p></div>
     </header>
     <div class="columns" style=${{ '--count': sessions.length }}>
       ${sessions.map(session => html`<${Column} key=${session.id} session=${session} />`)}

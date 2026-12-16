@@ -2,6 +2,7 @@ import { html, useEffect, useRef, useState } from '/vendor/preact-htm.mjs';
 import { ChangesPanel } from '/diff.mjs';
 import { api, attempt, go, loadSession, useStore } from '/store.mjs';
 import { Composer, Transcript } from '/transcript.mjs';
+import { CandidateActions, CheckChip, CheckOutput, ParentLine, PickButton } from '/views/candidate.mjs';
 import { Button, Confirm, Empty, Icon, ModeSelect, ProviderMark, StatusDot, tokens, useProvider } from '/ui.mjs';
 
 export function useSessionItems(id) {
@@ -48,6 +49,7 @@ export function SessionView({ id }) {
   const session = useStore(s => s.sessions.find(entry => entry.id === id));
   const items = useSessionItems(id);
   const provider = useProvider(session?.provider);
+  const [output, setOutput] = useState(false);
   const [changes, setChanges] = useState(() => localStorage.getItem('sutra.changes') !== '0');
   useEffect(() => { try { localStorage.setItem('sutra.changes', changes ? '1' : '0'); } catch { /* private mode */ } }, [changes]);
   useEffect(() => {
@@ -67,6 +69,7 @@ export function SessionView({ id }) {
           <${StatusDot} status=${session.status} />
           <h1 title=${session.title}>${session.title}</h1>
           <span class="spacer" />
+          <${CandidateActions} session=${session} />
           <${Button} size="sm" icon="diff" kind=${changes ? 'active' : 'default'} onClick=${() => setChanges(!changes)} aria-pressed=${changes}>Changes<//>
           <${SessionMenu} session=${session} />
         </div>
@@ -75,6 +78,9 @@ export function SessionView({ id }) {
           ${session.worktree && html`<span class="chip mono" title=${session.worktree.removed ? 'Worktree removed' : session.cwd}><${Icon} name="branch" size=${13} /> ${session.worktree.branch}${session.worktree.merged ? ' · merged' : ''}</span>`}
           ${usage.turns > 0 && (usage.inputTokens > 0 || usage.outputTokens > 0) && html`<span class="chip muted" title="Tokens read and written across this session, including cached context">${tokens(usage.inputTokens)} in · ${tokens(usage.outputTokens)} out${usage.costUsd ? ' · $' + usage.costUsd.toFixed(usage.costUsd < 1 ? 3 : 2) : ''}</span>`}
           ${session.groupId && html`<a class="chip link" href=${'#/g/' + session.groupId}><${Icon} name="columns" size=${13} /> Compare</a>`}
+          <${CheckChip} session=${session} onClick=${() => setOutput(true)} />
+          <${PickButton} session=${session} />
+          <${ParentLine} session=${session} />
         </div>
       </header>
       <${Transcript} items=${items} session=${session} />
@@ -89,6 +95,7 @@ export function SessionView({ id }) {
           <//>`}
       </div>
     </section>
+    ${output && html`<${CheckOutput} session=${session} onClose=${() => setOutput(false)} />`}
     ${changes && html`<${ChangesPanel} session=${session} edits=${(items || []).filter(item => item.type === 'tool' && item.status !== 'running').length} onClose=${() => setChanges(false)} />`}
   </main>`;
 }

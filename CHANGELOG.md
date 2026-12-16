@@ -19,12 +19,16 @@ AgentSutra becomes an app for running coding agents, not only a manager for thei
 - Desktop: **Check for Updates…** compares the running version with the latest GitHub release and offers its release page. It makes no request unless asked; an opt-in setting checks once a day at start-up. Nothing is installed automatically.
 - Desktop: the build workflow and config sign and notarise when the standard electron-builder secrets are added, and build unsigned as before when they are not. This path is untested until real certificates exist.
 - An installable web app manifest, and opt-in notifications when a session needs approval or finishes in the background.
+- Project checks: set one program with fixed arguments per project and the app runs it in each candidate's worktree, automatically after a clean turn or by hand, and shows passed, failed or stopped with the output. It runs a program on your computer without a sandbox; see [the guide](docs/compare.md).
+- Picking one candidate in a comparison, as a saved preference that applies nothing.
+- Hand-off: a new session in a new worktree at the original base commit with a candidate's whole change applied and left uncommitted, for the same or another agent.
+- Patch download and a review brief with a SHA-256 digest of the patch bytes, which leaves out the prompt, file names and transcript.
 - An offline demo agent (`--demo`) and an offline test suite covering the server, the agent drivers and the built-in agent.
 
 ### Changed
 
 - `package.json` names the project and its `start`, `demo` and `test` scripts. There are still no dependencies.
-- The MCP manifest commands are unchanged. The Studio task board from 1.2.0-beta.1 is still started with `agentsutra studio` and is separate from the app.
+- The MCP manifest commands are unchanged. The Studio task board from 1.2.0-beta.1 is still started with `agentsutra studio` and is separate from the app, which now has its checks, picks, hand-offs and review briefs.
 - In the desktop app, exported MCP settings tell the launcher to run as Node, for all ten export targets.
 
 ### Fixed
