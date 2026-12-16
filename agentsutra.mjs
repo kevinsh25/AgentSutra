@@ -47,7 +47,9 @@ async function ui(args) {
   try {
     app = await startServer(options);
   } catch (error) {
-    if (error.code !== 'EADDRINUSE' || options.port || options.tunnelPort) throw error.code === 'EADDRINUSE' && !error.tunnel ? new Error('Port ' + options.port + ' is in use. Choose another with --port.') : error;
+    if (error.code !== 'EADDRINUSE' || error.tunnel) throw error;
+    // A tunnel is set up once against fixed ports, so with a public host the ports never move by themselves.
+    if (options.port || options.remote?.publicHost) throw new Error('Port ' + (options.port ?? 4517) + ' is in use. Choose another with --port.');
     app = await startServer({ ...options, port: 0 });
   }
   console.log('AgentSutra is running.\n\n  ' + app.url + '\n\nThis link is private to this run. Press Ctrl+C to stop.');

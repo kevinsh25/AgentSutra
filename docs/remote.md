@@ -19,7 +19,7 @@ A tool on this computer serves `https://NAME` with a real certificate and forwar
 - **The computer's own port** (`--port`, 4517 by default), the one in the private link. It answers only to a local `Host`, and it is where the launch link and the administrator session work.
 - **The tunnel's port** (`--tunnel-port`, by default the next port up, 4518). Point the tunnel or proxy at this one and nothing else. It answers only when `Host` is `NAME`, and whatever arrives there is treated as somebody else's device: the launch link and the administrator session are refused on it whatever `Host` the request claims.
 
-The two ports exist because a tunnel connects from this computer. On a shared port, neither the connection nor the `Host` header could tell a visitor from you, and a proxy that rewrites `Host` to `localhost` would put every visitor on the administrator side. AgentSutra prints both addresses at startup.
+The two ports exist because a tunnel connects from this computer. On a shared port, neither the connection nor the `Host` header could tell a visitor from you, and a proxy that rewrites `Host` to `localhost` would put every visitor on the administrator side. AgentSutra prints both addresses at startup. With `--public-host` the ports never move by themselves: if either one is taken, the app says which and stops, because a tunnel left pointing at a port something else now holds is worse than no start. With `--port 0` both ports are picked by the system, which is meant for tests, since a tunnel needs a port it can be given in advance.
 
 With Tailscale Serve (the machine and the phone must be on the same tailnet, and HTTPS enabled for the tailnet in the admin console):
 
@@ -32,7 +32,7 @@ Use the machine's own name from `tailscale status`, and open `https://mypc.tail1
 
 Three things to keep to:
 
-- Never point a tunnel or proxy at the computer's own port. As a second line of defence that port refuses requests carrying the headers proxies add (`X-Forwarded-For`, `Forwarded`, `Via` and similar), but a proxy that adds none of them and rewrites `Host` would not be caught.
+- Never point a tunnel or proxy at the computer's own port. As a second line of defence that port refuses requests carrying the headers proxies add (`Forwarded`, `X-Forwarded-For`, `-Host`, `-Proto`, `-Port` and `-Server`, `X-Original-Host`, `X-Real-IP`, `CF-Connecting-IP`, `CF-Ray`, `True-Client-IP`, `Tailscale-User-Login` and `Via`), but a proxy that adds none of them and rewrites `Host` would not be caught.
 - Serve nothing else on the same name, on any port. Browsers send cookies to every port of a name, so another app on `NAME` would receive the device cookie and could replay it.
 - Any program on this computer can reach both ports, as it always could reach the first.
 
@@ -65,7 +65,7 @@ The server decides this by route, and any route not on the list is refused. A ne
 | A device can | A device cannot |
 | --- | --- |
 | list sessions and read their transcripts and diffs | create sessions or start agents |
-| answer approvals, one at a time | answer "Always allow", which can change an agent's mode or save rules in the project. From a device it counts as a plain allow |
+| answer approvals, one at a time | answer "Always allow", which can change an agent's mode or save rules in the project. From a device it counts as a plain allow. When an agent offers no one-time permission at all, a device can only decline |
 | | change the permission mode, model, title or archive state of a session |
 | send a message to a session and stop it | delete sessions, clean up worktrees, merge, commit or hand off |
 | receive live events about sessions | add, edit or remove projects, or browse the computer's folders |
@@ -73,7 +73,7 @@ The server decides this by route, and any route not on the list is refused. A ne
 | | change settings, model connections or keys, MCP servers, automations or project checks |
 | | pair, list or remove devices |
 
-A device is told less about the computer. For each agent it gets the name, kind, models and whether it is available, never the command, its arguments or where the program is. For each project it gets the name, never the folder or the check command. It gets no home or data folder, no settings and no automations. The event stream follows the same rules, and an event of a kind not on its list is not sent to devices at all. Transcripts and diffs are shown as they are, so file paths that appear in an agent's work, including the session's working folder, are visible to a device. The page hides the controls a device cannot use. That is a convenience, and the server is the control. A device also never accepts the launch token: the only way in from a device is a pairing code.
+A device is told less about the computer. For each agent it gets the name, kind, models and whether it is available, never the command, its arguments or where the program is. The name of a custom agent is the name you gave it, or the program's file name if you gave none. For each project it gets the name, never the folder or the check command. For each session it gets the branch of its worktree, not the worktree's full path or the project's folder. It gets no home or data folder, no settings and no automations. The event stream follows the same rules, and an event of a kind not on its list is not sent to devices at all. Transcripts and diffs are shown as they are, so file paths that appear in an agent's work, including the session's working folder, are visible to a device. The page hides the controls a device cannot use. That is a convenience, and the server is the control. A device also never accepts the launch token: the only way in from a device is a pairing code.
 
 ## Remove a device
 
@@ -87,14 +87,14 @@ Protects:
 - Device tokens are random, stored hashed, `Secure`, `HttpOnly` and `SameSite=Strict`, and are accepted only on the configured name with the configured origin. Changes also need a matching `Origin` header.
 - The launch link and the administrator session are accepted only on the computer's own port (with a tunnel) or from a connection made on this computer (with your own certificate), and only with a local `Host`. A device cannot become the administrator. This holds as long as no tunnel or proxy is pointed at the computer's own port.
 - The route list above is enforced on the server.
-- The connection is encrypted by your tunnel or your certificate. Responses carry `Strict-Transport-Security`.
+- The connection is encrypted by your tunnel or your certificate. Responses to the public name carry `Strict-Transport-Security`. Responses to `localhost` do not, so that other programs on this computer that use plain `http://localhost` keep working.
 
 Does not protect:
 
 - A stolen unlocked phone, or one whose owner lets someone else hold it. Whoever has the browser has the device. Remove it from the computer as soon as you know.
 - A compromised tunnel or proxy account. Tailscale, Cloudflare or your proxy can see the traffic they terminate. Anyone who controls them can read transcripts and, by replaying a stolen device cookie, answer approvals. Turn on two-factor authentication there and prefer a private network over a public name.
 - Someone who can read this computer's files as you. They can read `devices.json` (only hashes), but also the launch token from the process, your transcripts and your keys. This is the same position as before remote access existed.
-- A device can still hurt you within its rights. It can approve any request the agent makes, including a command, and it can message an agent in a session whose permission mode is Full access. Keep Ask first for work you answer from a phone, and read what you approve.
+- A device can still hurt you within its rights. It can approve any request the agent makes, including a command, and it can message an agent in a session whose permission mode is Full access. Keep Ask first for work you answer from a phone, and read what you approve. One approval is wider than a single action: when Codex asks for extra permissions, allowing covers the rest of that turn, from a device as from the computer.
 - Locking you out of pairing is possible. Anyone who can reach the pairing address can keep destroying live codes with wrong guesses and use up the overall attempt limit, for as long as they keep at it. They cannot get in that way, and paired devices keep working. On a private network such as a tailnet only its members can reach the address.
 - Unlike a password, a pairing code is not tied to a person. Do not read it out in a place where others can see the phone or the computer.
 

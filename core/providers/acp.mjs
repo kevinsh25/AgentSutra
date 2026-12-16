@@ -134,19 +134,22 @@ export function openAcp(ctx, definition) {
   }
 
   async function permission({ toolCall = {}, options = [] }) {
-    const pick = kinds => options.find(option => kinds.includes(option.kind));
+    // By kind, not by the order the agent lists its options: a plain Allow must never become a standing
+    // permission. An agent that offers no one-time option gets its "always" option only when that was the answer.
+    const pick = kinds => kinds.map(kind => options.find(option => option.kind === kind)).find(Boolean);
+    const once = pick(['allow_once']), always = pick(['allow_always']);
     const selected = option => ({ outcome: option ? { outcome: 'selected', optionId: option.optionId } : { outcome: 'cancelled' } });
     if (toolCall.toolCallId) toolUpdate(toolCall, true);
-    if (ctx.session.mode === 'full') return selected(pick(['allow_once', 'allow_always']));
+    if (ctx.session.mode === 'full') return selected(once || always);
     const known = tools.get(toolCall.toolCallId) || {};
     const answer = await ctx.requestPermission({
       toolId: toolCall.toolCallId, toolName: toolCall.title || known.title || 'Tool', kind: KINDS[toolCall.kind] || known.kind || 'other',
       title: toolCall.title || known.title || 'The agent wants to use a tool', input: toolCall.rawInput ? clipObject(toolCall.rawInput) : undefined,
-      diffs: diffsOf(toolCall.content), canAlways: !!pick(['allow_always'])
+      diffs: diffsOf(toolCall.content), canAlways: !!always, ...(always && !once ? { onlyAlways: true } : {})
     });
     if (answer.cancelled) return { outcome: { outcome: 'cancelled' } };
-    if (answer.allow) return selected((answer.always && pick(['allow_always'])) || pick(['allow_once', 'allow_always']));
-    return selected(pick(['reject_once', 'reject_always']));
+    const chosen = answer.allow ? (answer.always && always) || once : null;
+    return selected(chosen || pick(['reject_once', 'reject_always']));
   }
 
   function diffsOf(content) {

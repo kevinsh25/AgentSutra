@@ -112,14 +112,16 @@ function Permission({ item, sessionId }) {
       ${item.kind === 'plan' ? html`<div class="permission-plan"><${Markdown} text=${item.plan} /></div>`
         : html`<pre class="code cmd"><code>${item.kind === 'bash' ? '$ ' : ''}${item.title}</code></pre>`}
       ${item.detail && html`<p class="hint">${item.detail}</p>`}
+      ${item.onlyAlways && html`<p class="hint">${device ? 'This agent only offers a permission that lasts, so it has to be answered at the computer. You can decline it here.' : 'This agent does not offer a one-time permission. Allowing lasts for the rest of its session.'}</p>`}
       ${item.diffs && html`<${InlineDiff} diffs=${item.diffs} />`}
       ${item.input && item.kind !== 'bash' && item.kind !== 'edit' && html`<pre class="code"><code>${JSON.stringify(item.input, null, 2)}</code></pre>`}
       ${declining ? html`<form class="row" onSubmit=${event => { event.preventDefault(); answer('deny', { message: note.trim() || undefined }); }}>
           <input class="input" autofocus placeholder="Tell the agent what to do instead (optional)" value=${note} onInput=${event => setNote(event.target.value)} />
           <${Button} type="submit" kind="danger" busy=${busy}>Decline<//><${Button} onClick=${() => setDeclining(false)}>Back<//></form>`
         : html`<div class="row wrap">
-          <${Button} kind="primary" icon="check" busy=${busy} onClick=${() => answer('allow')}>${item.kind === 'plan' ? 'Approve plan' : 'Allow'}<//>
-          ${item.canAlways && !device && html`<${Button} disabled=${busy} onClick=${() => answer('always')}>Always allow<//>`}
+          ${item.onlyAlways ? !device && html`<${Button} kind="primary" icon="check" busy=${busy} onClick=${() => answer('always')}>Always allow<//>`
+            : html`<${Button} kind="primary" icon="check" busy=${busy} onClick=${() => answer('allow')}>${item.kind === 'plan' ? 'Approve plan' : 'Allow'}<//>`}
+          ${item.canAlways && !item.onlyAlways && !device && html`<${Button} disabled=${busy} onClick=${() => answer('always')}>Always allow<//>`}
           <${Button} disabled=${busy} onClick=${() => setDeclining(true)}>${item.kind === 'plan' ? 'Keep planning' : 'Decline'}<//>
         </div>`}`}
   </div>`;
