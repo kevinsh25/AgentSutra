@@ -53,7 +53,7 @@ enum SimpleLogLevel: String, CaseIterable, Codable {
 
 // MARK: - Simple Log Entry
 struct SimpleLogEntry: Identifiable, Codable, Equatable {
-    let id = UUID()
+    var id = UUID()
     let timestamp: Date
     let level: SimpleLogLevel
     let category: String

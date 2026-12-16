@@ -198,7 +198,7 @@ enum ErrorCategory: String, CaseIterable {
 
 // MARK: - Error Report
 struct ErrorReport: Identifiable, Codable {
-    let id = UUID()
+    var id = UUID()
     let timestamp: Date
     let error: MCPError
     let context: [String: String]
