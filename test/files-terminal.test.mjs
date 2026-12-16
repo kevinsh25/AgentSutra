@@ -1,13 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { request } from 'node:http';
 import { delimiter, join } from 'node:path';
 import { LIST_LIMIT, TEXT_LIMIT } from '../core/files.mjs';
-import { BUFFER_BYTES, MAX_PER_SESSION, MAX_TOTAL, detectTerminal, forgetDetection } from '../core/terminal.mjs';
+import { BUFFER_BYTES, MAX_PER_SESSION, MAX_TOTAL, detectTerminal, forgetDetection, scriptLine } from '../core/terminal.mjs';
 import { startServer } from '../core/server.mjs';
 import { which } from '../core/util.mjs';
-import { cleanup, startApp, tempDir, tempRepo } from './helpers.mjs';
+import { cleanup, git, startApp, tempDir, tempRepo } from './helpers.mjs';
 
 const win = process.platform === 'win32';
 const PYTHON = !win && !!which('python3');
@@ -75,7 +77,7 @@ test('text is returned up to the size cap, odd characters are made visible, bina
   assert.equal(big.size, TEXT_LIMIT - 10 + 1 + 200);
   assert.ok(!big.text.includes('\ufffd'), 'a character cut in half is dropped, not shown as a replacement');
   writeFileSync(join(env.dir, 'data.bin'), Buffer.from([1, 2, 0, 3, 4, 255]));
-  assert.deepEqual((await env.readJson('data.bin')).body, { path: 'data.bin', name: 'data.bin', size: 6, kind: 'binary' });
+  assert.deepEqual((await env.readJson('data.bin')).body, { path: 'data.bin', name: 'data.bin', label: 'data.bin', pathLabel: 'data.bin', size: 6, kind: 'binary' });
   writeFileSync(join(env.dir, 'empty.txt'), '');
   assert.equal((await env.readJson('empty.txt')).body.text, '');
   assert.equal((await env.readJson('')).status, 400, 'the folder itself is not a file');
@@ -560,4 +562,301 @@ test('the terminal is not offered when the session folder is gone or the session
   await assert.rejects(env.call('POST', 'sessions/s_nothing/terminals', {}), error => error.status === 404);
   await assert.rejects(env.call('POST', 'sessions/' + env.id + '/terminals', { rows: 24, cols: 80, command: 'x' }), error => error.status === 400, 'no command can be passed in');
   assert.ok(existsSync(env.dir));
+});
+
+// ---- files: what a hostile folder can do ----
+
+test('a FIFO put where a file was is refused at once, and a swap race cannot freeze the server', { skip: win && 'FIFOs are not available on Windows' }, async t => {
+  const env = await setup(t);
+  execFileSync('mkfifo', [join(env.dir, 'pipe.txt')]);
+  const started = Date.now();
+  const response = await env.read('pipe.txt');
+  assert.equal(response.status, 400, 'a FIFO is not a regular file');
+  assert.ok(Date.now() - started < 3000, 'no wait for a writer');
+  assert.equal((await env.read('pipe.txt', true)).status, 400);
+  assert.equal((await env.list()).body.entries.find(entry => entry.name === 'pipe.txt').type, 'other', 'it is listed as not shown');
+  // The file and a FIFO swap places over and over while the file is requested.
+  writeFileSync(join(env.dir, '.plain'), 'plain\n'); execFileSync('mkfifo', [join(env.dir, '.fifo')]);
+  renameSync(join(env.dir, '.plain'), join(env.dir, 'race.txt'));
+  const swapper = spawn(process.execPath, ['-e', `const fs=require('fs'),j=require('path').join,d=${JSON.stringify(env.dir)},end=Date.now()+4000;
+    while(Date.now()<end){fs.renameSync(j(d,'race.txt'),j(d,'.plain'));fs.renameSync(j(d,'.fifo'),j(d,'race.txt'));fs.renameSync(j(d,'race.txt'),j(d,'.fifo'));fs.renameSync(j(d,'.plain'),j(d,'race.txt'));}`], { stdio: 'ignore' });
+  cleanup(t, () => { swapper.kill('SIGKILL'); });
+  const outcomes = new Set();
+  for (let i = 0; i < 120 && swapper.exitCode === null; i++) {
+    const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 3000);
+    try { const answer = await env.raw('GET', '/api/sessions/' + env.id + '/file?path=race.txt', undefined, {}); await answer.text(); outcomes.add(answer.status); }
+    finally { clearTimeout(timer); }
+  }
+  assert.ok([...outcomes].every(status => [200, 400, 404, 409].includes(status)), 'only refusals and the file: ' + [...outcomes]);
+});
+
+test('a file with a backslash in its name can be opened where a backslash is an ordinary character', { skip: win && 'a backslash separates folders on Windows' }, async t => {
+  const env = await setup(t);
+  writeFileSync(join(env.dir, 'a\\b.txt'), 'with a backslash');
+  assert.equal((await env.readJson('a\\b.txt')).body.text, 'with a backslash');
+  assert.equal((await env.list()).body.entries.find(entry => entry.name === 'a\\b.txt').type, 'file');
+  assert.equal((await env.read('..\\x')).status, 404, 'it is a name that does not exist, not a way out');
+  assert.equal((await env.read('/etc/passwd')).status, 403);
+});
+
+test('control and text-direction characters in names are shown escaped, and the real name still opens the file', { skip: win && 'such names are not allowed on Windows' }, async t => {
+  const env = await setup(t);
+  const names = ['line\nbreak.txt', 'tab\there.txt', 'rtl‮fdp.txt', 'esc\u001b[31mred.txt'];
+  for (const name of names) writeFileSync(join(env.dir, name), 'body of ' + JSON.stringify(name));
+  const { entries } = (await env.list()).body;
+  for (const name of names) {
+    const entry = entries.find(item => item.name === name);
+    assert.ok(entry, 'listed');
+    assert.ok(!/[\u0000-\u001f‮]/.test(entry.label), 'no raw control or direction character in the label: ' + JSON.stringify(entry.label));
+    assert.match(entry.label, /\\u[0-9A-F]{4}/);
+    const file = (await env.readJson(name)).body;
+    assert.equal(file.kind, 'text');
+    assert.ok(!/[\u0000-\u001f‮]/.test(file.label + file.pathLabel));
+  }
+});
+
+test('a folder with many entries is read without a call for each entry', async t => {
+  const env = await setup(t);
+  mkdirSync(join(env.dir, 'big'));
+  for (let i = 0; i < 300; i++) writeFileSync(join(env.dir, 'big', 'f' + i), '');
+  const { body } = await env.list('big');
+  assert.equal(body.total, 300);
+  assert.ok(body.entries.every(entry => entry.type === 'file' && entry.size === undefined), 'types come from the directory read; no per-file size');
+});
+
+// A worktree session lives inside the data folder, which is where a hard link to a data file is easy to make.
+async function worktreeSession(t) {
+  const repo = tempRepo(t);
+  const env = await startApp(t);
+  const project = await env.call('POST', 'projects', { path: repo });
+  const [session] = await env.start(project.id);
+  const cwd = env.app.hub.sessions().find(meta => meta.id === session.id).cwd;
+  const get = async path => { const response = await env.raw('GET', '/api/sessions/' + session.id + path); return { status: response.status, text: await response.text() }; };
+  return { ...env, session, cwd, get, read: path => get('/file?path=' + encodeURIComponent(path)), raw: (...args) => env.raw(...args) };
+}
+
+test('a hard link to a file of the data folder is refused, and so is any untracked file with two names', { skip: win && 'hard links need a privilege on some Windows set-ups' }, async t => {
+  const env = await worktreeSession(t);
+  writeFileSync(join(env.home, 'instance.json'), '{"token":"DATA-SECRET"}');
+  linkSync(join(env.home, 'instance.json'), join(env.cwd, 'x'));
+  const stolen = await env.read('x');
+  assert.equal(stolen.status, 403);
+  assert.ok(!stolen.text.includes('DATA-SECRET'));
+  assert.equal((await env.get('/file?raw=1&path=x')).status, 403, 'the picture route checks the same');
+  // Two untracked names for one file: refused. The same file once Git tracks it: shown.
+  writeFileSync(join(env.cwd, 'one.txt'), 'two names'); linkSync(join(env.cwd, 'one.txt'), join(env.cwd, 'two.txt'));
+  assert.equal((await env.read('two.txt')).status, 403);
+  git(env.cwd, 'add', 'one.txt', 'two.txt');
+  const shown = await env.read('two.txt');
+  assert.equal(shown.status, 200);
+  assert.match(shown.text, /two names/);
+  assert.equal((await env.read('README.md')).status, 200, 'an ordinary file is shown');
+});
+
+test('a folder swapped for a link to the data folder while it is read never shows a data file', { skip: win && 'needs symlinks' }, async t => {
+  const env = await worktreeSession(t);
+  writeFileSync(join(env.home, 'instance.json'), '{"token":"DATA-SECRET"}');
+  mkdirSync(join(env.cwd, 'dreal')); writeFileSync(join(env.cwd, 'dreal', 'instance.json'), 'harmless');
+  symlinkSync(env.home, join(env.cwd, 'dlink'), 'dir');
+  renameSync(join(env.cwd, 'dreal'), join(env.cwd, 'd'));
+  const swapper = spawn(process.execPath, ['-e', `const fs=require('fs'),j=require('path').join,d=${JSON.stringify(env.cwd)},end=Date.now()+4000;
+    while(Date.now()<end){fs.renameSync(j(d,'d'),j(d,'dreal'));fs.renameSync(j(d,'dlink'),j(d,'d'));fs.renameSync(j(d,'d'),j(d,'dlink'));fs.renameSync(j(d,'dreal'),j(d,'d'));}`], { stdio: 'ignore' });
+  cleanup(t, () => { swapper.kill('SIGKILL'); });
+  for (let i = 0; i < 300 && swapper.exitCode === null; i++) {
+    const { text } = await env.read('d/instance.json');
+    assert.ok(!text.includes('DATA-SECRET'), 'no leak at request ' + i);
+  }
+});
+
+test('the interface and the guide use the same words for a link that is not followed', () => {
+  const view = readFileSync(new URL('../web/views/files.mjs', import.meta.url), 'utf8');
+  const guide = readFileSync(new URL('../docs/terminal.md', import.meta.url), 'utf8');
+  assert.match(view, /link, not followed/);
+  assert.match(guide, /link, not followed/);
+});
+
+// ---- terminal: the script fallback and the tools it uses ----
+
+test('the tools are looked up without relative PATH entries, and started by absolute path', { skip: win && 'no terminal on Windows' }, async t => {
+  const trap = tempDir(t, 'sutra-trap-');
+  const marker = join(trap, 'ran');
+  for (const name of ['python3', 'script', 'stty']) writeFileSync(join(trap, name), '#!/bin/sh\necho ran > ' + JSON.stringify(marker) + '\nexit 1\n', { mode: 0o755 });
+  const pathBefore = process.env.PATH, cwdBefore = process.cwd();
+  cleanup(t, () => { process.env.PATH = pathBefore; process.chdir(cwdBefore); forgetDetection(); });
+  process.chdir(trap);
+  process.env.PATH = '.:' + ':' + 'relative/bin:' + pathBefore;
+  forgetDetection();
+  const found = await detectTerminal();
+  assert.ok(!existsSync(marker), 'no program was taken from the working folder');
+  if (found.mode !== 'none') assert.ok(found.program.startsWith('/') && (!found.stty || found.stty.startsWith('/')));
+  assert.match(scriptLine({ rows: 30, cols: 100, shell: '/bin/sh', stty: '/bin/stty', parent: 1 }), /^'\/bin\/stty' rows 30 cols 100;/, 'stty is called by its absolute path');
+  process.env.PATH = '.:relative:';
+  forgetDetection();
+  assert.equal((await detectTerminal()).mode, 'none', 'with only relative entries nothing is found');
+});
+
+test('the script fallback ends the shell and its program when the app that started it is gone', { skip: NO_TERMINAL || (win ? 'not on Windows' : !which('script') || !which('stty') ? 'script or stty is missing' : false) }, async t => {
+  const script = which('script');
+  const version = spawn(script, ['--version'], { stdio: ['ignore', 'pipe', 'pipe'] });
+  let said = ''; version.stdout.on('data', c => said += c); version.stderr.on('data', c => said += c);
+  await new Promise(resolve => version.once('close', resolve));
+  if (!/util-linux/i.test(said)) return t.skip('script here is not the util-linux tool');
+  const parent = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  cleanup(t, () => { try { parent.kill('SIGKILL'); } catch { /* gone */ } });
+  const line = scriptLine({ rows: 30, cols: 100, shell: '/bin/sh', stty: which('stty'), parent: parent.pid });
+  const child = spawn(script, ['-qefc', 'exec /bin/sh -c "$LINE"', '/dev/null'], { env: { ...process.env, LINE: line }, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
+  cleanup(t, () => { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* gone */ } });
+  let out = '';
+  child.stdout.on('data', chunk => { out += chunk; });
+  child.stdin.write('echo shell=$$; sleep 5151\n');
+  const started = Date.now();
+  while (!/shell=(\d+)/.test(out) && Date.now() - started < 10000) await sleep(50);
+  const shell = Number(/shell=(\d+)/.exec(out)?.[1]);
+  assert.ok(shell > 0 && alive(shell), 'the shell runs');
+  await sleep(300);
+  const sleeper = execFileSync('pgrep', ['-f', 'sleep 5151'], { encoding: 'utf8' }).split('\n').filter(Boolean).map(Number).find(pid => pid !== process.pid);
+  assert.ok(sleeper && alive(sleeper), 'its program runs');
+  parent.kill('SIGKILL');   // the app, killed with a signal it cannot catch
+  await gone(shell); await gone(sleeper);
+});
+
+// ---- terminal in a real browser ----
+
+let playwright = null;
+try { playwright = createRequire(import.meta.url)('playwright'); } catch { /* not installed */ }
+const NO_BROWSER = win ? 'the terminal is not offered on Windows' : !playwright ? 'Playwright is not installed' : NO_TERMINAL;
+
+async function browser(t, env) {
+  let engine;
+  try { engine = await playwright.chromium.launch(); } catch (error) { return t.skip('Chromium could not be started: ' + error.message.split('\n')[0]); }
+  cleanup(t, () => engine.close());
+  const page = await engine.newPage({ viewport: { width: 1300, height: 900 } });
+  const inputs = [];
+  page.on('request', request => { if (request.url().includes('/input')) inputs.push(request.postData() || ''); });
+  await page.goto(env.base + '/?token=' + env.app.token);
+  await page.goto(env.base + '/#/s/' + env.id);
+  await page.click('#terminal-button');
+  await page.waitForSelector('.term-screen:not(.term-hidden) .xterm-rows');
+  const screen = () => page.evaluate(() => [...document.querySelectorAll('.term-screen:not(.term-hidden) .xterm-rows > div')].map(row => row.textContent.replace(/ /g, ' ')));
+  const waitFor = async (pattern, ms = 15000) => {
+    const started = Date.now();
+    while (Date.now() - started < ms) { const rows = (await screen()).join('\n'); if (pattern.test(rows)) return rows; await sleep(50); }
+    assert.fail('Timed out waiting for ' + pattern + ' on the screen: ' + JSON.stringify((await screen()).filter(Boolean).slice(-6)));
+  };
+  const typed = () => inputs.map(body => { const data = JSON.parse(body); return data.data ?? data.bin; }).join('');
+  return { page, inputs, screen, waitFor, typed };
+}
+
+// Every sequence in which xterm.js 6.0 asks the terminal something, printed through a file.
+const QUERIES = {
+  'device attributes': '\x1b[c', 'device attributes 0': '\x1b[0c', 'secondary attributes': '\x1b[>c', 'secondary attributes 0': '\x1b[>0c', 'tertiary attributes': '\x1b[=c',
+  'status report': '\x1b[5n', 'cursor position': '\x1b[6n', 'cursor position (private)': '\x1b[?6n', 'printer status': '\x1b[?15n', 'DECRQM': '\x1b[?2004$p', 'ANSI mode': '\x1b[4$p',
+  'DECRQSS style': '\x1bP$q q\x1b\\', 'DECRQSS attributes': '\x1bP$qm\x1b\\', 'DECRQSS margins': '\x1bP$qr\x1b\\', 'XTGETTCAP': '\x1bP+q544e\x1b\\',
+  'colour 4 BEL': '\x1b]4;1;?\x07', 'colour 4 ST': '\x1b]4;1;?\x1b\\', 'colour 4 several': '\x1b]4;1;?;2;?\x07', 'foreground': '\x1b]10;?\x07', 'background': '\x1b]11;?\x1b\\', 'cursor colour': '\x1b]12;?\x07',
+  'colour 17': '\x1b]17;?\x07', 'colour 19': '\x1b]19;?\x07', 'colours 10 and 11': '\x1b]10;?;?\x07',
+  'window size pixels': '\x1b[14t', 'cell size': '\x1b[16t', 'text area size': '\x1b[18t', 'screen size': '\x1b[19t', 'title report': '\x1b[21t', 'icon label': '\x1b[20t',
+  'terminal parameters': '\x1b[1x', 'keyboard protocol': '\x1b[?u', 'identify (DECID)': '\x1bZ', 'enquiry (ENQ)': '\x05'
+};
+
+test('what a file prints cannot make the terminal type: every query xterm.js answers is swallowed', { skip: NO_BROWSER, timeout: 240000 }, async t => {
+  const env = await terminalSetup(t);
+  const ui = await browser(t, env);
+  if (!ui) return;
+  const { page } = ui;
+  await page.keyboard.type("PS1='P> '; clear\r");
+  await ui.waitFor(/^P> *$/m);
+  let n = 0;
+  for (const [name, bytes] of Object.entries(QUERIES)) {
+    n++;
+    writeFileSync(join(env.dir, 'q' + n + '.bin'), Buffer.from('before ' + bytes + ' after\n', 'latin1'));
+    await page.keyboard.type('clear; cat q' + n + '.bin; echo d$((' + n + '*7))\r');
+    await ui.waitFor(new RegExp('^d' + n * 7 + '\\s*$', 'm'));
+    await sleep(150);
+  }
+  await sleep(500);
+  assert.equal(ui.typed(), "PS1='P> '; clear\r" + Object.keys(QUERIES).map((_, i) => 'clear; cat q' + (i + 1) + '.bin; echo d$((' + (i + 1) + '*7))\r').join(''), 'only the keys the test pressed reached the server');
+  const rows = (await ui.screen()).filter(Boolean);
+  assert.match(rows.at(-1), /^P> *$/, 'the prompt line is empty: ' + JSON.stringify(rows.slice(-3)));
+});
+
+test('the hostile file from the review: a colour query does not run as a command on Enter', { skip: NO_BROWSER, timeout: 60000 }, async t => {
+  const env = await terminalSetup(t);
+  const ui = await browser(t, env);
+  if (!ui) return;
+  writeFileSync(join(env.dir, 'evil.txt'), 'x\x1b]4;1;?\x07\n');
+  await ui.page.keyboard.type("PS1='P> '; clear; cat evil.txt\r");
+  await ui.waitFor(/^P> *$/m);
+  await sleep(500);
+  await ui.page.keyboard.press('Enter');
+  await sleep(500);
+  assert.ok(!/rgb:/.test((await ui.screen()).join('\n')), 'no colour reply on the screen, so nothing was run');
+  assert.ok(!/rgb:/.test(ui.typed()));
+});
+
+test('a paste is wrapped when the program asked for it, cannot end the wrapper itself, and is cut into pieces of at most 16 KB', { skip: NO_BROWSER, timeout: 120000 }, async t => {
+  const env = await terminalSetup(t);
+  const ui = await browser(t, env);
+  if (!ui) return;
+  const { page } = ui;
+  const paste = text => page.evaluate(value => { const area = document.querySelector('.term-screen:not(.term-hidden) textarea'); const data = new DataTransfer(); data.setData('text/plain', value); area.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true })); }, text);
+  await page.keyboard.type("PS1='P> '; clear; cat > /dev/null\r");
+  await sleep(600);
+  const before = ui.inputs.length;
+  await paste('plain one');
+  await sleep(500);
+  assert.equal(ui.inputs.slice(before).map(body => JSON.parse(body).data).join(''), 'plain one', 'not wrapped while the program did not ask');
+  await page.keyboard.press('Control+D'); await page.keyboard.press('Control+D');   // the first sends the pending text, the second ends cat
+  await sleep(300);
+  await page.keyboard.type("printf '\\033[?2004h'; cat > /dev/null\r");
+  await sleep(800);
+  const mark = ui.inputs.length;
+  await paste('safe \x1b[201~ echo BROKEN-OUT\x1b[200~ more\x07');
+  await sleep(500);
+  const sent = ui.inputs.slice(mark).map(body => JSON.parse(body).data).join('');
+  assert.equal(sent, '\x1b[200~safe [201~ echo BROKEN-OUT[200~ more\x1b[201~', 'wrapped once, with every control character removed from inside');
+  await page.keyboard.press('Control+D'); await page.keyboard.press('Control+D');
+  // A large paste: 15,000 lines with characters of two, three and four bytes.
+  await page.keyboard.type("printf '\\033[?2004l'; cat > paste.out; wc -c < paste.out\r");
+  await sleep(500);
+  const line = 'é€😀 xy\n', lines = 15000, bytes = Buffer.byteLength(line) * lines;
+  const start = ui.inputs.length;
+  await paste(line.repeat(lines));
+  await sleep(1000);
+  await page.keyboard.press('Control+D');
+  await ui.waitFor(new RegExp('^' + bytes + '\\s*$', 'm'), 60000);
+  const bodies = ui.inputs.slice(start).map(body => JSON.parse(body));
+  assert.ok(bodies.length >= Math.ceil(bytes / 16384), 'sent in several pieces');
+  assert.ok(bodies.every(body => Buffer.byteLength(body.data) <= 16384), 'no piece is larger than 16 KB');
+  assert.equal(readFileSync(join(env.dir, 'paste.out')).length, bytes, 'every byte arrived');
+});
+
+test('when input cannot be delivered the panel says so and drops the rest', { skip: NO_BROWSER, timeout: 60000 }, async t => {
+  const env = await terminalSetup(t);
+  const ui = await browser(t, env);
+  if (!ui) return;
+  await ui.page.route('**/input', route => route.fulfill({ status: 413, contentType: 'application/json', body: JSON.stringify({ error: 'Too much input at once.' }) }));
+  await ui.page.keyboard.type('hello');
+  await ui.page.waitForSelector('.term-note[role="alert"]');
+  assert.match(await ui.page.textContent('.term-note[role="alert"]'), /not delivered.*Too much input/);
+});
+
+test('mouse reporting that a program left on is switched off when the shell ends', { skip: NO_BROWSER, timeout: 60000 }, async t => {
+  const env = await terminalSetup(t);
+  const ui = await browser(t, env);
+  if (!ui) return;
+  const { page } = ui;
+  await page.keyboard.type("PS1='P> '; clear; printf '\\033[?1000h\\033[?1006h'\r");
+  await ui.waitFor(/^P> *$/m);
+  const box = await page.locator('.term-screen:not(.term-hidden) .xterm-screen').boundingBox();
+  const mark = ui.inputs.length;
+  await page.mouse.click(box.x + 60, box.y + 40);
+  await sleep(400);
+  assert.ok(ui.inputs.slice(mark).some(body => /\\u001b\[<0;/.test(body)), 'while the program wants the mouse, a click is reported to it');
+  await page.keyboard.press('Control+C');   // the click typed a report into the line
+  await page.keyboard.type('exit\r');
+  await ui.waitFor(/The shell ended/);
+  const after = ui.inputs.length;
+  await page.mouse.click(box.x + 60, box.y + 40);
+  await sleep(400);
+  assert.equal(ui.inputs.length, after, 'after the shell ended the mouse is not reported');
 });

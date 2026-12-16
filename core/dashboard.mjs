@@ -94,8 +94,8 @@ async function walk(root) {
 }
 
 export function createDashboard({ store, hub }) {
-  // A command a person started in the session's panel is as much in use as a running check.
-  const busy = meta => working(meta) || hub.commandRunning(meta.id);
+  // A command or a terminal a person started in the session's panel is as much in use as a running check.
+  const busy = meta => working(meta) || hub.commandRunning(meta.id) || hub.terminals.hasRunning(meta.id);
   const measuring = gate(3);
   const sizeCache = new Map();    // path -> { bytes, at }
   const inflight = new Map();     // path -> Promise<number>
@@ -293,7 +293,7 @@ export function createDashboard({ store, hub }) {
       for (const id of new Set(ids)) {
         const meta = metas.find(entry => entry.id === id);
         if (!meta) throw new HttpError(404, 'One of those sessions no longer exists.');
-        if (busy(meta)) throw new HttpError(409, '"' + meta.title + '" is still ' + (meta.status === 'running' ? 'working' : meta.status === 'waiting' ? 'waiting for you' : meta.check?.status === 'running' ? 'running its check' : 'running a command') + '. Stop it first, then discard its worktree.');
+        if (busy(meta)) throw new HttpError(409, '"' + meta.title + '" is still ' + (meta.status === 'running' ? 'working' : meta.status === 'waiting' ? 'waiting for you' : meta.check?.status === 'running' ? 'running its check' : 'running a command or a terminal') + '. Stop it first, then discard its worktree.');
         chosen.push(meta);
       }
     } else if (target === 'merged') {
