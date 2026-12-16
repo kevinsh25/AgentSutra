@@ -1,0 +1,21 @@
+/* Checks, picks and hand-offs. Colours come from the tokens in styles.css, so both themes work. */
+.chip-check { font: inherit; font-size: 12px; cursor: default; }
+button.chip-check { cursor: pointer; } button.chip-check:hover { border-color: var(--line-strong); }
+.chip-pick { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+.pick { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.column-check { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.column > footer { flex-wrap: wrap; }
+.menu button:disabled { opacity: .5; cursor: not-allowed; } .menu button:disabled:hover { background: none; }
+.menu-up { top: auto; bottom: 32px; left: 0; right: auto; }
+.check-output { margin: 8px 0 0; padding: 10px 12px; max-height: 46vh; min-height: 120px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
+  background: var(--bg); border: 1px solid var(--line); border-radius: 6px; font-size: 12px; line-height: 1.5; }
+.brief-text { font-size: 12px; line-height: 1.5; }
+.check-warn { text-align: left; justify-content: flex-start; color: var(--text); background: var(--warn-soft); border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent); }
+.check-warn .icon { color: var(--warn); margin-top: 2px; flex: none; }
+.modal footer .spacer { flex: 1; }
+.dash-project .dash-check { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.dash-project .dash-check code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.dash-card-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+@media (max-width: 760px) { .column > footer .btn, .column-check .btn { min-height: 32px; } }
+.field { display: grid; gap: 5px; font-size: 13px; font-weight: 500; } .field .select { justify-self: start; max-width: 100%; }
+.dash-member-wide { flex-wrap: wrap; width: 100%; min-width: 0; }

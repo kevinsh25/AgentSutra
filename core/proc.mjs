@@ -18,21 +18,49 @@ function forChild(file, env) {
   return { ...(env || process.env), ELECTRON_RUN_AS_NODE: '1' };
 }
 
+// Windows has no signals: ending a process leaves whatever it started, and an agent
+// installed through npm is a .cmd file that starts the real program. taskkill ends the whole tree.
+export function killTree(child, signal = 'SIGTERM') {
+  if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return;
+  const plain = () => { try { child.kill(signal); } catch { /* already gone */ } };
+  if (process.platform !== 'win32') return plain();
+  try {
+    spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
+      .once('error', plain).once('exit', code => { if (code) plain(); });
+  } catch { plain(); }
+}
+
+// Start a program without a shell. A Windows .cmd or .bat file cannot start without one,
+// so it goes through cmd with each argument quoted. Shared by agents and project checks.
+// With `group`, the program leads its own process group on Linux and macOS, so `killGroup` can end what it started.
+export function spawnProgram(command, args, { cwd, env, stdin = 'pipe', group = false }) {
+  const file = which(command, env) || command;
+  env = forChild(file, env);
+  const stdio = [stdin, 'pipe', 'pipe'];
+  const windowsShim = process.platform === 'win32' && /\.(cmd|bat)$/i.test(file);
+  return windowsShim
+    ? spawn('"' + file + '"', args.map(quoteForCmd), { cwd, env, shell: true, windowsHide: true, stdio })
+    : spawn(file, args, { cwd, env, shell: false, windowsHide: true, stdio, detached: group && process.platform !== 'win32' });
+}
+
+// End a program started with `group` and everything it started, even after the program itself has ended.
+export function killGroup(child, signal = 'SIGTERM') {
+  if (!child?.pid) return;
+  if (process.platform === 'win32') return killTree(child, signal);
+  try { process.kill(-child.pid, signal); } catch { try { child.kill(signal); } catch { /* already gone */ } }
+}
+
 // Start a child that speaks newline-delimited JSON on stdio. `onMessage`
 // receives each parsed line, `onClose` fires exactly once.
 export function spawnJsonLines(command, args, { cwd, env, onMessage, onClose, onStderr, maxLine = 32 * 1024 * 1024 }) {
-  const file = which(command, env) || command;
-  env = forChild(file, env);
-  const windowsShim = process.platform === 'win32' && /\.(cmd|bat)$/i.test(file);
-  const child = windowsShim
-    ? spawn('"' + file + '"', args.map(quoteForCmd), { cwd, env, shell: true, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
-    : spawn(file, args, { cwd, env, shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
-  let pending = '', stderr = '', closed = false, exited = null;
+  const child = spawnProgram(command, args, { cwd, env });
+  let pending = '', stderr = '', closed = false, exited = null, release;
+  const gone = new Promise(resolve => { release = resolve; });
   const finish = (code, signal, error) => {
     if (closed) return;
     closed = true;
     if (pending.trim()) deliver(pending);
-    onClose?.({ code, signal, error, stderr: stderr.trim() });
+    try { onClose?.({ code, signal, error, stderr: stderr.trim() }); } finally { release(); }
   };
   const deliver = line => {
     let message;
@@ -54,7 +82,11 @@ export function spawnJsonLines(command, args, { cwd, env, onMessage, onClose, on
   child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-4000); onStderr?.(chunk); });
   child.stdin.on('error', () => {});
   child.once('error', error => finish(null, null, error));
-  child.once('exit', (code, signal) => { exited = { code, signal }; });
+  child.once('exit', (code, signal) => {
+    exited = { code, signal };
+    // Something the child started can keep the pipes open after it has ended. Do not wait for that forever.
+    setTimeout(() => { if (!closed) { child.stdout.destroy(); child.stderr.destroy(); finish(code, signal); } }, 2000).unref?.();
+  });
   child.once('close', (code, signal) => finish(code ?? exited?.code ?? null, signal ?? exited?.signal ?? null));
   return {
     child,
@@ -65,13 +97,17 @@ export function spawnJsonLines(command, args, { cwd, env, onMessage, onClose, on
       return true;
     },
     end() { if (!child.stdin.destroyed) child.stdin.end(); },
-    // Ask politely, then insist. Used on interrupt and shutdown.
+    // Ask politely, then insist. Used on interrupt and shutdown. The promise settles once the
+    // process has gone: until then Windows will not let its working folder be removed.
     stop(grace = 1500) {
-      if (closed) return;
+      if (closed) return gone;
       try { child.stdin.end(); } catch { /* already closed */ }
-      child.kill('SIGTERM');
-      const timer = setTimeout(() => { if (!closed) child.kill('SIGKILL'); }, grace);
-      timer.unref?.();
+      killTree(child);
+      if (process.platform !== 'win32') {
+        const timer = setTimeout(() => { if (!closed) child.kill('SIGKILL'); }, grace);
+        timer.unref?.();
+      }
+      return gone;
     }
   };
 }
@@ -82,7 +118,8 @@ function quoteForCmd(arg) {
 }
 
 // Run a short command and collect its output. Never throws.
-export function run(command, args, { cwd, env, timeout = 15000, input, maxBuffer = 16 * 1024 * 1024 } = {}) {
+// With `binary`, stdout is returned as a Buffer, for output that must keep its exact bytes.
+export function run(command, args, { cwd, env, timeout = 15000, input, maxBuffer = 16 * 1024 * 1024, binary = false } = {}) {
   return new Promise(resolve => {
     let child;
     try {
@@ -90,20 +127,21 @@ export function run(command, args, { cwd, env, timeout = 15000, input, maxBuffer
     } catch (error) {
       return resolve({ code: null, stdout: '', stderr: String(error.message), error });
     }
-    let stdout = '', stderr = '', size = 0, settled = false;
+    let stdout = binary ? [] : '', stderr = '', size = 0, settled = false;
+    const text = () => binary ? Buffer.concat(stdout) : stdout;
     const done = result => { if (!settled) { settled = true; clearTimeout(timer); resolve(result); } };
-    const timer = setTimeout(() => { child.kill('SIGKILL'); done({ code: null, stdout, stderr: stderr || 'timed out', timedOut: true }); }, timeout);
-    child.stdout.setEncoding('utf8');
+    const timer = setTimeout(() => { child.kill('SIGKILL'); done({ code: null, stdout: text(), stderr: stderr || 'timed out', timedOut: true }); }, timeout);
+    if (!binary) child.stdout.setEncoding('utf8');
     child.stderr.setEncoding('utf8');
     child.stdout.on('data', chunk => {
       size += chunk.length;
-      if (size > maxBuffer) { child.kill('SIGKILL'); return done({ code: null, stdout, stderr: 'output too large', truncated: true }); }
-      stdout += chunk;
+      if (size > maxBuffer) { child.kill('SIGKILL'); return done({ code: null, stdout: text(), stderr: 'output too large', truncated: true }); }
+      if (binary) stdout.push(chunk); else stdout += chunk;
     });
     child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-16000); });
     child.stdin.on('error', () => {});
-    child.once('error', error => done({ code: null, stdout, stderr: String(error.message), error }));
-    child.once('close', code => done({ code, stdout, stderr }));
+    child.once('error', error => done({ code: null, stdout: text(), stderr: String(error.message), error }));
+    child.once('close', code => done({ code, stdout: text(), stderr }));
     if (input !== undefined) child.stdin.write(input);
     child.stdin.end();
   });

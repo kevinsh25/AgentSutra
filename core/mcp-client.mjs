@@ -54,7 +54,7 @@ export async function connectMcp(server, { timeout = 15000 } = {}) {
         const text = (result?.content || []).map(part => part?.type === 'text' ? part.text : '[' + (part?.type || 'content') + ']').join('\n');
         return { text: text || JSON.stringify(result?.structuredContent ?? result ?? null), isError: !!result?.isError };
       },
-      close() { proc.stop(500); }
+      close() { return proc.stop(500); }
     };
   } catch (error) {
     proc.stop(200);

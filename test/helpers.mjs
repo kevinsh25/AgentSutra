@@ -12,9 +12,25 @@ const { startServer } = await import('../core/server.mjs');
 export const demoAgent = fileURLToPath(new URL('../examples/demo-agent.mjs', import.meta.url));
 export const launcher = fileURLToPath(new URL('../agentsutra.mjs', import.meta.url));
 
+// Clean-up steps run last-added first, like deferred calls: the app closes and its agents leave
+// before the folders they were using are removed. Windows refuses to delete a folder a process is in.
+const steps = new WeakMap();
+export function cleanup(t, step) {
+  if (!steps.has(t)) {
+    const list = [];
+    steps.set(t, list);
+    t.after(async () => {
+      let first;
+      for (const run of list.reverse()) { try { await run(); } catch (error) { first ??= error; } }
+      if (first) throw first;
+    });
+  }
+  steps.get(t).push(step);
+}
+
 export function tempDir(t, prefix = 'sutra-test-') {
   const dir = mkdtempSync(join(tmpdir(), prefix));
-  t.after(() => rmSync(dir, { force: true, recursive: true, maxRetries: 5 }));
+  cleanup(t, () => rmSync(dir, { force: true, recursive: true, maxRetries: 10, retryDelay: 100 }));
   return dir;
 }
 
@@ -29,6 +45,7 @@ export function tempRepo(t) {
   git(dir, 'config', 'user.name', 'Test');
   git(dir, 'config', 'user.email', 'test@example.invalid');
   git(dir, 'config', 'commit.gpgsign', 'false');
+  git(dir, 'config', 'core.autocrlf', 'false');   // Git for Windows rewrites line endings by default
   writeFileSync(join(dir, 'README.md'), '# test\n');
   git(dir, 'add', '.');
   git(dir, 'commit', '-qm', 'init');
@@ -39,7 +56,7 @@ export function tempRepo(t) {
 export async function startApp(t, options = {}) {
   const home = tempDir(t, 'sutra-home-');
   const app = await startServer({ port: 0, home, demo: true, ...options });
-  t.after(() => app.close());
+  cleanup(t, () => app.close());
   const base = 'http://127.0.0.1:' + app.port;
   const cookie = 'agentsutra_session=' + app.token;
   const raw = (method, path, body, headers = {}) => fetch(base + path, {

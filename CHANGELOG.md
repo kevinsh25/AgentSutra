@@ -16,18 +16,29 @@ AgentSutra becomes an app for running coding agents, not only a manager for thei
 - Model connections under **Models**: a catalogue of about fifty services (model makers, gateways, hosted open models, cloud platforms, Chinese services and local servers), each usable with your own key as its own agent. Keys can be saved in `secrets.json` with owner-only permissions or read from an environment variable.
 - A project dashboard: sessions grouped by what is running, what needs approval and what is ready to review, with the disk space each worktree uses and cleanup for merged worktrees and leftover folders.
 - A desktop app (`desktop/`, Electron) with a tray item, an approval badge, single-instance handling and unsigned installers for macOS, Windows and Linux built by a manual workflow.
+- Desktop: **Check for Updates…** compares the running version with the latest GitHub release and offers its release page. It makes no request unless asked; an opt-in setting checks once a day at start-up. Nothing is installed automatically.
+- Desktop: the build workflow and config sign and notarise when the standard electron-builder secrets are added, and build unsigned as before when they are not. This path is untested until real certificates exist.
 - An installable web app manifest, and opt-in notifications when a session needs approval or finishes in the background.
+- Project checks: set one program with fixed arguments per project and the app runs it in each candidate's worktree, by hand or, if you turn that on, automatically after a clean turn, and shows passed, failed or stopped with the output. It runs a program on your computer without a sandbox; see [the guide](docs/compare.md).
+- Picking one candidate in a comparison, as a saved preference that applies nothing.
+- Hand-off: a new session in a new worktree at the original base commit with a candidate's whole change applied and left uncommitted, for the same or another agent.
+- Patch download and a review brief with a SHA-256 digest of the patch bytes, which leaves out the prompt, file names and transcript.
 - An offline demo agent (`--demo`) and an offline test suite covering the server, the agent drivers and the built-in agent.
 
 ### Changed
 
 - `package.json` names the project and its `start`, `demo` and `test` scripts. There are still no dependencies.
-- The MCP manifest commands are unchanged. The Studio task board from 1.2.0-beta.1 is still started with `agentsutra studio` and is separate from the app.
+- The MCP manifest commands are unchanged. The Studio task board from 1.2.0-beta.1 is still started with `agentsutra studio` and is separate from the app, which now has its checks, picks, hand-offs and review briefs.
 - In the desktop app, exported MCP settings tell the launcher to run as Node, for all ten export targets.
+
+### Fixed
+
+- On Windows, deleting or discarding a session whose agent had just been stopped could leave its worktree folder behind, because the agent's process was still using it. Stopping an agent now ends everything it started, and the app waits for it to go before removing the folder. The app's tests pass on Windows and are required in CI.
+- The desktop package left out `login-path.mjs`, which `main.mjs` imports, so a packaged app could not start.
 
 ### Known limitations
 
-No model service in the catalogue has been called live. The desktop installers are unsigned, and only the Linux builds have been run. Only Claude Code has been run end to end against the real tool. Codex and the built-in agent are tested against stand-ins, and the other presets are untested. See the README for the full list.
+No model service in the catalogue has been called live. The desktop installers are unsigned until signing secrets are added, and only the Linux build has been started; the macOS and Windows installers build in CI. Only Claude Code has been run end to end against the real tool. Codex and the built-in agent are tested against stand-ins, and the other presets are untested. See the README for the full list.
 
 ## [1.2.0-beta.1](releases/v1.2.0-beta.1.md) — 2026-12-14
 

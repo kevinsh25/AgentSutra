@@ -117,7 +117,7 @@ npm start          # run it
 npm run dist       # build an installer for the system you are on
 ```
 
-Installers are built for macOS (`.dmg`), Windows (`.exe`) and Linux (`.AppImage`, `.deb`). They are **not code signed**, so macOS and Windows warn before the first launch. [The desktop guide](docs/desktop.md) explains what you will see and how to run from source instead. Only the Linux builds have been run so far.
+Installers are built for macOS (`.dmg`), Windows (`.exe`) and Linux (`.AppImage`, `.deb`). They are **not code signed**, so macOS and Windows warn before the first launch. [The desktop guide](docs/desktop.md) explains what you will see and how to run from source instead. All three are built by a workflow on GitHub; only the Linux build has been started and tested.
 
 The web app can also be installed from the browser as a standalone window (Chrome and Edge: *Install AgentSutra* in the address bar). It still needs `agentsutra ui` running.
 
@@ -130,7 +130,7 @@ node agentsutra.mjs studio --demo                       # two scripted fixes for
 node agentsutra.mjs studio /path/to/project --parallel 2
 ```
 
-Studio and the app are separate for now: they do not share sessions, and the app has no review briefs or per-candidate checks yet. Use the app for interactive sessions with approvals, and Studio for comparing finished patches. See [the Studio guide](docs/studio.md) and [the design notes](docs/field-notes.md).
+The app now has the same four things: a project check that runs on each candidate, a pick, hand-off to another agent, and a downloadable patch with a review brief. See [checks, picks and hand-offs](docs/compare.md). Studio and the app still do not share sessions, and Studio stays available as `agentsutra studio` for now. See [the Studio guide](docs/studio.md) and [the design notes](docs/field-notes.md).
 
 ## Trust and safety
 
@@ -160,19 +160,19 @@ See the [client guide](CLIENT_INSTALLATION_GUIDE.md) for manifest details. The a
 
 ## Known limits
 
-- The app has been developed and tested on Linux. macOS runs the same test suite in CI. Windows runs it without blocking, and has not been used by hand yet.
+- The app is developed on Linux. macOS and Windows run the same test suite in CI and must pass. Nobody has used the app by hand on Windows yet.
 - No model service in the catalogue has been called live. Addresses and model names are taken from documentation, and a model that cannot call tools can answer but not edit files.
 - Automations run only while the app is running. A run that was due while it was closed is skipped.
 - A worktree starts from the last commit, so uncommitted changes in your project are not visible to the session. The app tells you when that applies.
 - Codex cannot ask for approval when driven this way, so *Ask first* and *Auto-edit* both mean "write inside the workspace".
-- The desktop installers are unsigned and do not update themselves. The macOS and Windows builds have not been run yet. There is no phone app.
+- The desktop installers are unsigned and do not update themselves. The macOS and Windows installers build, but have not been started yet. There is no phone app.
 - Run either the desktop app or `agentsutra ui` on one data folder, not both at once.
 - The earlier [Go backend](mcp_orchestrator) and [macOS app](mcp_orchestrator_ui) for the MCP catalogue remain in the repository as separate, experimental components.
 
 ## Project
 
 - [Roadmap](ROADMAP.md) and [release notes](CHANGELOG.md)
-- Guides: [dashboard](docs/dashboard.md), [models and keys](docs/models.md), [desktop app](docs/desktop.md) and [Studio](docs/studio.md)
+- Guides: [checks, picks and hand-offs](docs/compare.md), [dashboard](docs/dashboard.md), [models and keys](docs/models.md), [desktop app](docs/desktop.md) and [Studio](docs/studio.md)
 - [Contributing](CONTRIBUTING.md): the whole test suite runs offline with `npm test`
 - [Third-party notices](THIRD_PARTY_NOTICES.md) for the two small libraries bundled with the web interface
 

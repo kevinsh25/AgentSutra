@@ -1,5 +1,6 @@
 import { html, useCallback, useEffect, useMemo, useRef, useState } from '/vendor/preact-htm.mjs';
 import { api, attempt, toast, useStore } from '/store.mjs';
+import { CheckChip, CheckSettings, PickedChip, commandLine } from '/views/candidate.mjs';
 import { Button, Confirm, Empty, Icon, ProviderMark, StatusDot, ago } from '/ui.mjs';
 
 const BUCKETS = [
@@ -91,7 +92,7 @@ function buildCards(sessions, data) {
     const bucket = session.status === 'running' ? 'working' : session.status === 'waiting' ? 'needs-you'
       : old && old.bucket !== 'working' && old.bucket !== 'needs-you' ? old.bucket : session.status === 'error' ? 'failed' : 'done';
     return { id: session.id, title: session.title, projectId: session.projectId, provider: session.provider, status: session.status,
-      groupId: session.groupId || null, updatedAt: session.updatedAt, bucket, worktree: old?.worktree || null, pending: old?.pending || null,
+      groupId: session.groupId || null, updatedAt: session.updatedAt, bucket, worktree: old?.worktree || null, pending: old?.pending || null, check: session.check || null, picked: !!session.picked,
       error: session.lastError || '' };
   });
 }
@@ -141,6 +142,7 @@ function Card({ card, projects, providers }) {
       <span class="dash-trunc">${project?.name || 'Unknown project'}</span>
       <span class="dash-time">${since(card.updatedAt)}</span>
     </span>
+    ${card.bucket === 'review' && html`<span class="dash-card-chips"><${CheckChip} session=${card} /><${PickedChip} session=${card} /></span>`}
     ${(summary || card.worktree?.merged) && html`<span class="dash-card-meta">
       ${card.worktree.merged && html`<span class="chip chip-ok">merged</span>`}
       ${summary && html`<span class="muted small dash-trunc">${summary}</span>`}<${DiffStat} worktree=${card.worktree} />
@@ -155,9 +157,10 @@ function GroupCard({ entry, projects, providers }) {
   return html`<a class=${'dash-card dash-group dash-' + entry.bucket} href=${'#/g/' + entry.group}>
     <span class="dash-card-title"><${Icon} name="columns" size=${14} /> ${first.title}</span>
     <span class="dash-card-meta"><span class="muted small">Comparison of ${plural(entry.members.length, 'agent')}</span></span>
-    <span class="dash-members">${entry.members.map(member => html`<span class="dash-member" key=${member.id} title=${(providers.get(member.provider)?.label || member.provider) + ': ' + bucketLabel(member.bucket)}>
+    <span class="dash-members">${entry.members.map(member => html`<span class=${'dash-member' + (member.bucket === 'review' ? ' dash-member-wide' : '')} key=${member.id} title=${(providers.get(member.provider)?.label || member.provider) + ': ' + bucketLabel(member.bucket)}>
       <${ProviderMark} id=${member.provider} label=${providers.get(member.provider)?.label} size=${16} /><${StatusDot} status=${member.status} />
-      <span class="small muted">${bucketLabel(member.bucket)}</span></span>`)}</span>
+      <span class="small muted">${bucketLabel(member.bucket)}</span>
+      ${member.bucket === 'review' && html`<${CheckChip} session=${member} /><${PickedChip} session=${member} />`}</span>`)}</span>
     <span class="dash-card-meta"><span class="dash-trunc">${project?.name || 'Unknown project'}</span><span class="dash-time">${since(entry.updatedAt)}</span></span>
   </a>`;
 }
@@ -227,6 +230,7 @@ export function DashboardView() {
   const [sort, setSort] = useState({ key: 'size', dir: 'desc' });
   const [confirm, setConfirm] = useState(null);
   const [flash, setFlash] = useState('');
+  const [checking, setChecking] = useState(null);
   const [, tick] = useState(0);
   useEffect(() => { const timer = setInterval(() => tick(n => n + 1), 60000); return () => clearInterval(timer); }, []);
 
@@ -339,7 +343,10 @@ export function DashboardView() {
       <div class="dash-plist">${data.projects.map(project => html`<div key=${project.id} class="dash-project">
         <strong class="dash-trunc" title=${project.path}>${project.name}</strong>
         <span class="small muted">${project.missing ? 'folder missing' : !project.git ? 'not a Git repository' : html`<code>${project.branch || 'no commits yet'}</code> · ${project.dirty ? plural(project.dirty, 'uncommitted change') : 'clean'}`}</span>
-        <span class="small muted">${plural(Object.values(project.sessions).reduce((a, b) => a + b, 0), 'session')}</span></div>`)}</div></section>`}
+        <span class="small muted">${plural(Object.values(project.sessions).reduce((a, b) => a + b, 0), 'session')}</span>
+        <span class="dash-check small">${projects.get(project.id)?.check ? html`<code class="muted" title=${commandLine(projects.get(project.id).check)}>${commandLine(projects.get(project.id).check)}</code>` : html`<span class="muted">No check</span>`}
+          <button class="btn btn-sm" onClick=${() => setChecking(project.id)}>${projects.get(project.id)?.check ? 'Edit check…' : 'Set a check…'}</button></span></div>`)}</div></section>`}
+    ${checking && projects.get(checking) && html`<${CheckSettings} project=${projects.get(checking)} onClose=${() => setChecking(null)} />`}
     ${confirm && html`<${Confirm} title=${confirm.title} body=${confirm.body} action=${confirm.action} danger onConfirm=${confirm.run} onClose=${() => setConfirm(null)} />`}
   </div></main>`;
 }

@@ -235,7 +235,7 @@ export function openAcp(ctx, definition) {
     },
     setMode(mode) { if (sessionId) applyMode(mode); },
     setModel(model) { if (sessionId && model) applyModel(model); },
-    close() { closing = true; proc?.stop(); }
+    close() { closing = true; return proc?.stop(); }
   };
 }
 

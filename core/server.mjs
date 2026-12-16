@@ -9,6 +9,7 @@ import { branches, repoInfo } from './git.mjs';
 import { createHub } from './hub.mjs';
 import { enabledServers, probeAll, readManifest, writeManifest } from './mcp.mjs';
 import { createProviders } from './providers/index.mjs';
+import { compareRoutes } from './routes/compare.mjs';
 import { dashboardRoutes } from './routes/dashboard.mjs';
 import { modelRoutes } from './routes/models.mjs';
 import { createScheduler } from './scheduler.mjs';
@@ -153,8 +154,12 @@ export async function startServer({ port = 4517, host = '127.0.0.1', home, demo 
     const id = parts[1], sub = parts[3];
 
     // Feature areas keep their routes in their own modules.
-    for (const handle of [dashboardRoutes, modelRoutes]) {
+    for (const handle of [dashboardRoutes, modelRoutes, compareRoutes]) {
       const answer = await handle({ route, method, parts, id, sub, body, url, store, hub, providers, scheduler });
+      if (answer?.bytes) {   // a file download
+        response.writeHead(answer.status || 200, { ...answer.headers, 'cache-control': 'no-store', 'content-length': answer.bytes.length });
+        return response.end(answer.bytes);
+      }
       if (answer !== undefined) return json(response, answer.status || 200, answer.body);
     }
 
@@ -283,11 +288,13 @@ export async function startServer({ port = 4517, host = '127.0.0.1', home, demo 
     async close() {
       clearInterval(beat);
       scheduler.stop();
-      hub.shutdown();
+      const agentsGone = hub.shutdown();
       store.flush();
       for (const stream of streams) stream.end();
       server.closeAllConnections?.();
       await new Promise(done => server.close(done));
+      await agentsGone;
+      store.flush();
     }
   };
 }
