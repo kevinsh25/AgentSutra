@@ -132,6 +132,7 @@ export async function startServer({ port = 4517, host = '127.0.0.1', home, demo 
         const entry = {};
         if (typeof value.command === 'string' && value.command.trim()) entry.command = value.command.trim().slice(0, 500);
         if (typeof value.enabled === 'boolean') entry.enabled = value.enabled;
+        if (typeof value.appServer === 'boolean') entry.appServer = value.appServer;
         if (Array.isArray(value.args)) entry.args = value.args.filter(arg => typeof arg === 'string').slice(0, 40);
         settings.agents[id] = { ...settings.agents[id], ...entry };
         if (value.command === '') delete settings.agents[id].command;
