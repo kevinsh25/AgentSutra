@@ -39,7 +39,7 @@ The agent command line tools (`claude`, `codex`, `gemini` and the others) are no
 - The tray or menu-bar item shows how many sessions are working and how many need approval, and has Show, New session and Quit. The count that needs approval is also the Dock badge on macOS.
 - A second launch focuses the running window.
 - Cmd/Ctrl+N starts a new session. Links to other sites open in your default browser and never inside the app.
-- Help, Check for updates opens the releases page. There is no automatic update.
+- **Check for Updates…** (in the app menu on macOS, under Help elsewhere) tells you whether a newer release exists. Nothing is downloaded or installed for you; see [Updates](#updates).
 
 ### Notifications
 

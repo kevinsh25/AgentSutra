@@ -250,7 +250,7 @@ async function stopBackend() {
   if (closed) return;
   closed = true;
   clearTimeout(refreshTimer);
-  await Promise.race([backend?.close().catch(() => {}), new Promise(done => setTimeout(done, 3500))]);
+  await Promise.race([backend?.close().catch(() => {}), new Promise(done => setTimeout(done, 4500))]);
 }
 
 // Every way of quitting ends here: stop agents and flush state, then leave. app.quit() is

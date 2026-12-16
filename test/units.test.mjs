@@ -11,7 +11,7 @@ import { enabledServers, forAcp, forClaude, forCodex, readManifest } from '../co
 import { nextRun } from '../core/scheduler.mjs';
 import { TOOLS, createToolbox, validateInput } from '../core/sutra/tools.mjs';
 import { sseEvents } from '../core/sse.mjs';
-import { git, launcher, startApp, tempDir, tempRepo } from './helpers.mjs';
+import { cleanup, git, launcher, startApp, tempDir, tempRepo } from './helpers.mjs';
 
 // The browser modules import each other by site-absolute paths ("/ui.mjs").
 // Point those at the web folder so the pure parts can be tested in Node.
@@ -226,6 +226,25 @@ test('stopping a child process settles once it and what it started have gone', a
     assert.equal(alive(pids.inner), false, 'what the child started has gone too');
   } else if (alive(pids.inner)) process.kill(pids.inner, 'SIGKILL');
   assert.equal(await pids.proc.stop(), undefined, 'stopping again is harmless');
+});
+
+test('stopping a child does not wait for something else that kept its output open', async t => {
+  const dir = tempDir(t);
+  // The inner process inherits the child's output and outlives it.
+  const script = join(dir, 'parent.mjs');
+  writeFileSync(script, [
+    "import { spawn } from 'node:child_process';",
+    "const inner = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], { stdio: 'inherit', detached: true });",
+    "console.log(JSON.stringify({ inner: inner.pid }));",
+    "setInterval(() => {}, 1000);"
+  ].join('\n'));
+  const started = await new Promise(resolve => {
+    const proc = spawnJsonLines(process.execPath, [script], { cwd: dir, onMessage: message => resolve({ ...message, proc }) });
+  });
+  cleanup(t, () => { try { process.kill(started.inner, 'SIGKILL'); } catch { /* Windows ended it with the tree */ } });
+  const began = Date.now();
+  await started.proc.stop();
+  assert.ok(Date.now() - began < 8000, 'settled in ' + (Date.now() - began) + ' ms, well before the inner process ends');
 });
 
 test('every agent gets the MCP servers through the launcher, without secret values in its settings', t => {
