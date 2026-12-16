@@ -43,24 +43,20 @@ These were on this page and are now in the app. Each has limits, listed in its g
 
 ## What we still lack
 
-We compared the app again with T3 Code, Hermes Agent, Agent Orchestrator, their forks and the tools around them (Orca, Emdash, Paseo, Agent Deck, Vibe Kanban, Claude Squad, Crystal). This is what they have and AgentSutra does not, in the order we think it matters.
+In December 2026 we compared the app again with T3 Code, Hermes Agent, Agent Orchestrator, their forks and the tools around them (Orca, Emdash, Paseo, Agent Deck, Vibe Kanban, Claude Squad, Crystal), and listed ten things they had and AgentSutra did not. Nine are now in the app and listed above under *Done in version 2*: pull requests from the app, a setup step and project actions, checkpoints, team runs, a terminal and file view, triggers, issue intake, packaging and self-updating signed builds, an optional container sandbox, session import, steering, keychain storage, a command palette and dictation. What is left of that list:
 
-1. **Closing the pull request loop.** Others create and merge pull requests from the app and feed failing CI and new review comments back to the agent by themselves. AgentSutra publishes the branch, leaves creating the pull request to you, and sends checks and comments to the agent only when you click. Next: create the pull request from the app with your confirmation, and offer to watch a pull request and tell you when something needs the agent. Review comments are other people's text, so they will keep going through you.
-2. **A setup step for new worktrees, and project actions.** A fresh worktree has no installed dependencies and no `.env`. Others run a setup script and keep named actions such as "test" and "dev server" per project.
-3. **Checkpoints.** A snapshot of the worktree before each turn, so one turn can be undone without discarding the session.
-4. **Agents starting agents.** Agent Orchestrator splits a task between workers. AgentSutra could offer its sessions to an agent as MCP tools, so one agent can start, watch and compare others.
-5. **A terminal and a file view per session.** The commands panel runs one command at a time with no input. A real terminal needs a pseudo-terminal, which needs a native module, so it belongs in the desktop app first.
-6. **Triggers besides the clock.** Webhooks, a new issue, a failed check. Schedules exist; other triggers do not.
-7. **Issue intake.** Start a session from a GitHub, Linear or Jira issue and link the result back.
-8. **Signed builds, updates that install themselves, and `npx`, Homebrew and winget.** The pieces that need the owner's accounts and certificates.
-9. **An optional sandbox.** Run an agent in a container or a remote machine, as Hermes Agent does with Docker, SSH, Modal and Daytona.
-10. **Smaller things.** Import existing Claude Code and Codex sessions, steer an agent while it works, keep keys in the system keychain, a command palette, voice input, and a planning board with dependencies between tasks.
+1. **Publishing and certificates.** The npm package, the Homebrew formula, the winget manifest, signing and notarising are prepared and wait for the owner's accounts.
+2. **Running external agents in a container, and remote sandboxes.** The sandbox covers the commands the app runs, not Claude Code or Codex themselves. SSH, Modal and Daytona are not planned.
+3. **A terminal on Windows**, which needs a native module.
+4. **Linking a session's result back to its issue**, and a planning board with dependencies between tasks beyond what a team's page shows.
+5. **Native phone apps.** T3 Code has iOS and Android apps. AgentSutra has the paired web view and no plan for native apps.
+6. **Verifying the new features against the real thing.** Real GitHub, Linear and Jira accounts, real keychains, Podman, a signed build, a real Codex, and macOS and Windows for everything added in this round.
 
 Some differences are deliberate. AgentSutra has no telemetry, no account, no relay server and no hosted agents, and its forks of other tools show that people remove those when they are there. It has no plugin API, built-in browser or chat gateways. A hand-off passes a patch, not a transcript.
 
 ### A second look, December 2026
 
-The ten items above are being built. We looked again, this time also at Paradev (formerly Superset), Sculptor, Opcode, Happy, Omnara, CCManager, Nimbalyst (formerly Crystal), Zed's agent panel and the hosted agents (Codex, Claude Code on the web, Cursor, Copilot, Jules, Devin). Most of this comes from their READMEs; Conductor's site and the Codex app documentation could not be reached, and the hosted agents are described from search results or memory. This is what would still be missing, in the order we think people would miss it.
+While those were being built we looked again, this time also at Paradev (formerly Superset), Sculptor, Opcode, Happy, Omnara, CCManager, Nimbalyst (formerly Crystal), Zed's agent panel and the hosted agents (Codex, Claude Code on the web, Cursor, Copilot, Jules, Devin). Most of this comes from their READMEs; Conductor's site and the Codex app documentation could not be reached, and the hosted agents are described from search results or memory. This is what would still be missing, in the order we think people would miss it.
 
 1. **A live preview of the worktree's app.** Each workspace gets its own dev-server port, the running app shows in a pane, and you can click an element to send it to the agent. Vibe Kanban, Paradev, Orca and Paseo have this. A preview pane is not a general browser, so the "no built-in browser" line below needs another look.
 2. **The rest of the Git lifecycle.** Rebasing a worktree onto its base branch, handing merge conflicts to the agent, a drafted commit message and pull request text, stacked pull requests, reverting.
@@ -84,7 +80,7 @@ What we will still not copy: hosted relays and accounts, paid tiers and cloud wo
 
 - **Verify every preset.** Run full sessions with a signed-in Codex, Gemini CLI, opencode, Goose and Hermes, and with live keys for the main model services. Record the versions and fix what differs from the stand-ins. Run the benchmark kit with real agents, with repeats, and publish the raw results.
 - **Try remote access and the background service for real.** A phone through Tailscale and Cloudflare Tunnel, and the service on macOS, Windows and a Linux desktop.
-- **Items 1 to 3 above.**
+- **Verify what was added in December 2026** against real services and on macOS and Windows (item 6 above), then the first items of the second look below it.
 - **Signed desktop builds.** In place: the workflow and the electron-builder config sign the Windows installer and sign and notarise the macOS app when the signing secrets exist ([the secret names](docs/desktop.md#signing-and-notarising)), and the app has a **Check for Updates…** item that tells you when a newer release exists. Still needed: the owner's Apple Developer ID and a Windows code-signing certificate, a first signed build to verify, and then updates that install from within the app.
 - **Windows.** The test suite passes on Windows and is required in CI. Still to do: use the app by hand there, with agents installed through npm.
 - **One product, not two.** Decide what, if anything, is left that only Studio does, then retire the separate page. [The fork review and benchmark plan](docs/field-notes.md) explains why its features matter.
