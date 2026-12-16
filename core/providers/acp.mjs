@@ -1,8 +1,8 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, resolve, sep } from 'node:path';
 import { forAcp } from '../mcp.mjs';
 import { agentEnv, spawnJsonLines } from '../proc.mjs';
-import { VERSION, clip, newId } from '../util.mjs';
+import { VERSION, clip, newId, relativeIn, shortPath } from '../util.mjs';
 
 const KINDS = { read: 'read', edit: 'edit', delete: 'edit', move: 'edit', search: 'search', execute: 'bash', think: 'other', fetch: 'web', other: 'other' };
 const STATUS = { pending: 'pending', in_progress: 'running', completed: 'ok', failed: 'error' };
@@ -20,7 +20,7 @@ export function openAcp(ctx, definition) {
   const waiting = new Map();
   const tools = new Map();
   const run = newId();              // keeps item ids unique when a session is reopened
-  const inside = path => { const rel = relative(cwd, path); return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel)); };
+  const inside = path => relativeIn(cwd, path) !== null;
 
   function call(method, params) {
     return new Promise((resolveCall, reject) => {
@@ -152,7 +152,7 @@ export function openAcp(ctx, definition) {
   function diffsOf(content) {
     if (!Array.isArray(content)) return undefined;
     const diffs = content.filter(part => part?.type === 'diff').map(part => ({
-      path: relative(cwd, part.path || '') || part.path, oldText: clip(part.oldText || '', 60000), newText: clip(part.newText || '', 60000)
+      path: shortPath(cwd, part.path), oldText: clip(part.oldText || '', 60000), newText: clip(part.newText || '', 60000)
     }));
     return diffs.length ? diffs : undefined;
   }
@@ -178,7 +178,7 @@ export function openAcp(ctx, definition) {
     if (output !== undefined) item.output = output;
     else if (call.rawOutput !== undefined && fromPermission === false) item.output = typeof call.rawOutput === 'string' ? call.rawOutput : JSON.stringify(call.rawOutput, null, 2);
     if (Array.isArray(call.locations) && call.locations[0]?.path) {
-      const where = relative(cwd, call.locations[0].path) || call.locations[0].path;
+      const where = shortPath(cwd, call.locations[0].path);
       if (!item.title.includes(where)) item.detail = where;
     }
     next.seen = true;

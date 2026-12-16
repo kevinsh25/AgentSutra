@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
-import { accessSync, constants, mkdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
-import { delimiter, dirname, extname, isAbsolute, join, resolve } from 'node:path';
+import { accessSync, constants, mkdirSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { delimiter, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 
 export const VERSION = '2.0.0-alpha.1';
 
@@ -60,3 +60,29 @@ export function titleFrom(text, max = 64) {
 export class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
+
+// A session folder can be reached through a link (/var on macOS, short names on
+// Windows) while agents report real paths. Both spellings of the folder count.
+const reals = new Map();
+function spellings(folder) {
+  if (!reals.has(folder)) {
+    let real = folder;
+    try { real = realpathSync.native(folder); } catch { /* not on disk: only the given spelling */ }
+    if (reals.size > 500) reals.clear();
+    reals.set(folder, real);
+  }
+  return new Set([folder, reals.get(folder)]);
+}
+
+// The path relative to the folder, or null when it lies outside. '' is the folder itself.
+export function relativeIn(folder, path) {
+  if (typeof path !== 'string' || !path || !folder) return null;
+  for (const base of spellings(folder)) {
+    const rel = relative(base, path);
+    if (!rel.startsWith('..') && !isAbsolute(rel)) return rel;
+  }
+  return null;
+}
+
+// How a path an agent reports is shown: relative to the session folder when it is inside.
+export const shortPath = (folder, path) => (typeof path === 'string' ? relativeIn(folder, path) || path : '');

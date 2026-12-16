@@ -1,15 +1,10 @@
-import { relative } from 'node:path';
 import { forClaude } from '../mcp.mjs';
 import { agentEnv, spawnJsonLines } from '../proc.mjs';
-import { clip, newId } from '../util.mjs';
+import { clip, newId, shortPath } from '../util.mjs';
 
 const MODES = { ask: 'default', 'auto-edit': 'acceptEdits', plan: 'plan', full: 'bypassPermissions' };
 
-const short = (cwd, path) => {
-  if (typeof path !== 'string') return '';
-  const rel = relative(cwd, path);
-  return rel && !rel.startsWith('..') ? rel : path;
-};
+const short = shortPath;
 
 // Turn a Claude Code tool call into the fields the transcript shows.
 export function describeTool(name, input = {}, cwd = '') {

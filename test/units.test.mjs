@@ -250,3 +250,23 @@ test('`agentsutra ui` starts, prints a private link and stops cleanly', async t 
     assert.equal(await Promise.race([exited, new Promise(resolve => setTimeout(() => resolve('timeout'), 8000))]), 0);
   }
 });
+
+test('a path inside a session folder is recognised through either spelling of the folder', async t => {
+  const { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { relativeIn, shortPath } = await import('../core/util.mjs');
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'sutra-paths-')));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const real = join(base, 'real'), link = join(base, 'link');
+  mkdirSync(join(real, 'src'), { recursive: true });
+  try { symlinkSync(real, link, 'junction'); } catch { return t.skip('this system cannot create a link'); }
+  // The agent reports the real path; the session was opened through the link.
+  assert.equal(shortPath(link, join(real, 'src', 'a.js')), join('src', 'a.js'));
+  assert.equal(shortPath(link, join(link, 'src', 'a.js')), join('src', 'a.js'));
+  assert.equal(relativeIn(link, real), '');
+  assert.equal(relativeIn(link, join(base, 'elsewhere.txt')), null);
+  assert.equal(relativeIn(link, join(real, '..', 'elsewhere.txt')), null);
+  assert.equal(shortPath(link, join(base, 'elsewhere.txt')), join(base, 'elsewhere.txt'));
+  assert.equal(shortPath(link, undefined), '');
+});
