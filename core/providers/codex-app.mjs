@@ -18,6 +18,10 @@ const POLICY = {
 };
 
 const unsupported = message => Object.assign(new Error(message), { unsupported: true });
+const stopped = () => Object.assign(new Error('Stopped.'), { stopped: true });
+
+// How long the handshake (start, initialize, thread) may take before the app-server counts as unusable. Tests shorten it.
+export const timing = { handshakeMs: 30000 };
 
 // A patch item carries each change as a unified diff (or, for an added or deleted file, the whole text).
 export function changeDiffs(changes, cwd = '') {
@@ -43,12 +47,13 @@ export function changeDiffs(changes, cwd = '') {
 export function openCodexAppServer(ctx, definition) {
   const { emit, cwd } = ctx;
   let proc = null, nextId = 0, ready = null, threadId = null, turn = null, closing = false, launched = null, secret = '', model = '';
+  let connecting = false, aborted = false;   // the handshake is under way / Stop or close arrived during it
   const waiting = new Map();
   const items = new Map();          // item id -> the item as last reported
   const streamed = new Set();       // items whose text arrived as deltas
   const output = new Map();         // command item id -> output so far
   const emitted = new Map();        // command item id -> when its output was last shown
-  const requests = new Map();       // request id -> tool id, for requests Codex withdraws itself
+  const requests = new Map();       // JSON-RPC request id -> tool id, for requests Codex withdraws itself
   const run = newId();              // keeps item ids unique when a session is reopened
   const key = id => run + ':' + id;
 
@@ -71,12 +76,11 @@ export function openCodexAppServer(ctx, definition) {
         const detail = stderr.split('\n').filter(line => line.trim()).slice(-3).join(' ');
         const reason = error?.code === 'ENOENT' ? 'Could not start ' + definition.command + '. Is Codex installed?'
           : 'Codex stopped unexpectedly' + (code != null ? ' (exit ' + code + ')' : '') + (detail ? ': ' + detail : '.');
-        const handshake = [...waiting.values()].some(entry => entry.method === 'initialize');
-        for (const entry of waiting.values()) entry.reject(closing ? new Error('Stopped.') : handshake && error?.code !== 'ENOENT' ? unsupported(reason) : new Error(reason));
+        for (const entry of waiting.values()) entry.reject(closing || aborted ? stopped() : connecting && error?.code !== 'ENOENT' ? unsupported(reason) : new Error(reason));
         waiting.clear();
         const pending = turn;
         turn = null;
-        if (!pending || closing) return pending?.resolve();
+        if (!pending || closing || aborted) return pending?.resolve();
         pending.reject(new Error(redact(reason, secret)));
       }
     });
@@ -86,7 +90,8 @@ export function openCodexAppServer(ctx, definition) {
     try {
       await call('initialize', { clientInfo: { name: 'agentsutra', title: 'AgentSutra', version: VERSION }, capabilities: { experimentalApi: false } });
     } catch (error) {
-      throw error.unsupported ? error : unsupported(error.message);
+      // Closing or stopping the session rejects the handshake. That says nothing about the app-server.
+      throw error.unsupported || error.stopped ? error : unsupported(error.message);
     }
     notify('initialized');
     const settings = threadSettings();
@@ -128,7 +133,13 @@ export function openCodexAppServer(ctx, definition) {
   }
 
   function notification(method, params) {
-    if (params.threadId && threadId && params.threadId !== threadId) return;   // another thread, for example a sub-agent's
+    // Another thread, for example a sub-agent's: its items are remembered, so an approval from it can show the change, and nothing else is shown.
+    if (params.threadId && threadId && params.threadId !== threadId) {
+      if (method === 'item/started' || method === 'item/completed') known(params.item);
+      else if (method === 'item/fileChange/patchUpdated') patched(params);
+      else if (method === 'serverRequest/resolved') withdrawn(params);
+      return;
+    }
     switch (method) {
       case 'turn/started':
         if (turn) { turn.id = params.turn?.id; if (turn.stop) askStop(); }
@@ -164,14 +175,24 @@ export function openCodexAppServer(ctx, definition) {
         if (turn && params.error && !params.willRetry) turn.failure = params.error.message || 'Codex reported an error.';
         return;
       case 'turn/completed': return finish(params.turn || {});
-      case 'serverRequest/resolved': {
-        // Codex withdrew the question itself, for example because the turn ended.
-        const tool = requests.get(params.requestId);
-        if (tool) { requests.delete(params.requestId); ctx.cancelPermission(tool); }
-        return;
-      }
+      case 'serverRequest/resolved': return withdrawn(params);
+      case 'item/fileChange/patchUpdated': return patched(params);
       default: return;
     }
+  }
+
+  // Codex withdrew one question itself, for example because the turn ended. Only that question is withdrawn:
+  // several can wait on one item, and they differ by request.
+  function withdrawn(params) {
+    const tool = requests.get(params.requestId);
+    if (tool) { requests.delete(params.requestId); ctx.cancelPermission(tool, params.requestId); }
+  }
+  const known = data => { if (data && typeof data === 'object' && data.id) items.set(data.id, data); };
+  // The patch grows while Codex streams it. The item as started may hold none of it, or part.
+  function patched(params) {
+    const earlier = items.get(params.itemId) || { id: params.itemId, type: 'fileChange', status: 'inProgress' };
+    items.set(params.itemId, { ...earlier, changes: params.changes || [] });
+    if (!params.threadId || params.threadId === threadId) item(items.get(params.itemId), false);
   }
 
   function title(data) {
@@ -231,7 +252,7 @@ export function openCodexAppServer(ctx, definition) {
   }
 
   // ---- questions from Codex -----------------------------------------------------
-  async function serve({ id, method, params = {} }) {
+  async function serve({ id, method, params = {} }) { 
     const reply = result => proc?.write({ id, result });
     const fail = (code, text) => proc?.write({ id, error: { code, message: text } });
     try {
@@ -252,14 +273,15 @@ export function openCodexAppServer(ctx, definition) {
 
   async function ask(requestId, params, request) {
     requests.set(requestId, request.toolId);
-    try { return await ctx.requestPermission(request); } finally { requests.delete(requestId); }
+    try { return await ctx.requestPermission(request, requestId); } finally { requests.delete(requestId); }
   }
   const decision = (answer, always) => answer.cancelled ? 'cancel' : !answer.allow ? 'decline' : answer.always && always ? 'acceptForSession' : 'accept';
 
   async function commandApproval(requestId, params) {
     const known = items.get(params.itemId);
-    const available = Array.isArray(params.availableDecisions) ? params.availableDecisions : [];
-    const sessionWide = available.includes('acceptForSession');
+    // Codex 0.178 lists accept, an exec-policy rule and cancel in availableDecisions, and no "for this session",
+    // yet it honours acceptForSession (checked: the same command is not asked about again). So the list is not used.
+    const sessionWide = true;
     const text = params.commandActions?.length === 1 && params.commandActions[0].command ? params.commandActions[0].command : params.command || (known && title(known)) || 'Shell command';
     const detail = [params.kind === 'writeStdin' ? 'Sends input to a running command.' : '', params.reason, params.networkApprovalContext ? 'Needs network access.' : '',
       params.cwd && relativeIn(cwd, params.cwd) !== '' ? 'In ' + shortPath(cwd, params.cwd) : ''].filter(Boolean).join(' ');
@@ -270,9 +292,9 @@ export function openCodexAppServer(ctx, definition) {
   async function changeApproval(requestId, params) {
     const known = items.get(params.itemId);
     const diffs = changeDiffs(known?.changes, cwd);
-    const detail = [params.reason, params.grantRoot ? 'Asks for write access to ' + shortPath(cwd, params.grantRoot) : ''].filter(Boolean).join(' ');
+    const detail = [diffs.length ? '' : 'The change is not available to show.', params.reason, params.grantRoot ? 'Asks for write access to ' + shortPath(cwd, params.grantRoot) : ''].filter(Boolean).join(' ');
     const answer = await ask(requestId, params, { toolId: key(params.itemId), toolName: 'apply_patch', kind: 'edit', title: diffs.map(diff => diff.path).join(', ') || 'File changes',
-      detail: detail || undefined, diffs, canAlways: true });
+      detail: detail || undefined, ...(diffs.length ? { diffs } : {}), canAlways: true });
     return decision(answer, true);
   }
 
@@ -283,16 +305,26 @@ export function openCodexAppServer(ctx, definition) {
 
   return {
     async send(text) {
-      const launch = definition.derived ? codexLaunch(ctx, definition) : null;
+      aborted = false;
+      let launch = null;
+      // The connection was removed, turned off or lost its key: the idle process still holds the old key, so it ends now.
+      try { launch = definition.derived ? codexLaunch(ctx, definition) : null; } catch (error) { if (proc && !turn) { await proc.stop(); proc = null; } throw error; }
       if (proc && launch && launch.fingerprint !== launched) { await proc.stop(); proc = null; }
       model = launch ? launch.model : ctx.session.model || '';
-      if (!proc) { start(launch); ready = connect(); }
-      try { await ready; } catch (error) {
+      if (!proc) { start(launch); ready = connect(); ready.catch(() => {}); }
+      // A process that never answers must not leave the session "running" for good.
+      let timer;
+      const late = new Promise((resolve, reject) => { timer = setTimeout(() => reject(unsupported('Codex did not answer within ' + +(timing.handshakeMs / 1000).toFixed(1) + ' seconds.')), timing.handshakeMs); });
+      connecting = true;
+      try { await Promise.race([ready, late]); } catch (error) {
         ready = null;
-        await proc?.stop();
+        const old = proc;
         proc = null;
+        await old?.stop();
+        if (closing || aborted || error.stopped) return;   // Stop or close ended it: not a failure, and nothing else is started
         throw error;
-      }
+      } finally { clearTimeout(timer); connecting = false; }
+      if (aborted || closing) return;
       const policy = POLICY[ctx.session.mode] || POLICY.ask;
       return new Promise((resolve, reject) => {
         const current = turn = { resolve, reject, id: null, stop: false, input: 0, output: 0, failure: null };
@@ -306,6 +338,8 @@ export function openCodexAppServer(ctx, definition) {
       });
     },
     interrupt() {
+      // During the handshake there is no turn to interrupt: end the process, and the turn ends as stopped.
+      if (connecting && !turn) { aborted = true; proc?.stop(); return; }
       if (!proc || !turn) return;
       turn.stop = true;
       askStop();

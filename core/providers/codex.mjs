@@ -5,31 +5,40 @@ import { openCodexAppServer } from './codex-app.mjs';
 import { codexLaunch } from './derived.mjs';
 
 // `codex exec` cannot ask for approval, so each mode maps to one of its sandboxes.
-const SANDBOX = { plan: 'read-only', ask: 'workspace-write', 'auto-edit': 'workspace-write' };
+const SANDBOX = { plan: 'read-only' };
 
 // Codex can run as an app-server that asks before edits and commands, or as one
 // `codex exec` process per turn that cannot. The installed program decides: the
-// probe in providers/index.mjs asks it, and a program that then fails the
-// handshake is replaced by `exec` for the session.
+// probe in providers/index.mjs asks it. Where the app-server cannot be used, Plan only and
+// Full access carry on with `exec`, because no approvals are involved. Ask first and Auto-edit do not:
+// running the message without asking would be what the mode says it will not do. The
+// app-server is tried again on every turn, so a hiccup does not decide for the whole session.
 export function openCodex(ctx, definition) {
-  if (definition.appServer !== true) return openCodexExec(ctx, definition);
-  const app = openCodexAppServer(ctx, definition);
-  let exec = null;
+  const exec = openCodexExec(ctx, definition);
+  const app = definition.appServer === true ? openCodexAppServer(ctx, definition) : null;
+  let closed = false, active = null;
+  const asks = () => ctx.session.mode !== 'plan' && ctx.session.mode !== 'full';
+  const refuse = why => new Error(why + ' Without it Codex cannot ask before edits and commands, so nothing was run. '
+    + (app ? 'Send the message again to try once more, or switch' : 'Switch') + ' this session to Full access or Plan only, where no approvals are involved, to continue with `codex exec`.');
   return {
     async send(text) {
-      if (exec) return exec.send(text);
-      try { return await app.send(text); } catch (error) {
-        if (!error.unsupported) throw error;
-        ctx.emit.info('Codex\'s app-server could not be used (' + error.message + '), so it cannot ask before edits and commands in this session. Using the sandbox set by the permission mode instead.');
-        await app.close();
-        exec = openCodexExec(ctx, definition);
-        return exec.send(text);
+      if (closed) return;
+      if (!app) {
+        if (asks()) throw refuse('This Codex has no app-server.');
+        return (active = exec).send(text);
       }
+      try { active = app; return await app.send(text); } catch (error) {
+        if (closed || !error.unsupported) throw error;
+        if (asks()) throw refuse('Codex\'s app-server could not be used (' + error.message + ').');
+        ctx.emit.info('Codex\'s app-server could not be used (' + error.message + '), so it cannot ask before edits and commands. Using the sandbox set by the permission mode instead. The next message tries the app-server again.');
+        active = exec;
+        return await exec.send(text);
+      } finally { active = null; }
     },
-    interrupt: () => (exec || app).interrupt(),
-    setMode: mode => (exec || app).setMode(mode),
-    setModel: model => (exec || app).setModel(model),
-    close: () => Promise.all([app.close(), exec?.close()])
+    interrupt: () => (active || app || exec).interrupt(),
+    setMode: mode => app?.setMode(mode),
+    setModel: model => app?.setModel(model),
+    close() { closed = true; return Promise.all([app?.close(), exec.close()]); }
   };
 }
 
@@ -37,7 +46,7 @@ export function openCodex(ctx, definition) {
 // thread by id on the next turn.
 export function openCodexExec(ctx, definition) {
   const { emit } = ctx;
-  let proc = null, turns = 0, secret = '';
+  let proc = null, turns = 0, secret = '', closed = false;
 
   function item(prefix, event) {
     const data = event.item;
@@ -77,6 +86,7 @@ export function openCodexExec(ctx, definition) {
 
   return {
     async send(text) {
+      if (closed) return;
       const turn = ++turns;
       const launch = definition.derived ? codexLaunch(ctx, definition) : null;
       secret = launch?.secret || '';
@@ -120,6 +130,6 @@ export function openCodexExec(ctx, definition) {
     interrupt() { proc?.stop(); },
     setMode() { /* read from the session at the start of each turn */ },
     setModel() { /* read from the session at the start of each turn */ },
-    close() { return proc?.stop(); }
+    close() { closed = true; return proc?.stop(); }
   };
 }
