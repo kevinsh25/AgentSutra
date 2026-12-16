@@ -399,11 +399,15 @@ export function sweepStale({ tmp = tmpdir(), log = () => {} } = {}) {
       const file = lstatSync(join(path, OWNER_FILE));
       if (!file.isFile() || file.size > 1024) continue;
       const owner = JSON.parse(readFileSync(join(path, OWNER_FILE), 'utf8'));
-      if (!Number.isInteger(owner?.pid) || owner.pid < 1 || owner.pid === process.pid || ownerIsAlive(owner)) continue;
+      if (!Number.isInteger(owner?.pid) || owner.pid < 1 || owner.pid === process.pid) continue;
+      if (ownerIsAlive(owner)) { log('kept ' + name + ': process ' + owner.pid + ', which made it, is still running'); continue; }
       rm(path);
       removed.push(name);
       log('removed ' + name + ', left behind by a benchmark that was killed');
-    } catch { /* no owner file, or not readable: leave it */ }
+    } catch (error) {
+      // No owner file, or one that cannot be read: the folder is left alone. Say so, or it stays without a word.
+      if (error?.code !== 'ENOENT') log('kept ' + name + ': ' + (error?.code || error?.message || 'it could not be read'));
+    }
   }
   return removed;
 }
