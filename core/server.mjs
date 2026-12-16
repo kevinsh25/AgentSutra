@@ -10,6 +10,7 @@ import { branches, repoInfo } from './git.mjs';
 import { createHub } from './hub.mjs';
 import { enabledServers, probeAll, readManifest, writeManifest } from './mcp.mjs';
 import { createProviders } from './providers/index.mjs';
+import { commandsRoutes } from './routes/commands.mjs';
 import { compareRoutes } from './routes/compare.mjs';
 import { dashboardRoutes } from './routes/dashboard.mjs';
 import { modelRoutes } from './routes/models.mjs';
@@ -172,7 +173,7 @@ export async function startServer({ port = 4517, host = '127.0.0.1', home, demo 
     const id = parts[1], sub = parts[3];
 
     // Feature areas keep their routes in their own modules.
-    for (const handle of [dashboardRoutes, modelRoutes, compareRoutes, sessionRoutes, reviewRoutes, remoteRoutes]) {
+    for (const handle of [dashboardRoutes, modelRoutes, compareRoutes, commandsRoutes, sessionRoutes, reviewRoutes, remoteRoutes]) {
       const answer = await handle({ route, method, parts, id, sub, body, url, store, hub, providers, scheduler, remote, device });
       if (answer?.bytes) {   // a file download
         response.writeHead(answer.status || 200, { ...answer.headers, 'cache-control': 'no-store', 'content-length': answer.bytes.length });

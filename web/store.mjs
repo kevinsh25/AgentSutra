@@ -8,6 +8,7 @@ const state = {
   projects: [], sessions: [], providers: [], settings: {}, automations: [],
   items: {},          // sessionId -> array of transcript items
   turns: {},          // sessionId -> counter bumped when a turn ends
+  commands: {},       // sessionId -> the latest command run in the commands panel
   toasts: []
 };
 const listeners = new Set();
@@ -110,6 +111,7 @@ function onEvent(event) {
       state.items = { ...state.items, [event.sessionId]: list.map(item => item.id === event.id ? { ...item, text: (item.text || '') + event.text } : item) };
       break;
     }
+    case 'command': state.commands = { ...state.commands, [event.sessionId]: event.run }; break;
     case 'turn': state.turns = { ...state.turns, [event.sessionId]: (state.turns[event.sessionId] || 0) + 1 }; break;
     default: return;
   }
