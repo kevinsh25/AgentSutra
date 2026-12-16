@@ -249,6 +249,9 @@ pre.code.output { max-height: 320px; overflow-y: auto; color: var(--muted); } pr
 .tool-end { display: flex; align-items: center; gap: 6px; margin-left: auto; flex: none; }
 .tool-body { padding: 0 10px 10px; display: grid; gap: 8px; } .tool-body > * { min-width: 0; }
 .tool + .tool { margin-top: -6px; }
+.task-line { padding: 0 10px 7px 33px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); }
+.task-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; font-size: 12.5px; }
+.task-steps li { display: flex; align-items: center; gap: 8px; min-width: 0; } .task-steps .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tool-error { border-color: color-mix(in srgb, var(--bad) 35%, var(--line)); }
 .thinking-head { display: inline-flex; gap: 6px; align-items: center; background: none; border: 0; color: var(--faint); cursor: pointer; padding: 2px 0; font-size: 13px; }
 .thinking-head:hover { color: var(--muted); }
