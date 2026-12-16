@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { killTree } from '../proc.mjs';
+import { commandShell, killTree } from '../proc.mjs';
 import { clip } from '../util.mjs';
 import { nameOf } from './subagents.mjs';
 
@@ -174,7 +174,7 @@ export function createToolbox({ cwd, home }) {
       return new Promise(resolveRun => {
         const windows = process.platform === 'win32';
         const child = windows
-          ? spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', command], { cwd, windowsHide: true, windowsVerbatimArguments: true })
+          ? spawn(commandShell(), ['/d', '/s', '/c', command], { cwd, windowsHide: true, windowsVerbatimArguments: true })
           : spawn('/bin/sh', ['-c', command], { cwd, detached: true });
         running.add(child);
         let output = '', done = false;

@@ -41,7 +41,7 @@ Prefer a window of its own? The same app runs as a [desktop app](#desktop-app) w
 - **Search, export and commands.** Search every session with Ctrl+K, export one as Markdown, and run a command line in a session's folder from the Commands panel.
 - **Any model, with your own key.** Connect OpenRouter, OpenAI, Gemini, DeepSeek, Kimi, Qwen, Cloudflare, a local Ollama server or any of about fifty services under **Models**. Each connection becomes an agent you can run and compare like the others.
 - **A built-in agent.** *Sutra* needs no other CLI. It runs those connections, and the Claude API, with file, search and shell tools, MCP tools, saved memory and skills. It reads attached files and images, summarises long conversations and can hand parts of a task to sub-agents.
-- **Claude Code or Codex on another service.** For a connection with a compatible endpoint, the real Claude Code or Codex program can run against it, as one more agent to compare.
+- **Claude Code or Codex on another service.** For a connection with a compatible endpoint, the real Claude Code or Codex program can run against it, as one more agent to compare. The commands those programs run do not inherit the connection's key.
 - **Yours to inspect.** Sessions are plain JSON files in `~/.agentsutra`. The server listens on loopback only and requires the launch token.
 
 ![A session with a plan, tool calls and the approved edit on the left, and the changes panel with a diff and merge button on the right.](docs/session.png)
@@ -59,7 +59,7 @@ Two cleanup buttons remove merged worktrees and leftover folders. They only ever
 | Agent | How it connects | Approvals | Status |
 | --- | --- | --- | --- |
 | Claude Code | `claude` stream-JSON protocol | Per tool, with diffs | Tested against the real CLI (2.1): turns, approvals, resume, stop |
-| Codex | `codex app-server`, one process per session. Versions without it use `codex exec --json` | Per command and per patch, with diffs. With `codex exec`, Codex's own sandbox and no questions | Approval protocol checked against the real Codex 0.178.0 with a local stand-in for the model. Not yet run with a signed-in account |
+| Codex | `codex app-server`, one process per session. Without it, `codex exec --json` for *Plan only* and *Full access* | Per command and per patch, with diffs | Approval protocol checked against the real Codex 0.178.0 with a local stand-in for the model. Not yet run with a signed-in account |
 | Gemini CLI | Agent Client Protocol (`gemini --acp`) | Per tool | Handshake checked against Gemini CLI 0.73. Full turns tested with the demo ACP agent only |
 | opencode, Goose, Hermes | Agent Client Protocol | Per tool | Presets, not yet run against the real tools |
 | Any ACP agent | Your command | Per tool | Add it under **Agents** |
@@ -78,7 +78,7 @@ If a preset does not work with your version of a tool, please [open an issue](ht
 | Plan only | Read-only planning | Read-only sandbox | Switches the agent to its own plan mode when it has one |
 | Full access | No prompts | No sandbox and no prompts | Every permission request is approved for you |
 
-The Codex column describes a Codex that has an app-server. An older Codex cannot ask, so *Ask first* and *Auto-edit* both mean "write inside the workspace". [The agents guide](docs/agents.md) has the details.
+The Codex column describes a Codex that has an app-server. A Codex without one cannot ask, so *Ask first* and *Auto-edit* stop with a message that says why instead of running without asking; *Plan only* and *Full access* still run. [The agents guide](docs/agents.md) has the details.
 
 ### The built-in agent
 
@@ -91,7 +91,7 @@ node agentsutra.mjs ui
 
 With the Claude API it uses `claude-opus-5-5` by default, with adaptive thinking and prompt caching. On the first-party API it also turns on server-side refusal fallbacks, so a request the model declines can be retried by the API on another model. Change the model under **Agents → Sutra**. To use another service, add a connection under **Models**. The `ant` sign-in and `ANTHROPIC_AUTH_TOKEN` are only ever sent to `https://api.anthropic.com`.
 
-Sutra can give a self-contained piece of work to a sub-agent, a fresh copy of itself that returns only its final answer. Up to three run at once, they are read-only unless given every tool, and their edits and commands go through the same approval prompts. When a conversation fills the model's context window, Sutra summarises the older part and says so in the transcript. You can attach files and images to a message. See [the Sutra guide](docs/sutra.md) and [long sessions](docs/sessions.md).
+Sutra can give a self-contained piece of work to a sub-agent, a fresh copy of itself that returns only its final answer. Up to three run at once and at most eight per turn, they are read-only unless given every tool, and their edits and commands go through the same approval prompts, each naming the sub-agent that asks. Sub-agents given every tool share one folder. When a conversation fills the model's context window, Sutra summarises the older part and says so in the transcript. You can attach files and images to a message. See [the Sutra guide](docs/sutra.md) and [long sessions](docs/sessions.md).
 
 Notes saved with its `remember` tool go to `~/.agentsutra/memory.md`. Skills are folders with a `SKILL.md`, read from `~/.agentsutra/skills`, `.agentsutra/skills` and `.claude/skills` in the project. A project's `AGENTS.md` or `CLAUDE.md` is included in its instructions.
 
@@ -203,7 +203,7 @@ See the [client guide](CLIENT_INSTALLATION_GUIDE.md) for manifest details. The a
 - Publishing a branch and reading pull request status are tested against a local Git remote and a stand-in for `gh`, not against GitHub.
 - Spending limits count only the cost an agent reports. Many agents and model services report none.
 - A worktree starts from the last commit, so uncommitted changes in your project are not visible to the session. The app tells you when that applies.
-- Codex asks for approval only when the installed version has an app-server. This was checked with Codex 0.178.0 and no account.
+- Codex asks for approval only through its app-server. Where that is missing or cannot start, *Ask first* and *Auto-edit* are refused. This was checked with Codex 0.178.0 and no account.
 - The Commands panel is not a terminal. A program that needs input or a TTY will not work in it.
 - The desktop installers are unsigned and do not update themselves. The macOS and Windows installers build, but have not been started yet. There is no phone app.
 - Run either the desktop app or `agentsutra ui` on one data folder, not both at once.

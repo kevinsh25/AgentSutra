@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { win32 } from 'node:path';
 import { which } from './util.mjs';
 
 // Agents inherit the user's environment: they need their own credentials,
@@ -18,6 +19,20 @@ function forChild(file, env) {
   return { ...(env || process.env), ELECTRON_RUN_AS_NODE: '1' };
 }
 
+// Windows looks for a program named without a path in the working directory before PATH, and the working directory
+// here is a folder an agent writes to. So the system's own tools are named by their full path, and a program that is
+// not on PATH is never looked for by its bare name.
+export const systemTool = (name, env = process.env) => win32.join(env.SystemRoot || env.SYSTEMROOT || 'C:\\Windows', 'System32', name);
+export function commandShell(env = process.env) {
+  const comspec = env.ComSpec || env.COMSPEC;
+  return typeof comspec === 'string' && win32.isAbsolute(comspec) ? comspec : systemTool('cmd.exe', env);
+}
+export function programFile(command, env, platform = process.platform) {
+  const found = which(command, env);
+  if (found || platform !== 'win32' || /[/\\]/.test(command)) return found || command;
+  return systemTool(command, env || process.env);   // not there either, so starting it fails with "not found" instead of running a file from the folder
+}
+
 // Windows has no signals: ending a process leaves whatever it started, and an agent
 // installed through npm is a .cmd file that starts the real program. taskkill ends the whole tree.
 export function killTree(child, signal = 'SIGTERM') {
@@ -25,7 +40,7 @@ export function killTree(child, signal = 'SIGTERM') {
   const plain = () => { try { child.kill(signal); } catch { /* already gone */ } };
   if (process.platform !== 'win32') return plain();
   try {
-    spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
+    spawn(systemTool('taskkill.exe'), ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
       .once('error', plain).once('exit', code => { if (code) plain(); });
   } catch { plain(); }
 }
@@ -36,14 +51,14 @@ export function killTree(child, signal = 'SIGTERM') {
 // With `keyPipe`, the program gets a fourth descriptor (3) that carries that text and is then closed: a key
 // the program reads from a descriptor is not in its environment, so what the program runs does not inherit it.
 export function spawnProgram(command, args, { cwd, env, stdin = 'pipe', group = false, keyPipe }) {
-  const file = which(command, env) || command;
+  const file = programFile(command, env);
   env = forChild(file, env);
   const stdio = [stdin, 'pipe', 'pipe', ...(keyPipe === undefined ? [] : ['pipe'])];
   const windowsShim = isCmdShim(file);
   if (windowsShim && keyPipe !== undefined) throw new Error(command + ' is a .cmd or .bat file, which cannot be given an extra descriptor.');
   if (windowsShim && args.some(cmdRefuses)) throw new Error(cmdRefusal(command));
   const child = windowsShim
-    ? spawn('"' + file + '"', args.map(quoteForCmd), { cwd, env, shell: true, windowsHide: true, stdio })
+    ? spawn('"' + file + '"', args.map(quoteForCmd), { cwd, env, shell: commandShell(env || process.env), windowsHide: true, stdio })
     : spawn(file, args, { cwd, env, shell: false, windowsHide: true, stdio, detached: group && process.platform !== 'win32' });
   if (keyPipe !== undefined) { child.stdio[3]?.on('error', () => {}); child.stdio[3]?.end(keyPipe); }
   return child;
