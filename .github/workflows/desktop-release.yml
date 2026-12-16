@@ -1,8 +1,10 @@
 name: AgentSutra desktop release
 # Started by hand with a version. Builds the desktop app for macOS, Windows and Linux, writes SHA256SUMS and
 # attaches everything to a DRAFT GitHub release. Nothing is published: you read the draft and press Publish.
-# Signing and notarising use the secrets listed in docs/desktop.md when they exist; without them the files are
-# unsigned and the app will only tell people that an update exists (it installs updates only from signed builds).
+# Signing and notarising use the secrets listed in docs/desktop.md. By default (require_signed) the macOS and Windows
+# jobs fail when their certificate secret is missing, so a draft is never built unsigned or half signed by mistake.
+# With require_signed off, missing secrets give unsigned files and the app only tells people that an update exists
+# (it installs updates only from signed builds).
 # The build step below repeats the one in desktop.yml on purpose, so that file stays as it is.
 on:
   workflow_dispatch:
@@ -11,6 +13,11 @@ on:
         description: Version to release, for example 2.0.0 or 2.0.0-beta.1. Must equal the version in package.json and desktop/package.json.
         required: true
         type: string
+      require_signed:
+        description: Fail the macOS and Windows builds when their signing certificate secret is missing. Turn off only to build unsigned files on purpose.
+        required: false
+        default: true
+        type: boolean
 permissions:
   contents: read
 concurrency:
@@ -59,6 +66,20 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: desktop/package-lock.json
+      - name: Require the signing certificate
+        if: inputs.require_signed && runner.os != 'Linux'
+        shell: bash
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" = "macOS" ] && [ -z "$CSC_LINK" ]; then
+            echo "::error::The secret CSC_LINK (the macOS Developer ID certificate) is not set, so the macOS build would be unsigned. Add it, or start this workflow again with require_signed turned off to build unsigned files on purpose."; exit 1
+          fi
+          if [ "$RUNNER_OS" = "Windows" ] && [ -z "$WIN_CSC_LINK" ]; then
+            echo "::error::The secret WIN_CSC_LINK (the Windows code-signing certificate) is not set, so the Windows build would be unsigned. Add it, or start this workflow again with require_signed turned off to build unsigned files on purpose."; exit 1
+          fi
       - run: npm ci
       - name: Smoke test the app
         if: runner.os == 'Linux'

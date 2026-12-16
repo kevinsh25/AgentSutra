@@ -42,7 +42,7 @@ The package is published with an npm provenance statement, which ties the tarbal
 The desktop app is the same AgentSutra in its own window with a tray item and notifications. When a desktop release is published, download the installer for your system from the [releases page](https://github.com/kevinsh25/AgentSutra/releases): `.dmg` or `.zip` for macOS, `.exe` for Windows, `.AppImage` or `.deb` for Linux. Details, the warnings you get from unsigned builds and how updates work are in [desktop.md](desktop.md).
 
 - Unsigned builds make your system warn you the first time; they never install updates by themselves.
-- Signed builds (macOS, Windows) can download and install a newer version when you click **Download and install**, after checking the release checksum and the signature. No signed build exists yet.
+- Signed builds (macOS, Windows) can download and install a newer version when you click **Download and install**, after checking the release checksum, the signature and the version. No signed build exists yet, and the install path has never run on a real Mac or Windows machine. If the publisher's certificate was renewed, the app refuses the update and you download the new installer by hand.
 
 ## Homebrew
 
