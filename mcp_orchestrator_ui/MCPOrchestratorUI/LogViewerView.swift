@@ -184,7 +184,7 @@ struct LogViewerView: View {
                             .id(entry.id)
                         }
                         .listStyle(PlainListStyle())
-                        .onChange(of: filteredLogs) { _ in
+                        .onChange(of: filteredLogs) {
                             if autoScroll && !filteredLogs.isEmpty {
                                 withAnimation {
                                     proxy.scrollTo(filteredLogs.last?.id, anchor: .bottom)
