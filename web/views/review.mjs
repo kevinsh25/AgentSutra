@@ -182,13 +182,15 @@ function PullPanel({ session }) {
   const [state, setState] = useState(null);
   const [dialog, setDialog] = useState(false);
   const [merging, setMerging] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [queued, setQueued] = useState('');
   const [busy, setBusy] = useState(false);
   const published = session.published;
   const load = () => {
     setBusy(true);
     return api('GET', 'sessions/' + session.id + '/pull').then(setState, problem => setState({ available: false, message: problem.message })).then(() => setBusy(false));
   };
-  useEffect(() => { setState(null); load(); }, [session.id, published?.head]);
+  useEffect(() => { setState(null); setQueued(''); setCreating(false); load(); }, [session.id, published?.head]);
   const pull = state?.available ? state.pull : null;
   const link = pull && githubHref(pull.url);
   return html`<section class="pr" aria-label="Pull request">
@@ -211,9 +213,12 @@ function PullPanel({ session }) {
         <div class="row wrap"><${Button} size="sm" icon="send" disabled=${!pull.feedback} onClick=${() => setDialog(true)}
           title=${pull.feedback ? '' : 'No check failed and nobody has commented.'}>Send failing checks and review comments to the agent<//></div>
         ${pull.state === 'open' && !pull.isDraft && pull.headSha && html`<div class="row wrap"><${Button} size="sm" onClick=${() => setMerging(true)}>Merge pull request…<//></div>`}
+        ${queued && pull.state === 'open' && html`<div class="notice notice-warn" role="status"><${Icon} name="alert" size=${15} /><span>${queued}</span></div>`}
         ${pull.state === 'merged' && html`<p class="small"><strong>This pull request is merged.</strong> The worktree was kept.</p>`}
+        ${pull.state !== 'open' && (creating ? html`<${CreatePullForm} session=${session} onDone=${() => { setCreating(false); load(); }} />`
+          : html`<div class="row wrap"><${Button} size="sm" onClick=${() => setCreating(true)}>Create a new pull request…<//></div>`)}
         <${FollowUp} session=${session} pull=${pull} />
-        ${merging && html`<${MergeDialog} session=${session} pull=${pull} onClose=${() => setMerging(false)} onDone=${() => { setMerging(false); load(); }} />`}
+        ${merging && html`<${MergeDialog} session=${session} pull=${pull} onClose=${() => setMerging(false)} onDone=${(result, notMerged) => { if (notMerged) setQueued(result.message); else setMerging(false); load(); }} />`}
         ${dialog && pull.feedback && html`<${FeedbackDialog} session=${session} text=${pull.feedback} onClose=${() => setDialog(false)} />`}`}
   </section>`;
 }

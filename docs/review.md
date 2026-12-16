@@ -72,7 +72,11 @@ The server runs `gh pr create --repo github.com/OWNER/REPO --head BRANCH --base 
 - the base is not a valid branch name, or is the session's own branch;
 - the title is empty, more than one line or over 256 characters, or the description is over 60,000 characters;
 - the title or the description contains a key or credential saved in the app (the message names the field);
-- a pull request already exists for the branch, or `gh` is missing or not signed in.
+- an **open** pull request already exists for the branch, or `gh` is missing or not signed in.
+
+A pull request that is closed or merged does not count: the panel shows it with **Create a new pull request…**, and the form says "Pull request #N for this branch is closed. This creates a new one."
+
+The form names the repository the pull request will be created in, for example `me/widget` and the remote `fork`. That is the repository of the remote you published to, which for a fork is the fork, not the project it came from. AgentSutra does not create pull requests across repositories, so a pull request from a fork into the original project is opened on GitHub. The merge dialog names the same repository.
 
 On Windows a fake or real `gh.cmd` cannot be given `%`, `!` or line breaks in an argument; a title with those fails with a message saying so. A real `gh.exe` has no such limit.
 
@@ -80,7 +84,11 @@ On Windows a fake or real `gh.cmd` cannot be given `%`, `!` or line breaks in an
 
 **Merge pull request…** opens a confirmation that shows the commit, the checks summary and the review decision as the app sees them now. You choose **Merge commit** (the default), **Squash and merge** or **Rebase and merge**, and whether to delete the branch on GitHub (off by default).
 
-The request carries the commit id you confirmed. The server reads the pull request again right before merging and refuses when it is not open, is a draft, has a different head commit than the one you confirmed, or has any failed check. A check that is running or has an unknown result also stops it, unless the dialog's second, separate box ("I understand that not every check has passed, and I want to merge anyway") is ticked, which sends `"evenIfChecksNotGreen": true`. A failed check is never overridden. The command is `gh pr merge NUMBER --repo github.com/OWNER/REPO --merge|--squash|--rebase --match-head-commit SHA`, with `--delete-branch` only if you ticked it. It never uses `--admin` or `--auto`.
+The request carries the commit id you confirmed. The server reads the pull request again right before merging and refuses when it is not open, is a draft, has a different head commit than the one you confirmed, or has any failed check. A check that is running or has an unknown result also stops it, and so does a pull request on which no check has reported yet ("No checks have reported yet"), unless the dialog's second, separate box ("I understand that not every check has passed, and I want to merge anyway") is ticked, which sends `"evenIfChecksNotGreen": true`. A failed check is never overridden. The command is `gh pr merge NUMBER --repo github.com/OWNER/REPO --merge|--squash|--rebase --match-head-commit SHA`, with `--delete-branch` only if you ticked it. It never uses `--admin` or `--auto`.
+
+`gh pr merge` can exit successfully when GitHub has only accepted the request: the branch has a merge queue, or its rules wait for reviews or checks. So after `gh` answers, the app reads the pull request again and writes "Merged pull request #N" to the transcript only when GitHub reports it as merged. Otherwise the dialog and the panel say "GitHub accepted the request to merge pull request #N but has not merged it yet", the transcript says it was asked and has not merged, and the pull request stays shown as open. Refresh the panel later. This warning is kept only while the panel is open; the pull request's own state on GitHub is the record.
+
+When `gh` refuses, the message keeps the line that carries GitHub's reason. Lines that advise `--auto` or `--admin` are left out, because the app never uses those flags. For the common cases it says what to do next: "GitHub's branch rules block this merge: required reviews or checks are not met. Merge on GitHub when they are", or that the branch conflicts with its base.
 
 After a merge the panel shows the pull request as merged. The session and its worktree are kept; delete them yourself when you are done. Whether a branch deletion on GitHub also works when the branch is checked out in a worktree is up to `gh`; if it fails the merge itself may already have happened, so refresh the panel.
 
@@ -93,15 +101,25 @@ While it is on and the app is running, the app asks `gh` about the session's pul
 - a check that failed on the pull request's current head commit and was not sent before;
 - a review, review comment or conversation comment not sent before whose author's association with the repository is `OWNER`, `MEMBER` or `COLLABORATOR`. Comments from anyone else are never sent automatically; the panel counts them and you can send everything with the button as before.
 
+Failed checks are different from comments. A check or a commit status can be created by any installed GitHub app or by anyone with write access, and GitHub does not tell the app who. So **failed checks are sent whoever created them, while comments are filtered by author association**. To keep that narrow, the automatic message carries only each failed check's name (control characters removed, cut to 100 characters) and its link when it is https on `github.com`. It never carries a check's output, title, summary or description. They sit inside the same marked, quoted block as the comments.
+
 Limits:
 
-- At most 3 rounds per pull request by default; choose 1 to 10. The counter ("Round 1 of 3") is in the panel, with **Stop following up**.
+- At most 3 rounds, or the number you choose from 1 to 10, counted **per session**: a new pull request number does not reset the count. If the pull request for the branch changes while follow-up is on (the agent closed it and opened another, for example), follow-up turns itself off and says so. Turning it on again yourself starts a new count for the pull request that exists then. The counter ("Round 1 of 3") is in the panel, with **Stop following up**.
+- A message has a size limit of about 30,000 characters. Items are added until the next one would not fit; only those are sent and recorded as sent, the message says how many were left out, and the rest go in the next round. Each round counts toward the limit.
 - Never while a turn is running or a permission is waiting, never for a pull request that is closed or merged, and never when the session is in Full access mode unless you confirmed that when turning it on. If the mode becomes Full access afterwards, follow-up turns itself off and says so.
 - Follow-up does not change the session's permission mode.
 - Every round adds an item to the transcript saying what was sent and why.
 
-A second setting, **Push the branch after each follow-up** (off by default), lets the app publish the session's branch after a round, with the same code as **Publish branch…** (never forced, only the session's own branch). Like Publish, it commits uncommitted changes in the worktree first, using the session title as the message. Without it, the panel says the agent's commits are waiting to be published.
+A second setting, **Push the branch after each follow-up** (off by default), publishes the commits the agent made, with these rules:
+
+- It pushes only to the remote you published the branch to, and only the session's own branch, never forced. It never pushes for a session you have not published, and it does not change where the branch is published.
+- It never commits. If the worktree has uncommitted changes after a round, it does not push; the transcript says the changes are waiting for you to review and publish them with **Publish branch**.
+- Before pushing, it reads what would go out (everything between the last published commit and the branch's head) and refuses, turns the setting off and says why when the change touches anything under `.github/` (workflows run with the repository's secrets), `.circleci/`, `.buildkite/`, `.githooks/` or `.husky/`, or a file named `.gitlab-ci.yml`, `azure-pipelines.yml` or `Jenkinsfile`, at any depth; when a changed file's name or content contains a key or credential saved in the app; when a file larger than 5 MB is added or changed; or when more than 200 files changed. Read the diff, then publish by hand. A manual **Publish branch** is not affected by these rules.
+- A push that fails for a reason that may pass (the network, the server) is tried again on a later poll, up to 3 times per commit; then the transcript says to publish by hand. A refusal above is not retried.
+
+Without it, the panel says the agent's commits are waiting to be published.
 
 ## What is written to GitHub
 
-AgentSutra writes to GitHub only when you click **Create pull request** or **Merge pull request**, or when you have turned on **Push the branch after each follow-up** for a session (a push, through Git). It posts no comments, approves nothing and never changes a pull request's settings. Creating, merging and both follow-up settings are closed to paired devices.
+AgentSutra writes to GitHub only when you click **Create pull request** or **Merge pull request**, or when you have turned on **Push the branch after each follow-up** for a session (a push, through Git, under the rules above). It posts no comments, approves nothing and never changes a pull request's settings. Creating, merging and both follow-up settings are closed to paired devices.

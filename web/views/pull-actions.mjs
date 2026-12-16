@@ -24,7 +24,8 @@ export function CreatePullForm({ session, onDone }) {
   };
   if (!form) return html`<p class="muted small">${error || 'Preparing the pull request…'}</p>`;
   return html`<form class="pr-form" onSubmit=${submit} aria-label="Create pull request">
-    <p class="small muted">This creates a pull request on GitHub from <code>${form.branch}</code>. Nothing is merged.</p>
+    ${form.previous && html`<p class="small">Pull request #${form.previous.number} for this branch is ${form.previous.state}. This creates a new one.</p>`}
+    <p class="small muted">This creates a pull request in <strong>${form.repo}</strong> on GitHub (the remote <code>${form.remote}</code>) from <code>${form.branch}</code>. Nothing is merged.</p>
     ${error && html`<div class="notice notice-error" role="alert"><${Icon} name="alert" /><span>${error}</span></div>`}
     <label>Title<input class="input" value=${form.title} maxlength="256" onInput=${event => set({ title: event.target.value })} /></label>
     <label>Description<textarea class="input" rows="5" maxlength="60000" value=${form.body} onInput=${event => set({ body: event.target.value })}></textarea></label>
@@ -41,19 +42,23 @@ export function MergeDialog({ session, pull, onClose, onDone }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const { summary } = pull;
-  const notGreen = summary.running + summary.unknown > 0;
+  const noChecks = summary.total === 0;
+  const notGreen = summary.running + summary.unknown > 0 || noChecks;
+  const [queued, setQueued] = useState('');
   const blocked = summary.failed > 0 || pull.state !== 'open' || pull.isDraft || !pull.headSha;
   const submit = async () => {
     setBusy(true); setError('');
     try {
-      await api('POST', 'sessions/' + session.id + '/pull/merge', { method, expectedHead: pull.headSha, deleteBranch, ...(notGreen && second ? { evenIfChecksNotGreen: true } : {}) });
-      onDone();
+      const result = await api('POST', 'sessions/' + session.id + '/pull/merge', { method, expectedHead: pull.headSha, deleteBranch, ...(notGreen && second ? { evenIfChecksNotGreen: true } : {}) });
+      if (result.merged) return onDone(result);
+      setQueued(result.message);   // GitHub took the request but has not merged: say so, and keep the dialog until it is read
+      onDone(result, true);
     } catch (problem) { setError(problem.message); }
     setBusy(false);
   };
   return html`<${Modal} title="Merge pull request" onClose=${onClose} wide>
     <div class="modal-body form">
-      <p>Merge <strong>#${pull.number}</strong> on GitHub. This cannot be undone from here.</p>
+      <p>Merge <strong>#${pull.number}</strong> in <strong>${pull.repo}</strong> on GitHub. This cannot be undone from here.</p>
       <ul class="small" aria-label="State of the pull request">
         <li>Commit: <code>${pull.headSha.slice(0, 7)}</code></li>
         <li>Checks: ${summary.passed} passed, ${summary.failed} failed, ${summary.running} running, ${summary.unknown} unknown, ${summary.skipped} skipped</li>
@@ -61,16 +66,17 @@ export function MergeDialog({ session, pull, onClose, onDone }) {
       </ul>
       ${summary.failed > 0 && html`<div class="notice notice-error" role="alert"><${Icon} name="alert" /><span>${summary.failed} ${summary.failed === 1 ? 'check has' : 'checks have'} failed. The pull request will not be merged.</span></div>`}
       ${notGreen && summary.failed === 0 && html`<div class="notice notice-warn" role="alert"><${Icon} name="alert" size=${15} /><span>
-        ${summary.running ? summary.running + ' still running' : ''}${summary.running && summary.unknown ? ' and ' : ''}${summary.unknown ? summary.unknown + ' with an unknown result' : ''}. Merging now skips what they would have told you.</span></div>
-        <label class="check"><input type="checkbox" checked=${second} onChange=${event => setSecond(event.target.checked)} /><span>I understand that not every check has passed, and I want to merge anyway</span></label>`}
+        ${noChecks ? 'No checks have reported yet' : (summary.running ? summary.running + ' still running' : '') + (summary.running && summary.unknown ? ' and ' : '') + (summary.unknown ? summary.unknown + ' with an unknown result' : '')}. Merging now skips what they would have told you.</span></div>
+        <label class="check"><input type="checkbox" checked=${second} onChange=${event => setSecond(event.target.checked)} /><span>${noChecks ? 'I understand that no check has reported, and I want to merge anyway' : 'I understand that not every check has passed, and I want to merge anyway'}</span></label>`}
       <label>Method<select class="input" value=${method} onChange=${event => setMethod(event.target.value)}>
         <option value="merge">Merge commit</option><option value="squash">Squash and merge</option><option value="rebase">Rebase and merge</option></select></label>
       <label class="check"><input type="checkbox" checked=${deleteBranch} onChange=${event => setDeleteBranch(event.target.checked)} /><span>Delete the branch on GitHub after merging</span></label>
       <p class="small muted">The session and its worktree are kept.</p>
       ${error && html`<div class="notice notice-error" role="alert"><${Icon} name="alert" /><span>${error}</span></div>`}
+      ${queued && html`<div class="notice notice-warn" role="status"><${Icon} name="alert" size=${15} /><span>${queued}</span></div>`}
     </div>
-    <footer><${Button} onClick=${onClose}>Cancel<//>
-      <${Button} kind="primary" busy=${busy} disabled=${blocked || (notGreen && !second)} onClick=${submit}>Merge pull request<//></footer>
+    <footer><${Button} onClick=${onClose}>${queued ? 'Close' : 'Cancel'}<//>
+      ${!queued && html`<${Button} kind="primary" busy=${busy} disabled=${blocked || (notGreen && !second)} onClick=${submit}>Merge pull request<//>`}</footer>
   <//>`;
 }
 
