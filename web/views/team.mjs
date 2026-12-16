@@ -10,7 +10,7 @@ import { CandidateActions, CheckChip, CheckOutput, PickButton } from '/views/can
 
 const RANK = { plan: 0, ask: 1, 'auto-edit': 2, full: 3 };
 const STATE = {
-  waiting_to_start: ['Waiting to start', ''], working: ['Working', 'chip-info'], needs_person: ['Needs you', 'chip-warn'],
+  waiting_to_start: ['Waiting to start', ''], waiting_for_setup: ['Setting up', 'chip-info'], working: ['Working', 'chip-info'], needs_person: ['Needs you', 'chip-warn'],
   finished: ['Finished', 'chip-ok'], failed: ['Failed', 'chip-bad'], stopped: ['Stopped', 'chip-warn']
 };
 const modeLabel = id => MODES.find(mode => mode.id === id)?.label || id;
@@ -106,7 +106,7 @@ function WorkerCard({ worker, team, byId }) {
   const provider = useStore(s => s.providers.find(entry => entry.id === worker.agent)) || { label: worker.agent };
   const [output, setOutput] = useState(false);
   const [label, kind] = STATE[worker.state] || [worker.state, ''];
-  const stoppable = ['waiting_to_start', 'working', 'needs_person'].includes(worker.state);
+  const stoppable = ['waiting_to_start', 'waiting_for_setup', 'working', 'needs_person'].includes(worker.state);
   return html`<article class=${'team-card state-' + worker.state}>
     <header>
       <strong class="team-card-title">${worker.title}</strong>

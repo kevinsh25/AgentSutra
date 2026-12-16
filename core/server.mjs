@@ -11,6 +11,7 @@ import { branches, repoInfo } from './git.mjs';
 import { createHub } from './hub.mjs';
 import { enabledServers, probeAll, readManifest, writeManifest } from './mcp.mjs';
 import { createProviders } from './providers/index.mjs';
+import { actionsRoutes } from './routes/actions.mjs';
 import { checkpointRoutes } from './routes/checkpoints.mjs';
 import { commandsRoutes } from './routes/commands.mjs';
 import { filesRoutes } from './routes/files.mjs';
@@ -203,7 +204,7 @@ async function run({ port = 4517, host = '127.0.0.1', demo = false, token = rand
     const shown = reply => !device || !record(reply) ? reply : reply.worktree ? remote.sessionForDevice(reply) : record(reply.session) ? { ...reply, session: remote.sessionForDevice(reply.session) } : reply;
 
     // Feature areas keep their routes in their own modules.
-    for (const handle of [automationRoutes, importRoutes, issueRoutes, dashboardRoutes, modelRoutes, keysRoutes, compareRoutes, commandsRoutes, checkpointRoutes, filesRoutes, terminalRoutes, sessionRoutes, reviewRoutes, remoteRoutes, teamRoutes, sandboxRoutes]) {
+    for (const handle of [automationRoutes, importRoutes, issueRoutes, dashboardRoutes, modelRoutes, keysRoutes, compareRoutes, actionsRoutes, commandsRoutes, checkpointRoutes, filesRoutes, terminalRoutes, sessionRoutes, reviewRoutes, remoteRoutes, teamRoutes, sandboxRoutes]) {
       const answer = await handle({ route, method, parts, id, sub, body, url, store, hub, providers, scheduler, remote, device, request, response, teams });
       if (answer?.stream) return;   // the route wrote the reply itself
       if (answer?.bytes) {   // a file download

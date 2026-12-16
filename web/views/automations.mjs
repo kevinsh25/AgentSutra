@@ -7,7 +7,7 @@ export const money = amount => '$' + (amount || 0).toFixed(2);
 const WHY = { schedule: 'Schedule', 'catch-up': 'Catch-up', manual: 'Manual', webhook: 'Webhook', issue: 'New issue', checks: 'Failed checks' };
 const KINDS = [['schedule', 'A schedule'], ['webhook', 'A webhook is called'], ['github-issue', 'A new GitHub issue has a label'], ['github-checks', 'Checks fail on a branch']];
 const kindOf = automation => automation.trigger?.kind || 'schedule';
-const ENDED = { running: ['Still running', ''], finished: ['Finished', 'chip-ok'], failed: ['Failed', 'chip-bad'], stopped: ['Stopped', 'chip-warn'], removed: ['Session deleted', ''] };
+const ENDED = { running: ['Still running', ''], finished: ['Finished', 'chip-ok'], failed: ['Failed', 'chip-bad'], stopped: ['Stopped', 'chip-warn'], setup: ['Setup did not finish', 'chip-bad'], removed: ['Session deleted', ''] };
 const inWords = ts => new Date(ts).toLocaleString([], { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
 
 function describeTrigger(automation) {

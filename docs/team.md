@@ -39,7 +39,7 @@ The tools come from the MCP server `agentsutra_team`:
 | Tool | What it does |
 | --- | --- |
 | `start_worker({ title, prompt, agent?, after? })` | Starts a worker in a new worktree. `agent` must be one you ticked; without it the lead's own agent is used if you ticked it. `after` lists workers that must finish first; the worker then starts with their changes applied in that order. Returns the worker's id. |
-| `list_workers()` | Each worker's id, title, agent, state and number of changed files. States: `waiting_to_start`, `working`, `needs_person`, `finished`, `failed`, `stopped`. |
+| `list_workers()` | Each worker's id, title, agent, state and number of changed files. States: `waiting_to_start`, `waiting_for_setup` (the project's [setup command](setup.md) is running in the worker's worktree), `working`, `needs_person` (this includes a setup that did not finish, which only the person can run again or skip), `finished`, `failed`, `stopped`. |
 | `read_worker({ id })` | The state, the worker's last message (the last 4,000 characters), the changed files with line counts, and the check result if there is one. |
 | `message_worker({ id, text })` | Sends a follow-up to a worker whose turn has ended. Counts toward the message limit. |
 | `wait({ ids?, seconds })` | Returns when one of the named workers (or any) changes state, the team stops, or the time runs out, at most 100 seconds. |

@@ -37,7 +37,7 @@ if (command === 'kill') {
   process.exit(0);
 }
 if (command === 'run') {
-  const valued = new Set(['--name', '--pull', '--label', '--workdir', '--mount', '--network', '--cap-drop', '--security-opt', '--pids-limit', '--memory', '--cpus', '--user', '--userns', '--env']);
+  const valued = new Set(['--name', '--pull', '--label', '--workdir', '--mount', '--network', '--cap-drop', '--security-opt', '--pids-limit', '--memory', '--cpus', '--user', '--userns', '--env', '--publish']);
   const opts = { env: {}, mounts: [] };
   let i = 1, name = '';
   for (; i < args.length; i++) {

@@ -2,6 +2,7 @@ import { lstat, opendir, readdir, realpath, rm } from 'node:fs/promises';
 import { join, resolve, sep } from 'node:path';
 import { dropRefs } from './checkpoints.mjs';
 import { pruneWorktrees, repoInfo, repoOfWorktree, worktreeStatus } from './git.mjs';
+import { setupUnsettled } from './setup.mjs';
 import { HttpError, isDirectory, now } from './util.mjs';
 
 export const BUCKETS = ['working', 'needs-you', 'review', 'failed', 'done'];
@@ -10,7 +11,7 @@ const STATUS_TTL = 5000;       // coalesces bursts of requests, e.g. several tur
 const WAIT_BUDGET = 1200;      // how long one request waits for sizes before answering with nulls
 const DONE_LIMIT = 100;        // the Done column lists the newest sessions only; counts stay exact
 
-const working = meta => meta.status === 'running' || meta.status === 'waiting' || meta.check?.status === 'running';
+const working = meta => meta.status === 'running' || meta.status === 'waiting' || meta.check?.status === 'running' || meta.setup?.status === 'running';
 const liveTree = meta => (meta.worktree && !meta.worktree.removed ? meta.worktree : null);
 // What a worktree's changes are counted against. After a merge only work done since then counts; an
 // older merge that did not record its commit has no way to tell, so only uncommitted files count.
@@ -94,8 +95,8 @@ async function walk(root) {
 }
 
 export function createDashboard({ store, hub }) {
-  // A command or a terminal a person started in the session's panel is as much in use as a running check.
-  const busy = meta => working(meta) || hub.commandRunning(meta.id) || hub.terminals.hasRunning(meta.id);
+  // A command, a terminal or an action a person started is as much in use as a running check or setup.
+  const busy = meta => working(meta) || hub.commandRunning(meta.id) || hub.terminals.hasRunning(meta.id) || hub.actionRunning(meta.id);
   const measuring = gate(3);
   const sizeCache = new Map();    // path -> { bytes, at }
   const inflight = new Map();     // path -> Promise<number>
@@ -134,9 +135,11 @@ export function createDashboard({ store, hub }) {
     } catch { return false; }
   }
 
-  function pendingRequest(id) {
+  function pendingRequest(meta) {
+    // A setup that did not finish waits for the person before anything is sent to the agent.
+    if (setupUnsettled(meta)) return { id: 'setup', title: 'Setup did not finish. Run it again or continue without it.', kind: 'setup' };
     try {
-      const { items } = hub.session(id);
+      const { items } = hub.session(meta.id);
       const item = [...items].reverse().find(entry => entry.type === 'permission' && entry.status === 'pending');
       return item ? { id: item.id, title: String(item.title || item.toolName || 'Asking for permission').slice(0, 300), kind: item.kind || 'other' } : null;
     } catch { return null; }
@@ -220,7 +223,7 @@ export function createDashboard({ store, hub }) {
         check: meta.check || null, picked: !!meta.picked,
         worktree: tree ? { branch: tree.branch, baseBranch: tree.baseBranch || null, merged: !!tree.merged,
           dirty: summary?.dirty ?? null, ahead: summary?.ahead ?? null, additions: summary?.additions ?? null, deletions: summary?.deletions ?? null } : null,
-        pending: bucket === 'needs-you' ? pendingRequest(meta.id) : null
+        pending: bucket === 'needs-you' ? pendingRequest(meta) : null
       });
     }
 
@@ -293,7 +296,7 @@ export function createDashboard({ store, hub }) {
       for (const id of new Set(ids)) {
         const meta = metas.find(entry => entry.id === id);
         if (!meta) throw new HttpError(404, 'One of those sessions no longer exists.');
-        if (busy(meta)) throw new HttpError(409, '"' + meta.title + '" is still ' + (meta.status === 'running' ? 'working' : meta.status === 'waiting' ? 'waiting for you' : meta.check?.status === 'running' ? 'running its check' : 'running a command or a terminal') + '. Stop it first, then discard its worktree.');
+        if (busy(meta)) throw new HttpError(409, '"' + meta.title + '" is still ' + (meta.status === 'running' ? 'working' : meta.status === 'waiting' ? 'waiting for you' : meta.check?.status === 'running' ? 'running its check' : meta.setup?.status === 'running' ? 'running its setup' : 'running a command, a terminal or an action') + '. Stop it first, then discard its worktree.');
         chosen.push(meta);
       }
     } else if (target === 'merged') {

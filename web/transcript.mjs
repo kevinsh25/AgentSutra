@@ -6,6 +6,7 @@ import { api, attempt, set, toast, useStore } from '/store.mjs';
 import { Dictation } from '/dictation.mjs';
 import { Button, Icon } from '/ui.mjs';
 import { RestoreNotice, TurnActions } from '/views/checkpoints.mjs';
+import { SetupBlock } from '/views/setup.mjs';
 
 const KIND_ICON = { bash: 'terminal', read: 'file', edit: 'edit', search: 'search', web: 'globe', mcp: 'plug', task: 'bot', other: 'dots' };
 const KIND_VERB = { bash: 'Run', read: 'Read', edit: 'Edit', search: 'Search', web: 'Web', mcp: 'MCP', task: 'Subagent', other: '' };
@@ -171,7 +172,8 @@ class Item extends Component {
       case 'user': return html`<div class=${'msg user' + (item.queued ? ' queued' : '') + (item.dropped ? ' dropped' : '')}>
         ${item.text && html`<div class="bubble">${item.text}</div>`}
         ${item.attachments?.length > 0 && html`<${Attachments} sessionId=${sessionId} files=${item.attachments} />`}
-        ${item.queued && html`<span class="muted small steer-row">Queued, sends when the agent finishes${item.typed && steer && html` <${SteerButton} sessionId=${sessionId} id=${item.id} steer=${steer} />`}</span>`}
+        ${item.queued && item.heldFor === 'setup' && html`<span class="muted small">Held until setup has finished, or you continue without it</span>`}
+        ${item.queued && item.heldFor !== 'setup' && html`<span class="muted small steer-row">Queued, sends when the agent finishes${item.typed && steer && html` <${SteerButton} sessionId=${sessionId} id=${item.id} steer=${steer} />`}</span>`}
         ${item.steering && html`<span class="muted small">Handed to the agent. It reads this at its next step; the turn goes on.</span>`}
         ${item.redirecting && html`<span class="muted small">Stopping the agent, then sending this.</span>`}
         ${item.steered === 'inject' && html`<span class="muted small">Sent while the agent was working. It read this at the step above.</span>`}
@@ -214,9 +216,10 @@ export function Transcript({ items, session, compact }) {
   }, [target, items, session.id]);
   const working = session.status === 'running';
   const last = items?.at(-1);
-  const quiet = working && !(last && (last.streaming || (last.type === 'tool' && (last.status === 'running' || last.status === 'pending'))));
+  const quiet = working && session.setup?.status !== 'running' && !(last && (last.streaming || (last.type === 'tool' && (last.status === 'running' || last.status === 'pending'))));
   return html`<div class=${'transcript' + (compact ? ' compact' : '')} ref=${ref} onScroll=${onScroll}>
     <div class="transcript-inner">
+      ${session.setup && html`<${SetupBlock} session=${session} />`}
       ${items === undefined ? html`<p class="muted pad">Loading…</p>`
         : items.map(item => html`<div class="tr-item" key=${item.id} data-item=${item.id}><${Item} item=${item} sessionId=${session.id} steer=${steer} /></div>`)}
       ${session.note && html`<div class="notice notice-info">${session.note}</div>`}

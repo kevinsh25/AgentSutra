@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { nextCron, parseCron } from './cron.mjs';
 import { createSecrets } from './secrets.mjs';
+import { setupUnsettled } from './setup.mjs';
 import { repoInfo } from './git.mjs';
 import { DEFAULT_MAX_PER_DAY, MAX_ISSUE_PAGES, MAX_STARTS_PER_POLL, POLL_MS, SEEN_LIMIT, checksPrompt, failedChecks, issuePrompt, kindOf, listIssues, parseTrigger, pickIssues, triggerOf, webhookPrompt } from './triggers.mjs';
 import { limitReason, startOfDay } from './usage.mjs';
@@ -64,9 +65,12 @@ export function parseSchedule(input) {
   throw new HttpError(400, 'Unknown schedule type.');
 }
 
-const running = meta => meta?.status === 'running' || meta?.status === 'waiting';
+// A setup that is not running and has not passed or been answered: nobody is there to run it again or continue, so the run did not finish.
+const setupStuck = meta => !!meta && setupUnsettled(meta) && meta.setup.status !== 'running';
+const running = meta => meta?.status === 'running' || meta?.status === 'waiting' || setupStuck(meta);   // "no overlap" counts a run stuck in setup as not finished
 // How a session that an automation started has ended, from its metadata.
 export function outcomeOf(meta) {
+  if (setupStuck(meta)) return 'setup';   // before 'running': the session waits under Needs you, and the run still counts as not finished
   if (running(meta)) return 'running';
   if (meta.status === 'error') return 'failed';
   if (meta.stopped || /^The app restarted/.test(meta.note || '')) return 'stopped';
@@ -156,7 +160,7 @@ export function createScheduler({ store, hub, clock = now }) {
     if (automation.skipIfRunning !== false) {
       const last = history.find(entry => entry.sessionId);
       const meta = last && hub.sessions().find(entry => entry.id === last.sessionId);
-      if (running(meta)) return { code: 'running', note: meta.status === 'waiting' ? 'The previous run is waiting for approval.' : 'The previous run is still working.' };
+      if (running(meta)) return { code: 'running', note: setupStuck(meta) ? 'The previous run\'s setup did not finish and is waiting for you.' : meta.status === 'waiting' ? 'The previous run is waiting for approval.' : 'The previous run is still working.' };
     }
     if (automation.maxPerDay) {
       if (startedToday(automation, t) >= automation.maxPerDay) return { code: 'daily-max', note: 'Already started ' + automation.maxPerDay + (automation.maxPerDay === 1 ? ' run' : ' runs') + ' today, the most allowed.' };
