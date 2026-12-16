@@ -75,7 +75,7 @@ function patchRows(patch) {
   return rows;
 }
 
-function FileDiff({ file, open, onToggle, review }) {
+export function FileDiff({ file, open, onToggle, review }) {
   const label = { added: 'A', deleted: 'D', renamed: 'R', modified: 'M' }[file.status] || 'M';
   return html`<section class="file">
     <button class="file-head" onClick=${onToggle} aria-expanded=${open}>

@@ -11,6 +11,7 @@ import { branches, repoInfo } from './git.mjs';
 import { createHub } from './hub.mjs';
 import { enabledServers, probeAll, readManifest, writeManifest } from './mcp.mjs';
 import { createProviders } from './providers/index.mjs';
+import { checkpointRoutes } from './routes/checkpoints.mjs';
 import { commandsRoutes } from './routes/commands.mjs';
 import { compareRoutes } from './routes/compare.mjs';
 import { automationRoutes } from './routes/automations.mjs';
@@ -41,13 +42,13 @@ export async function startServer(options = {}) {
   try { return await run(options, store, lock); } catch (error) { lock.release(); throw error; }
 }
 
-async function run({ port = 4517, host = '127.0.0.1', demo = false, token = randomBytes(24).toString('base64url'), remote: remoteSettings, recheckMs, tunnelPort, commandLimitMs, allowSharedHome = false }, store, lock) {
+async function run({ port = 4517, host = '127.0.0.1', demo = false, token = randomBytes(24).toString('base64url'), remote: remoteSettings, recheckMs, tunnelPort, commandLimitMs, checkpointLimits, allowSharedHome = false }, store, lock) {
   // Off unless asked for (see core/remote.mjs). With it off, none of the code below behaves differently.
   const remote = remoteSettings ? createRemote({ root: store.root, recheckMs, ...remoteSettings }) : null;
   if (remote?.publicHost && !['127.0.0.1', 'localhost', '::1'].includes(host)) throw new Error('With a public host the app listens on this computer only.');
   const providers = createProviders({ store, demo });
   await providers.detect();
-  const hub = createHub({ store, providers, commandLimitMs });
+  const hub = createHub({ store, providers, commandLimitMs, checkpointLimits });
   const scheduler = createScheduler({ store, hub });
   const streams = new Set();
   const deviceStreams = new Set();   // these get only what core/remote.mjs lets a device see
@@ -187,7 +188,7 @@ async function run({ port = 4517, host = '127.0.0.1', demo = false, token = rand
     const shown = reply => !device || !record(reply) ? reply : reply.worktree ? remote.sessionForDevice(reply) : record(reply.session) ? { ...reply, session: remote.sessionForDevice(reply.session) } : reply;
 
     // Feature areas keep their routes in their own modules.
-    for (const handle of [automationRoutes, dashboardRoutes, modelRoutes, compareRoutes, commandsRoutes, sessionRoutes, reviewRoutes, remoteRoutes]) {
+    for (const handle of [automationRoutes, dashboardRoutes, modelRoutes, compareRoutes, commandsRoutes, checkpointRoutes, sessionRoutes, reviewRoutes, remoteRoutes]) {
       const answer = await handle({ route, method, parts, id, sub, body, url, store, hub, providers, scheduler, remote, device });
       if (answer?.bytes) {   // a file download
         response.writeHead(answer.status || 200, { ...answer.headers, 'cache-control': 'no-store', 'content-length': answer.bytes.length });

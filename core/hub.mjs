@@ -1,6 +1,7 @@
 import { mkdirSync, realpathSync } from 'node:fs';
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { resolveAttachments } from './attachments.mjs';
+import { createCheckpoints } from './checkpoints.mjs';
 import { createChecks, parseCheck } from './checks.mjs';
 import { createCommands } from './commands.mjs';
 import { createComments } from './comments.mjs';
@@ -26,7 +27,7 @@ function within(root, path) {
 
 const COMMAND_WAIT = 'Wait for the command to finish, or stop it first.';
 
-export function createHub({ store, providers, commandLimitMs }) {
+export function createHub({ store, providers, commandLimitMs, checkpointLimits }) {
   const listeners = new Set();
   const sessions = new Map();   // id -> runtime
   const creating = new Set();   // worktree folders being made right now, before their session exists
@@ -70,6 +71,13 @@ export function createHub({ store, providers, commandLimitMs }) {
   }
   const checks = createChecks({ store, touch });
   const commands = createCommands({ store, get, leaving, broadcast, limitMs: commandLimitMs });   // typed by a person in the commands panel; see core/commands.mjs
+  // Files are put back to an earlier checkpoint only while nothing is writing to the folder; see core/checkpoints.mjs.
+  const checkpoints = createCheckpoints({
+    store, get, leaving, publishing, upsert, touch, limits: checkpointLimits, items: load,
+    blocked: session => session.permissions.size || session.meta.status === 'waiting' ? 'The agent is waiting for an answer. Answer or decline it first.'
+      : session.busy || session.meta.status === 'running' ? 'Wait for the agent to finish, or stop it first.'
+      : commands.running(session) ? COMMAND_WAIT : checks.running(session) ? 'Wait for the check to finish, or stop it first.' : null
+  });
   function project(id) {
     const found = store.state.projects.find(p => p.id === id);
     if (!found) throw new HttpError(404, 'That project no longer exists.');
@@ -200,7 +208,7 @@ export function createHub({ store, providers, commandLimitMs }) {
     };
   }
 
-  async function runTurn(session, text, userItemId, files = []) {
+  async function runTurn(session, text, userItemId, files = [], itemId = userItemId) {
     session.busy = true;
     session.stopping = false;
     touch(session, { status: 'running', note: undefined, lastError: undefined, stopped: undefined });
@@ -217,7 +225,11 @@ export function createHub({ store, providers, commandLimitMs }) {
         if (session.removing || session.gone) { try { await driver.close(); } catch { /* already gone */ } leaving(session); }
         session.driver = driver;
       }
-      await session.driver.send(text, files);
+      // Right before the agent is handed the message: the files as they are now. It never fails or holds up the turn for long.
+      const marks = await checkpoints.before(session, itemId);
+      if (marks && itemId) upsert(session, { id: itemId, ...marks });
+      const lead = checkpoints.takeNote(session, text);   // after a restore, the first message says so
+      await session.driver.send(lead ? lead + '\n\n' + text : text, files);
     } catch (error) {
       if (!session.stopping) failed = error;
     }
@@ -298,6 +310,7 @@ export function createHub({ store, providers, commandLimitMs }) {
     if (session.meta.closed) throw new HttpError(409, 'This session is closed because its worktree was removed.');
     leaving(session);
     publishing(session);
+    if (session.restoring) throw new HttpError(409, 'Files are being restored. Send the message in a moment.');
     const itemId = newId('u_');
     const extra = files.length ? { attachments: files } : {};
     if (session.busy) {
@@ -308,7 +321,7 @@ export function createHub({ store, providers, commandLimitMs }) {
     upsert(session, { id: itemId, type: 'user', text, ...extra });
     checks.stop(session);   // runTurn waits for it to be gone
     if (!session.meta.titled) touch(session, { title: titleFrom(text || files[0].name), titled: true });
-    runTurn(session, text, undefined, files);
+    runTurn(session, text, undefined, files, itemId);
     return session.meta;
   }
 
@@ -445,6 +458,7 @@ export function createHub({ store, providers, commandLimitMs }) {
       await Promise.all([closeDriver(session), checks.stop(session), commands.stop(session)]);
       const tree = session.meta.worktree;
       if (tree && !tree.removed) await git.removeWorktree(tree.repo, tree.path, tree.branch);
+      await checkpoints.drop(session.meta, { forget: true });
     } catch (error) {
       session.removing = false;   // the session stays, and can be deleted again once the folder is free
       throw new HttpError(409, error.message);
@@ -500,6 +514,7 @@ export function createHub({ store, providers, commandLimitMs }) {
         try {
           await Promise.all([closeDriver(session), checks.stop(session), commands.stop(session)]);
           await git.removeWorktree(tree.repo, tree.path, tree.merged ? null : tree.branch);
+          await checkpoints.drop(meta);
         } finally { session.removing = false; }
         touch(session, { worktree: { ...tree, removed: true }, closed: true, archived: true });
         emitter(session).info(tree.merged ? 'Removed the worktree. The merged branch ' + tree.branch + ' was kept.' : 'Removed the worktree and its branch.');
@@ -629,6 +644,7 @@ export function createHub({ store, providers, commandLimitMs }) {
 
   return {
     commandRunning: id => { const found = sessions.get(id); return !!found && commands.running(found); },
+    checkpoints: { overview: checkpoints.overview, diff: checkpoints.diff, restore: checkpoints.restore },
     review, commands: { start: (id, line) => { if (get(id).publishing) throw new HttpError(409, 'This session\'s branch is being published. Wait for it to finish.'); return commands.start(id, line); }, state: commands.state, stop: id => commands.stop(get(id)).then(() => commands.state(id)) },
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     broadcast,
