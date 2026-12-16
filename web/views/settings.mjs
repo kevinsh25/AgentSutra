@@ -2,6 +2,7 @@ import { html, useState } from '/vendor/preact-htm.mjs';
 import { api, attempt, useStore } from '/store.mjs';
 import { sendTestNotification, setNotificationsEnabled, useNotificationState } from '/notify.mjs';
 import { Button, Confirm, Icon, MODES } from '/ui.mjs';
+import { DevicesPanel } from '/views/devices.mjs';
 
 const NOTE = {
   on: 'On. You will be notified when a session needs your approval, and when one finishes or fails while this window is in the background.',
@@ -32,6 +33,7 @@ export function SettingsView() {
   const sessions = useStore(s => s.sessions);
   const version = useStore(s => s.version);
   const dataDir = useStore(s => s.dataDir);
+  const remote = useStore(s => s.remote);
   const [removing, setRemoving] = useState(null);
   const save = patch => attempt(() => api('PUT', 'settings', patch));
   return html`<main class="page">
@@ -43,6 +45,7 @@ export function SettingsView() {
           html`<button role="radio" aria-checked=${(settings.theme || 'system') === id} class=${(settings.theme || 'system') === id ? 'on' : ''} onClick=${() => save({ theme: id })}>${label}</button>`)}</div>
       </section>
       <${Notifications} />
+      ${remote?.enabled && !remote.device && html`<${DevicesPanel} />`}
       <section class="block form">
         <h2>New sessions</h2>
         <label>Default permission mode<select class="input" value=${settings.defaultMode || 'ask'} onChange=${event => save({ defaultMode: event.target.value })}>
