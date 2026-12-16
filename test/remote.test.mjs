@@ -17,7 +17,10 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 const GATE = /not allowed to do that/;
 
 // One HTTP request with any Host, Origin and cookie, because fetch() will not let a test choose the Host.
-function send(port, path, { method = 'GET', host, origin, cookie, body, headers = {}, tls } = {}) {
+// Given an app in public-host mode, a request that claims any name but this computer's goes to the tunnel's port, as a tunnel would send it.
+const localName = host => /^(127\.0\.0\.1|localhost|\[::1\])(:|$)/i.test(host || '');
+function send(target, path, { method = 'GET', host, origin, cookie, body, headers = {}, tls } = {}) {
+  const port = typeof target === 'number' ? target : target.tunnelPort && host && !localName(host) ? target.tunnelPort : target.port;
   return new Promise((resolve, reject) => {
     const data = body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body);
     const all = { ...(host ? { host } : {}), ...(origin ? { origin } : {}), ...(cookie ? { cookie } : {}),
@@ -42,15 +45,15 @@ async function remoteApp(t, { home, remote = { publicHost: PUBLIC }, ...options 
   const app = await startServer({ port: 0, home, demo: true, remote, recheckMs: 100, ...options });
   cleanup(t, () => app.close());
   const owner = { host: '127.0.0.1:' + app.port, cookie: 'agentsutra_session=' + app.token };
-  const api = (method, path, body) => send(app.port, '/api/' + path, { method, body, ...owner });
+  const api = (method, path, body) => send(app, '/api/' + path, { method, body, ...owner });
   const code = async () => (await api('POST', 'devices/pairing', {})).json.code;
-  const claim = (codeText, name = 'Test phone', extra = {}) => send(app.port, '/pair/claim', { method: 'POST', host: PUBLIC, origin: ORIGIN, body: { code: codeText, name }, ...extra });
+  const claim = (codeText, name = 'Test phone', extra = {}) => send(app, '/pair/claim', { method: 'POST', host: PUBLIC, origin: ORIGIN, body: { code: codeText, name }, ...extra });
   const pair = async (name) => {
     const response = await claim(await code(), name);
     assert.equal(response.status, 200, response.text);
     return /agentsutra_device=([^;]+)/.exec(response.headers['set-cookie'][0])[1];
   };
-  const asDevice = (token, path, options = {}) => send(app.port, path, { host: PUBLIC, cookie: 'agentsutra_device=' + token, origin: options.method && options.method !== 'GET' ? ORIGIN : undefined, ...options });
+  const asDevice = (token, path, options = {}) => send(app, path, { host: PUBLIC, cookie: 'agentsutra_device=' + token, origin: options.method && options.method !== 'GET' ? ORIGIN : undefined, ...options });
   return { app, home, owner, api, code, claim, pair, asDevice };
 }
 
@@ -114,8 +117,8 @@ test('without --remote every remote route answers like an unknown route', async 
   for (const path of ['/pair', '/pair/', '/pair/app.mjs', '/pair/claim', '/pair.html', '/pair/pair.html']) assert.deepEqual(await probe('GET', path), page, path);
   assert.deepEqual(await probe('POST', '/pair/claim', { code: 'AAAA-AAAA' }), await probe('POST', '/nothing-here', {}));
   // A public name is not a local Host here, exactly as before.
-  assert.equal((await send(app.port, '/api/state', { host: PUBLIC, cookie: 'agentsutra_session=' + app.token })).status, 403);
-  assert.equal((await send(app.port, '/pair', { host: PUBLIC })).status, 403);
+  assert.equal((await send(app, '/api/state', { host: PUBLIC, cookie: 'agentsutra_session=' + app.token })).status, 403);
+  assert.equal((await send(app, '/pair', { host: PUBLIC })).status, 403);
   const state = await (await raw('GET', '/api/state')).json();
   assert.equal(state.remote, undefined, 'the page is not told about devices');
   assert.equal((await fetch(base + '/', { headers: { cookie: 'agentsutra_session=' + app.token } })).headers.get('strict-transport-security'), null);
@@ -134,11 +137,11 @@ test('a device pairs once with a code made at the computer, and only its hash is
   assert.equal(made.json.url, ORIGIN + '/pair');
 
   // Without a session the pairing page is served, and the code works typed loosely.
-  const page = await send(app.port, '/pair', { host: PUBLIC });
+  const page = await send(app, '/pair', { host: PUBLIC });
   assert.equal(page.status, 200);
   assert.match(page.text, /Pair this device/);
   assert.match(page.headers['content-security-policy'], /default-src 'self'/);
-  assert.equal((await send(app.port, '/pair/app.mjs', { host: PUBLIC })).status, 200);
+  assert.equal((await send(app, '/pair/app.mjs', { host: PUBLIC })).status, 200);
 
   const response = await claim(' ' + made.json.code.toLowerCase().replace('-', ' ') + ' ', 'Kevin’s <phone>');
   assert.equal(response.status, 200, response.text);
@@ -192,10 +195,10 @@ test('wrong, replayed and expired codes are refused without saying which', async
 
   // Garbage input never pairs.
   for (const body of [{}, { code: 5 }, { code: ['AAAA-AAAA'] }, { code: '' }, { code: null, name: {} }]) {
-    const response = await send(app.port, '/pair/claim', { method: 'POST', host: PUBLIC, origin: ORIGIN, body, headers: { 'x-forwarded-for': '10.0.3.1' } });
+    const response = await send(app, '/pair/claim', { method: 'POST', host: PUBLIC, origin: ORIGIN, body, headers: { 'x-forwarded-for': '10.0.3.1' } });
     assert.ok([400, 429].includes(response.status), JSON.stringify(body));
   }
-  assert.equal((await send(app.port, '/pair/claim', { method: 'POST', host: PUBLIC, origin: ORIGIN, body: '{nope', headers: { 'x-forwarded-for': '10.0.3.2' } })).status, 400);
+  assert.equal((await send(app, '/pair/claim', { method: 'POST', host: PUBLIC, origin: ORIGIN, body: '{nope', headers: { 'x-forwarded-for': '10.0.3.2' } })).status, 400);
   assert.equal((await api('GET', 'devices')).json.devices.length, 0);
 });
 
@@ -236,7 +239,7 @@ test('two pairing dialogs at once each give one device, and a wrong try counts a
 test('only the computer can make codes and manage devices', async t => {
   const { app, pair, asDevice, api } = await remoteApp(t);
   const token = await pair('phone');
-  assert.equal((await send(app.port, '/api/devices/pairing', { method: 'POST', host: PUBLIC, origin: ORIGIN, body: {} })).status, 401);
+  assert.equal((await send(app, '/api/devices/pairing', { method: 'POST', host: PUBLIC, origin: ORIGIN, body: {} })).status, 401);
   for (const [method, path] of [['GET', '/api/devices'], ['POST', '/api/devices/pairing'], ['DELETE', '/api/devices/x'], ['DELETE', '/api/devices']]) {
     const response = await asDevice(token, path, { method, body: method === 'GET' ? undefined : {} });
     assert.equal(response.status, 403, method + ' ' + path);
@@ -326,7 +329,7 @@ test('a paired device is refused every route that is not on its list, whatever t
   const unknownRoute = await asDevice(token, '/api/brand-new-route', { method: 'GET' });
   assert.equal(unknownRoute.status, 403, 'a route nobody has opened yet is closed');
   assert.equal((await asDevice(token, '/api/fs?path=%2F')).status, 403);
-  assert.equal((await send(app.port, '/api/fs', { host: PUBLIC })).status, 401);
+  assert.equal((await send(app, '/api/fs', { host: PUBLIC })).status, 401);
 });
 
 test('a paired device can see sessions, answer approvals, send messages and stop agents', async t => {
@@ -351,8 +354,12 @@ test('a paired device can see sessions, answer approvals, send messages and stop
   assert.equal((await asDevice(token, '/api/sessions/' + session.id + '/diff')).status, 200);
 
   const ask = view.items.find(item => item.type === 'permission' && item.status === 'pending');
-  const answered = await asDevice(token, '/api/sessions/' + session.id + '/permissions/' + ask.id, { method: 'POST', body: { decision: 'allow' } });
+  // "Always allow" can change the agent's mode or save rules that outlive the device, so from a device it is one plain allow.
+  const answered = await asDevice(token, '/api/sessions/' + session.id + '/permissions/' + ask.id, { method: 'POST', body: { decision: 'always' } });
   assert.equal(answered.status, 200, answered.text);
+  const recorded = (await asDevice(token, '/api/sessions/' + session.id)).json.items.find(item => item.id === ask.id);
+  assert.equal(recorded.status, 'allowed');
+  assert.equal(recorded.always, undefined);
   for (let i = 0; i < 400 && (await asDevice(token, '/api/sessions/' + session.id)).json.session.status !== 'idle'; i++) await new Promise(resolve => setTimeout(resolve, 25));
 
   assert.equal((await asDevice(token, '/api/sessions/' + session.id + '/messages', { method: 'POST', body: { text: 'hello' } })).status, 202);
@@ -361,7 +368,78 @@ test('a paired device can see sessions, answer approvals, send messages and stop
   assert.ok(app.hub.session(session.id), 'the session is still there');
 });
 
+test('a device is not told how this computer is set up, in the state or in the event stream', async t => {
+  const repo = tempRepo(t);
+  const { app, api, pair, asDevice } = await remoteApp(t);
+  const token = await pair('phone');
+  const saved = await api('PUT', 'settings', { customAgents: [{ label: 'Mine', command: '/usr/local/bin/myagent', args: ['acp', '--api-key', 'sk-FAKE-123'] }],
+    agents: { claude: { command: '/home/me/bin/claude-wrapper', args: ['--token', 'tok-FAKE'] } } });
+  assert.equal(saved.status, 200, saved.text);
+
+  const stream = await new Promise((resolve, reject) => {
+    const req = httpRequest({ host: '127.0.0.1', port: app.tunnelPort, path: '/api/events', headers: { host: PUBLIC, cookie: 'agentsutra_device=' + token } }, resolve);
+    req.on('error', reject);
+    req.end();
+  });
+  cleanup(t, () => stream.destroy());
+  let streamed = '';
+  stream.setEncoding('utf8');
+  stream.on('data', chunk => { streamed += chunk; });
+
+  const project = (await api('POST', 'projects', { path: repo })).json;
+  assert.equal((await api('PATCH', 'projects/' + project.id, { check: { command: 'npm', args: ['test', '--token=XYZ-FAKE'] } })).status, 200);
+  app.hub.broadcast({ type: 'automations', automations: [{ name: 'nightly', prompt: 'SECRET-PROMPT deploy' }] });
+  app.hub.broadcast({ type: 'something-new', detail: 'FUTURE-FAKE' });
+  app.hub.broadcast({ type: 'turn', sessionId: 'marker', ok: true });
+  for (let i = 0; i < 200 && !streamed.includes('"marker"'); i++) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.match(streamed, /"marker"/, 'events a device may see still arrive');
+  assert.match(streamed, /"type":"projects"/);
+
+  const state = (await asDevice(token, '/api/state')).json;
+  const seen = JSON.stringify(state) + streamed;
+  assert.doesNotMatch(seen, /sk-FAKE|tok-FAKE|XYZ-FAKE|myagent|claude-wrapper|SECRET-PROMPT|FUTURE-FAKE|"automations":\[\{/);
+  assert.ok(!seen.includes(JSON.stringify(repo).slice(1, -1)), 'no project folder');
+  assert.ok(!seen.includes(JSON.stringify(process.execPath).slice(1, -1)), 'no program paths');
+  assert.ok(state.providers.length > 0 && state.projects.length === 1);
+  for (const agent of state.providers) assert.deepEqual(Object.keys(agent).sort(), ['available', 'enabled', 'id', 'kind', 'label', 'models']);
+  assert.deepEqual(state.projects[0], { id: project.id, name: project.name, git: true });
+  // The computer itself still sees all of it.
+  const own = (await api('GET', 'state')).json;
+  assert.ok(own.projects[0].path && own.projects[0].check && own.providers.some(agent => agent.command));
+});
+
 // ---- cookies, hosts and origins ------------------------------------------------------------
+
+test('whatever arrives on the tunnel port is a visitor, whatever Host it claims', async t => {
+  const { app, api, pair, claim, code } = await remoteApp(t);
+  assert.ok(app.tunnelPort && app.tunnelPort !== app.port);
+  const ownerCookie = 'agentsutra_session=' + app.token;
+  // A proxy that rewrites Host, or a visitor who sets it, must not land on the computer's own side.
+  for (const host of ['localhost', 'LOCALHOST', 'localhost:' + app.port, '127.0.0.1:' + app.port, '[::1]:' + app.port, '127.0.0.1:' + app.tunnelPort, 'localhost:' + app.tunnelPort, '127.0.0.1']) {
+    const launch = await send(app.tunnelPort, '/?token=' + app.token, { host });
+    assert.equal(launch.status, 403, host);
+    assert.equal(launch.headers['set-cookie'], undefined, host);
+    assert.match(launch.json.error, /pass the Host header through unchanged/);
+    assert.equal((await send(app.tunnelPort, '/api/state', { host, cookie: ownerCookie })).status, 403, host);
+    assert.equal((await send(app.tunnelPort, '/api/devices/pairing', { method: 'POST', host, cookie: ownerCookie, origin: 'http://' + host, body: {} })).status, 403, host);
+  }
+  // The computer's own port does not answer to the public name, so a device cannot be paired or used there.
+  const device = await pair('phone');
+  assert.equal((await send(app.port, '/pair', { host: PUBLIC })).status, 403);
+  assert.equal((await send(app.port, '/api/state', { host: PUBLIC, cookie: 'agentsutra_device=' + device })).status, 403);
+  assert.equal((await send(app.port, '/?token=' + app.token, { host: PUBLIC })).status, 403);
+  // A proxy pointed at the computer's own port by mistake gives itself away by the headers it adds.
+  for (const header of ['x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'forwarded', 'x-real-ip', 'cf-connecting-ip', 'via']) {
+    const response = await send(app.port, '/?token=' + app.token, { host: '127.0.0.1:' + app.port, headers: { [header]: '203.0.113.5' } });
+    assert.equal(response.status, 403, header);
+    assert.match(response.json.error, new RegExp('must point at port ' + app.tunnelPort));
+    assert.equal((await send(app.port, '/api/state', { host: '127.0.0.1:' + app.port, cookie: ownerCookie, headers: { [header]: '203.0.113.5' } })).status, 403, header);
+  }
+  assert.equal((await api('GET', 'state')).status, 200, 'the computer itself is unaffected');
+
+  // A device name is shown in the list and the log: no markup, control, invisible or direction-changing characters.
+  assert.equal((await claim(await code(), '\u202Eevil\u2028<b>pho\u200Bne\u0085\u2066')).json.name, 'evilbphone');
+});
 
 test('a device cookie works only on the public name, from the public origin', async t => {
   const { app, pair, asDevice, api } = await remoteApp(t);
@@ -372,37 +450,37 @@ test('a device cookie works only on the public name, from the public origin', as
   assert.equal((await asDevice(token, '/api/state', { origin: ORIGIN })).status, 200, 'a same-origin read that sends Origin');
   // Another Host, forged or real.
   for (const host of ['evil.example', 'evil.example:443', PUBLIC + '.evil.example', 'x' + PUBLIC, PUBLIC + ':8443', '']) {
-    const response = await send(app.port, '/api/state', { host: host || undefined, cookie: deviceCookie, headers: host ? {} : { host: 'bad host' } });
+    const response = await send(app, '/api/state', { host: host || undefined, cookie: deviceCookie, headers: host ? {} : { host: 'bad host' } });
     assert.equal(response.status, 403, 'Host ' + host);
   }
   // The loopback name carries the administrator session, never a device.
-  assert.equal((await send(app.port, '/api/state', { host: '127.0.0.1:' + app.port, cookie: deviceCookie })).status, 401);
-  assert.equal((await send(app.port, '/api/state', { host: 'localhost:' + app.port, cookie: deviceCookie })).status, 401);
+  assert.equal((await send(app, '/api/state', { host: '127.0.0.1:' + app.port, cookie: deviceCookie })).status, 401);
+  assert.equal((await send(app, '/api/state', { host: 'localhost:' + app.port, cookie: deviceCookie })).status, 401);
   // Cross-site and wrong-origin requests.
   for (const origin of ['https://evil.example', 'http://' + PUBLIC, 'https://' + PUBLIC + ':444', 'null', 'https://' + PUBLIC + '.evil.example', ORIGIN + '/']) {
     assert.equal((await asDevice(token, '/api/sessions/x1/interrupt', { method: 'POST', body: {}, origin })).status, 403, 'Origin ' + origin);
     assert.equal((await asDevice(token, '/api/state', { origin })).status, 403, 'read with Origin ' + origin);
   }
-  const noOrigin = await send(app.port, '/api/sessions/x1/interrupt', { method: 'POST', host: PUBLIC, cookie: deviceCookie, body: {} });
+  const noOrigin = await send(app, '/api/sessions/x1/interrupt', { method: 'POST', host: PUBLIC, cookie: deviceCookie, body: {} });
   assert.equal(noOrigin.status, 403, 'a change with no Origin at all is refused for a device');
-  assert.equal((await send(app.port, '/api/sessions/x1/interrupt', { method: 'POST', host: PUBLIC, cookie: deviceCookie, origin: ORIGIN, body: 'x=1', headers: { 'content-type': 'text/plain' } })).status, 415);
+  assert.equal((await send(app, '/api/sessions/x1/interrupt', { method: 'POST', host: PUBLIC, cookie: deviceCookie, origin: ORIGIN, body: 'x=1', headers: { 'content-type': 'text/plain' } })).status, 415);
 
   // The launch token and the administrator cookie are worth nothing on the public name.
-  assert.equal((await send(app.port, '/?token=' + app.token, { host: PUBLIC })).status, 403);
-  assert.equal((await send(app.port, '/?token=' + app.token, { host: PUBLIC, cookie: deviceCookie })).status, 403);
-  assert.equal((await send(app.port, '/api/state', { host: PUBLIC, cookie: 'agentsutra_session=' + app.token })).status, 401);
-  assert.equal((await send(app.port, '/api/devices', { host: PUBLIC, cookie: 'agentsutra_session=' + app.token })).status, 401);
-  assert.equal((await send(app.port, '/api/state', { host: PUBLIC, cookie: deviceCookie + '; agentsutra_session=' + app.token })).status, 200, 'and does not break a device that also holds it');
-  assert.equal((await send(app.port, '/api/devices', { host: PUBLIC, origin: ORIGIN, cookie: deviceCookie + '; agentsutra_session=' + app.token })).status, 403);
-  assert.equal((await send(app.port, '/?token=wrong', { host: '127.0.0.1:' + app.port })).status, 403);
-  assert.equal((await send(app.port, '/api/state', { host: 'evil.example:' + app.port, cookie: 'agentsutra_session=' + app.token })).status, 403);
+  assert.equal((await send(app, '/?token=' + app.token, { host: PUBLIC })).status, 403);
+  assert.equal((await send(app, '/?token=' + app.token, { host: PUBLIC, cookie: deviceCookie })).status, 403);
+  assert.equal((await send(app, '/api/state', { host: PUBLIC, cookie: 'agentsutra_session=' + app.token })).status, 401);
+  assert.equal((await send(app, '/api/devices', { host: PUBLIC, cookie: 'agentsutra_session=' + app.token })).status, 401);
+  assert.equal((await send(app, '/api/state', { host: PUBLIC, cookie: deviceCookie + '; agentsutra_session=' + app.token })).status, 200, 'and does not break a device that also holds it');
+  assert.equal((await send(app, '/api/devices', { host: PUBLIC, origin: ORIGIN, cookie: deviceCookie + '; agentsutra_session=' + app.token })).status, 403);
+  assert.equal((await send(app, '/?token=wrong', { host: '127.0.0.1:' + app.port })).status, 403);
+  assert.equal((await send(app, '/api/state', { host: 'evil.example:' + app.port, cookie: 'agentsutra_session=' + app.token })).status, 403);
   assert.equal((await api('GET', 'state')).status, 200, 'the computer itself is unaffected');
-  assert.equal((await send(app.port, '/?token=' + app.token, { host: '127.0.0.1:' + app.port })).status, 302);
+  assert.equal((await send(app, '/?token=' + app.token, { host: '127.0.0.1:' + app.port })).status, 302);
 });
 
 test('a visitor who is not paired gets the same refusals as today and nothing else is served', async t => {
   const { app } = await remoteApp(t);
-  const stranger = path => send(app.port, path, { host: PUBLIC });
+  const stranger = path => send(app, path, { host: PUBLIC });
   assert.equal((await stranger('/')).status, 401);
   assert.match((await stranger('/')).text, /Open AgentSutra from your terminal/);
   assert.match((await stranger('/')).text, /href="\/pair"/, 'and points at pairing');
@@ -417,11 +495,11 @@ test('a visitor who is not paired gets the same refusals as today and nothing el
   const manifest = JSON.parse((await stranger('/manifest.webmanifest')).text);
   assert.equal(manifest.start_url, '/', 'relative, so it follows whichever origin installed it');
   assert.ok(manifest.icons.every(icon => icon.src.startsWith('/')));
-  assert.equal((await send(app.port, '/pair/claim', { method: 'POST', host: PUBLIC, body: { code: 'AAAA-AAAA' } })).status, 403, 'pairing needs the public origin');
-  assert.equal((await send(app.port, '/pair/claim', { method: 'POST', host: PUBLIC, origin: 'https://evil.example', body: { code: 'AAAA-AAAA' } })).status, 403);
-  assert.equal((await send(app.port, '/pair/claim', { method: 'GET', host: PUBLIC })).status, 405);
-  assert.equal((await send(app.port, '/pair', { host: 'evil.example' })).status, 403);
-  assert.equal((await send(app.port, '/pair', { host: '127.0.0.1:' + app.port })).status, 401, 'the pairing page is not served on the local address');
+  assert.equal((await send(app, '/pair/claim', { method: 'POST', host: PUBLIC, body: { code: 'AAAA-AAAA' } })).status, 403, 'pairing needs the public origin');
+  assert.equal((await send(app, '/pair/claim', { method: 'POST', host: PUBLIC, origin: 'https://evil.example', body: { code: 'AAAA-AAAA' } })).status, 403);
+  assert.equal((await send(app, '/pair/claim', { method: 'GET', host: PUBLIC })).status, 405);
+  assert.equal((await send(app, '/pair', { host: 'evil.example' })).status, 403);
+  assert.equal((await send(app, '/pair', { host: '127.0.0.1:' + app.port })).status, 401, 'the pairing page is not served on the local address');
 });
 
 test('transport hardening: HSTS on the public name, Secure device cookie, no key material', async t => {
@@ -429,12 +507,12 @@ test('transport hardening: HSTS on the public name, Secure device cookie, no key
   const token = await pair('phone');
   const viaPublic = await asDevice(token, '/api/state');
   assert.match(viaPublic.headers['strict-transport-security'], /^max-age=\d{7,}$/);
-  assert.match((await send(app.port, '/pair', { host: PUBLIC })).headers['strict-transport-security'], /max-age/);
-  assert.match((await send(app.port, '/', { host: PUBLIC })).headers['strict-transport-security'], /max-age/);
+  assert.match((await send(app, '/pair', { host: PUBLIC })).headers['strict-transport-security'], /max-age/);
+  assert.match((await send(app, '/', { host: PUBLIC })).headers['strict-transport-security'], /max-age/);
   assert.equal((await api('GET', 'state')).headers['strict-transport-security'], undefined, 'plain loopback is not told to insist on HTTPS');
 
   // The owner's launch cookie does not need Secure on loopback (Safari refuses it there); the device cookie always has it.
-  const launch = await send(app.port, '/?token=' + app.token, { host: '127.0.0.1:' + app.port });
+  const launch = await send(app, '/?token=' + app.token, { host: '127.0.0.1:' + app.port });
   assert.match(launch.headers['set-cookie'][0], /HttpOnly; SameSite=Strict/);
 
   // Nothing a device or the list can fetch carries a token, a hash or a key.
@@ -453,7 +531,7 @@ test('removing a device signs it out at once and ends its open event stream', as
   const [{ id }] = (await api('GET', 'devices')).json.devices.filter(d => d.name === 'lost phone');
 
   const stream = await new Promise((resolve, reject) => {
-    const req = httpRequest({ host: '127.0.0.1', port: app.port, path: '/api/events', headers: { host: PUBLIC, cookie: 'agentsutra_device=' + token } }, resolve);
+    const req = httpRequest({ host: '127.0.0.1', port: app.tunnelPort, path: '/api/events', headers: { host: PUBLIC, cookie: 'agentsutra_device=' + token } }, resolve);
     req.on('error', reject);
     req.end();
   });
@@ -479,7 +557,7 @@ test('an open event stream notices expiry by itself, and clock changes fail clos
   t.mock.method(Date, 'now', () => real() + offset);
 
   const stream = await new Promise((resolve, reject) => {
-    const req = httpRequest({ host: '127.0.0.1', port: app.port, path: '/api/events', headers: { host: PUBLIC, cookie: 'agentsutra_device=' + token } }, resolve);
+    const req = httpRequest({ host: '127.0.0.1', port: app.tunnelPort, path: '/api/events', headers: { host: PUBLIC, cookie: 'agentsutra_device=' + token } }, resolve);
     req.on('error', reject);
     req.end();
   });
@@ -548,16 +626,16 @@ test('with a certificate the app serves HTTPS itself and checks the name on it',
   if (!files) return t.skip('openssl is not on PATH, so no throwaway certificate could be made');
   const { app, claim, owner, api } = await remoteApp(t, { remote: { tlsCert: files.cert, tlsKey: files.key } });
   const tls = { ca: readFileSync(files.cert), servername: 'phone.test', rejectUnauthorized: false, checkServerIdentity: () => undefined, tls: true };
-  const https = (path, options = {}) => send(app.port, path, { ...options, tls: { ca: tls.ca, rejectUnauthorized: false } });
+  const https = (path, options = {}) => send(app, path, { ...options, tls: { ca: tls.ca, rejectUnauthorized: false } });
   assert.match(app.url, /^https:\/\/localhost:\d+\/\?token=/);
 
   // Plain HTTP to the same port is not answered as HTTP.
-  await assert.rejects(send(app.port, '/api/state', owner));
+  await assert.rejects(send(app, '/api/state', owner));
   // The computer's own session, over HTTPS, with a Secure cookie.
   const launch = await https('/?token=' + app.token, { host: 'localhost:' + app.port });
   assert.equal(launch.status, 302);
   assert.match(launch.headers['set-cookie'][0], /HttpOnly; SameSite=Strict; Path=\/; Secure/);
-  assert.match(launch.headers['strict-transport-security'], /max-age/);
+  assert.equal(launch.headers['strict-transport-security'], undefined, 'not for localhost: it would force HTTPS on every other local app in that browser');
   const mine = { host: 'localhost:' + app.port, cookie: 'agentsutra_session=' + app.token };
   const made = await https('/api/devices/pairing', { method: 'POST', body: {}, ...mine });
   assert.equal(made.status, 201);
@@ -567,7 +645,9 @@ test('with a certificate the app serves HTTPS itself and checks the name on it',
   const name = 'phone.test:' + app.port;
   const origin = 'https://' + name;
   assert.equal((await https('/api/state', { host: 'evil.test:' + app.port })).status, 403);
-  assert.equal((await https('/pair', { host: name })).status, 200);
+  const pairPage = await https('/pair', { host: name });
+  assert.equal(pairPage.status, 200);
+  assert.match(pairPage.headers['strict-transport-security'], /max-age/);
   const paired = await https('/pair/claim', { method: 'POST', host: name, origin, body: { code: made.json.code, name: 'tablet' } });
   assert.equal(paired.status, 200, paired.text);
   assert.equal((await https('/pair/claim', { method: 'POST', host: name, origin: 'https://evil.test', body: { code: 'AAAA-AAAA' } })).status, 403);

@@ -1,5 +1,5 @@
 import { html, useEffect, useRef, useState } from '/vendor/preact-htm.mjs';
-import { api, attempt, toast } from '/store.mjs';
+import { api, attempt, toast, useStore } from '/store.mjs';
 import { Button, Icon, Modal } from '/ui.mjs';
 
 // The review loop in the changes panel: comments on diff lines, publishing the branch, and the pull request's status.
@@ -16,11 +16,12 @@ export function useReview(session, data) {
   const [list, setList] = useState([]);
   const [draft, setDraft] = useState(null);   // { path, side, line } while a new comment is being written
   const [editing, setEditing] = useState('');
-  const load = () => api('GET', base).then(result => setList(result.comments), () => {});
+  const device = useStore(s => s.remote?.device);   // a paired phone reads the diff; reviewing and publishing stay on the computer
+  const load = () => device ? undefined : api('GET', base).then(result => setList(result.comments), () => {});
   useEffect(() => { setDraft(null); setEditing(''); }, [session.id]);
   useEffect(() => { load(); }, [session.id, data]);
   return {
-    list, draft, setDraft, editing, setEditing, load, canComment: !session.closed,
+    list, draft, setDraft, editing, setEditing, load, canComment: !session.closed && !device, device,
     async add(text) {
       if (await attempt(() => api('POST', base, { ...draft, text }))) { setDraft(null); load(); return true; }
     },
@@ -207,6 +208,7 @@ export function ReviewTop({ session, review }) {
   const count = fresh.length + (outdated ? stale.length : 0);
   const tree = session.worktree && !session.worktree.removed && !session.closed;
   const send = async () => { setBusy(true); await review.send(outdated); setBusy(false); };
+  if (review.device) return null;
   return html`<div class="review-top">
     ${tree && html`<div class="row wrap"><${Button} size="sm" icon="send" disabled=${working(session)} onClick=${() => setDialog(true)}
       title=${working(session) ? 'Wait for the agent to finish, or stop it first.' : 'Commit the changes and push this branch'}>Publish branch…<//>

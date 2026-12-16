@@ -51,8 +51,28 @@ export const DEVICE_ROUTES = {
   'PATCH sessions/:id': body => Object.keys(body).length === 1 && body.unread === false,
   'POST sessions/:id/messages': true,
   'POST sessions/:id/interrupt': true,
-  'POST sessions/:id/permissions/:id': true
+  'POST sessions/:id/permissions/:id': true,   // "always" from a device is answered as a plain "allow": see deviceDecision
+  'GET sessions/:id/attachments/:id': true     // pictures and files already shown in a conversation the device can read
 };
+
+// "Always allow" can change an agent's permission mode or save rules into the project, and those
+// outlive the device. A device answers this one request and nothing more.
+export const deviceDecision = decision => decision === 'always' ? 'allow' : decision;
+
+// What a device is told about agents and projects: enough to label a session, nothing about how
+// this computer is set up. Agent commands and their arguments are where people put tokens.
+const agentForDevice = p => ({ id: p.id, label: p.label, kind: p.kind, available: !!p.available, enabled: p.enabled !== false,
+  models: Array.isArray(p.models) ? p.models : [] });
+const projectForDevice = p => ({ id: p.id, name: p.name, git: p.git });
+// Events a device stream may carry. Anything not listed is dropped, so a new kind of event is closed to devices too.
+const DEVICE_EVENTS = {
+  hello: e => e, session: e => e, 'session.deleted': e => e, item: e => e, delta: e => e, turn: e => e, state: e => e,
+  projects: e => ({ ...e, projects: (e.projects || []).map(projectForDevice) })
+};
+export const eventForDevice = event => DEVICE_EVENTS[event?.type]?.(event) ?? null;
+
+// Headers a tunnel or proxy adds. The computer's own browser never sends them.
+const FORWARDED = ['forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'x-real-ip', 'cf-connecting-ip', 'cf-ray', 'tailscale-user-login', 'via'];
 
 const wildcardHosts = new Set(['0.0.0.0', '::']);
 const loopbackHosts = new Set(['127.0.0.1', 'localhost', '::1']);
@@ -122,7 +142,7 @@ export function createRemote({ root, publicHost, tlsCert, tlsKey, recheckMs = 50
   const devicesPath = join(root, 'devices.json');
   const logPath = join(root, 'remote-log.jsonl');
   const publicDir = fileURLToPath(new URL('./pair/', import.meta.url));
-  let port = 0;
+  let port = 0, tunnelPort = 0;
 
   // ---- devices: only the SHA-256 of each token is kept ---------------------
   let devices = [];
@@ -165,17 +185,22 @@ export function createRemote({ root, publicHost, tlsCert, tlsKey, recheckMs = 50
   }
 
   // ---- which Host is this? ---------------------------------------------------
-  function hostKind(request) {
+  // With a public host there are two ports. The tunnel is pointed at its own, and whatever arrives
+  // there is somebody else's device, whatever Host it claims: the tunnel connects from this computer,
+  // so neither the socket nor the Host header could tell a visitor from the owner on a shared port.
+  function hostKind(request, viaTunnel) {
     const header = String(request.headers.host || '').toLowerCase();
     const { name, port: hostPort } = splitHost(header);
+    if (publicHost) {
+      if (viaTunnel) return header === publicHost || header === publicHost + ':443' ? 'public' : null;
+      return LOOPBACK_NAMES.has(name) && (!hostPort || hostPort === String(port)) && !FORWARDED.some(h => request.headers[h] !== undefined) ? 'owner' : null;
+    }
     if (LOOPBACK_NAMES.has(name) && (!hostPort || hostPort === String(port))) return 'owner';
-    if (publicHost) return header === publicHost || header === publicHost + ':443' ? 'public' : null;
     try {   // the Host header is whatever the client sent, so a name the certificate API rejects is simply not ours
       if (certificate && name && (isIP(name) ? certificate.checkIP(name) : certificate.checkHost(name))) return 'public';
     } catch { /* fall through */ }
     return null;
   }
-  const secure = request => !!request.socket.encrypted || hostKind(request) === 'public';
   const publicOrigin = request => 'https://' + (publicHost || String(request.headers.host || '').toLowerCase());
 
   // ---- pairing codes ---------------------------------------------------------
@@ -228,7 +253,8 @@ export function createRemote({ root, publicHost, tlsCert, tlsKey, recheckMs = 50
     codes.delete(hit);
     addressFails.delete(address);
 
-    const name = String(nameText || '').replace(/[\u0000-\u001f\u007f<>]/g, '').trim().slice(0, 40) || 'Unnamed device';
+    // No control, invisible or direction-changing characters: the name is shown in the Devices list and the log.
+    const name = String(nameText || '').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}<>]/gu, '').trim().slice(0, 40) || 'Unnamed device';
     const token = randomBytes(32).toString('base64url');
     const now = Date.now();
     const device = { id: newId('d_'), name, hash: sha256(token), createdAt: now, lastSeen: now, lastAddr: address, expiresAt: now + LIFETIME };
@@ -313,10 +339,15 @@ export function createRemote({ root, publicHost, tlsCert, tlsKey, recheckMs = 50
   };
 
   // Runs first for every request. Returns { handled } when the request was answered here, else the kind of Host it came with.
-  async function preflight(request, response, url, { readBody }) {
-    const kind = hostKind(request);
-    if (!kind) throw new HttpError(403, 'Open AgentSutra with the address it printed at startup.');
-    if (secure(request)) response.setHeader('strict-transport-security', 'max-age=15552000');
+  async function preflight(request, response, url, { readBody, viaTunnel = false }) {
+    const kind = hostKind(request, viaTunnel);
+    if (!kind) {
+      throw new HttpError(403, !publicHost ? 'Open AgentSutra with the address it printed at startup.'
+        : viaTunnel ? 'This port answers only as https://' + publicHost + '. Set the tunnel or proxy to pass the Host header through unchanged.'
+        : 'Open AgentSutra with the address it printed at startup. A tunnel or proxy must point at port ' + tunnelPort + ', not this one.');
+    }
+    // Only for the public name: sent to https://localhost it would force HTTPS on every other local app in that browser.
+    if (kind === 'public') response.setHeader('strict-transport-security', 'max-age=15552000');
     if (kind === 'owner') {
       // The launch link and the administrator session belong to this computer. A request that claims a
       // local Host but arrives over the network is somebody else.
@@ -345,7 +376,7 @@ export function createRemote({ root, publicHost, tlsCert, tlsKey, recheckMs = 50
 
   return {
     tls, publicHost, certificate,
-    listening(actualPort) { port = actualPort; timer ??= setInterval(recheck, recheckMs).unref(); },
+    listening(actualPort, actualTunnelPort = 0) { port = actualPort; tunnelPort = actualTunnelPort; timer ??= setInterval(recheck, recheckMs).unref(); },
     preflight, authenticate, createCode, claim, revoke, revokeAll, readLog,
     list: () => devices.map(visible),
     publicAsset: path => path === '/manifest.webmanifest' || path === '/icon.svg' || path.startsWith('/icons/'),
@@ -371,6 +402,7 @@ export function createRemote({ root, publicHost, tlsCert, tlsKey, recheckMs = 50
     decorate(state, device) {
       if (!device) return { ...state, remote: { enabled: true, device: null } };
       return { ...state, home: '', dataDir: '', automations: [], settings: { theme: state.settings.theme },
+        providers: state.providers.map(agentForDevice), projects: state.projects.map(projectForDevice),
         remote: { enabled: true, device: device.name } };
     },
     close() { clearInterval(timer); endStreams(); }

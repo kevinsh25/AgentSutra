@@ -92,6 +92,7 @@ function Permission({ item, sessionId }) {
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState('');
   const [declining, setDeclining] = useState(false);
+  const device = useStore(s => s.remote?.device);   // "Always allow" is decided at the computer
   const answer = async (decision, extra = {}) => {
     setBusy(true);
     await attempt(() => api('POST', 'sessions/' + sessionId + '/permissions/' + item.id, { decision, ...extra }));
@@ -118,7 +119,7 @@ function Permission({ item, sessionId }) {
           <${Button} type="submit" kind="danger" busy=${busy}>Decline<//><${Button} onClick=${() => setDeclining(false)}>Back<//></form>`
         : html`<div class="row wrap">
           <${Button} kind="primary" icon="check" busy=${busy} onClick=${() => answer('allow')}>${item.kind === 'plan' ? 'Approve plan' : 'Allow'}<//>
-          ${item.canAlways && html`<${Button} disabled=${busy} onClick=${() => answer('always')}>Always allow<//>`}
+          ${item.canAlways && !device && html`<${Button} disabled=${busy} onClick=${() => answer('always')}>Always allow<//>`}
           <${Button} disabled=${busy} onClick=${() => setDeclining(true)}>${item.kind === 'plan' ? 'Keep planning' : 'Decline'}<//>
         </div>`}`}
   </div>`;
