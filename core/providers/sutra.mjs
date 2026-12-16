@@ -4,6 +4,8 @@ import { connectMcp } from '../mcp-client.mjs';
 import { DEFAULT_MODEL, anthropicAvailable, anthropicBackend } from '../sutra/anthropic.mjs';
 import { openaiAvailable, openaiBackend } from '../sutra/openai.mjs';
 import { TOOLS, createToolbox, validateInput } from '../sutra/tools.mjs';
+import { attachmentParts } from '../attachments.mjs';
+import { THRESHOLD, chooseCut, estimate, isContextError, replacement, summarise, windowOf } from '../sutra/compact.mjs';
 import { clip, newId, writeAtomic } from '../util.mjs';
 import { extraHeaders, resolveKey } from '../models.mjs';
 import { createSecrets, redact } from '../secrets.mjs';
@@ -80,7 +82,7 @@ export function openSutra(ctx, definition) {
   const run = newId();
   const always = new Set();
   const servers = new Map();
-  let history = null, controller = null, backend = null, connected = false;
+  let history = null, controller = null, backend = null, connected = false, windowTokens = 0, requests = 0;
 
   function load() {
     if (history || !existsSync(historyPath)) return;
@@ -114,6 +116,7 @@ export function openSutra(ctx, definition) {
       options = { model, baseUrl: connection.baseUrl, keyVar: connection.keyVar, auth: connection.auth, headers: extraHeaders(connection), getKey: () => key };
     }
     backend = api === 'openai' ? openaiBackend(options) : anthropicBackend(options);
+    windowTokens = windowOf(config, api);
   }
   const save = () => writeAtomic(historyPath, JSON.stringify(history));
 
@@ -199,8 +202,37 @@ export function openSutra(ctx, definition) {
     if (open.length) history.messages.push(...[].concat(backend.toolResults(open.map(id => ({ id, text: 'Interrupted before this ran.', isError: true })))));
   }
 
+  // ---- keeping a long conversation inside the context window ---------------------
+  // How full the next request will be: what the last one measured plus what has been added since.
+  function fullness() {
+    const last = history.size;
+    return last?.input ? last.input + last.output + estimate(history.messages.slice(last.count + 1)) : estimate([history.system, history.tools, history.messages]);
+  }
+
+  // Replaces the older part of the stored history with a summary. The transcript is untouched and so are the
+  // system prompt, skills and memory. Returns whether the history shrank; a failure leaves it exactly as it was.
+  async function compact(signal, usage) {
+    const cut = chooseCut(history.api, history.messages, windowTokens);
+    if (!cut) return false;
+    try {
+      const made = await summarise({ backend, api: history.api, older: history.messages.slice(0, cut), window: windowTokens, signal, guarded });
+      usage.inputTokens += made.usage.inputTokens;
+      usage.outputTokens += made.usage.outputTokens;
+      history.messages = replacement(history.api, made.text, history.messages.slice(cut));
+    } catch (error) {
+      if (signal.aborted) throw error;
+      emit.info('Could not summarise the earlier messages (' + String(error.message).replace(/\s+/g, ' ').slice(0, 300) + '). The conversation was left as it was.');
+      return false;
+    }
+    history.size = null;
+    history.compactedAt = history.messages.length;
+    save();
+    emit.info('Earlier messages were summarised to keep the conversation within the model\'s context window. The full conversation stays visible here.');
+    return true;
+  }
+
   return {
-    async send(text) {
+    async send(text, attachments = []) {
       load();
       bind();
       emit.model(backend.model);
@@ -208,27 +240,44 @@ export function openSutra(ctx, definition) {
       repair();
       controller = new AbortController();
       const { signal } = controller;
-      history.messages.push(backend.userMessage(text));
+      history.messages.push(backend.userMessage(text, attachments.length ? attachmentParts(ctx.dataDir, attachments) : []));
       save();
       const usage = { inputTokens: 0, outputTokens: 0 };
       try {
         for (let step = 0; step < MAX_STEPS; step++) {
           if (step) bind();
-          const prefix = run + ':' + history.messages.length + ':';
-          const open = new Set();
-          const result = await guarded(() => backend.turn({
-            system: history.system, tools: history.tools, messages: history.messages, signal,
-            onText: (index, delta) => { open.add(prefix + index); emit.text(prefix + index, delta); },
-            onThinking: (index, delta) => { open.add(prefix + 't' + index); emit.thinking(prefix + 't' + index, delta); },
-            onToolStart: (id, name) => {
-              const tool = history.tools.find(entry => entry.name === name);
-              emit.tool({ id, name, kind: tool?.kind || 'other', title: tool?.kind === 'mcp' ? tool.server + ' · ' + tool.tool : name, status: 'pending' });
+          // A request that was already nearly full is not sent as it is: the older part is summarised first.
+          if (fullness() > windowTokens * THRESHOLD && (history.compactedAt == null || history.messages.length >= history.compactedAt + 4)) await compact(signal, usage);
+          let result, shrunk = false;
+          for (;;) {
+            const prefix = run + ':' + (++requests) + ':';
+            const open = new Set();
+            let reply = null, failure = null;
+            try {
+              reply = await guarded(() => backend.turn({
+                system: history.system, tools: history.tools, messages: history.messages, signal,
+                onText: (index, delta) => { open.add(prefix + index); emit.text(prefix + index, delta); },
+                onThinking: (index, delta) => { open.add(prefix + 't' + index); emit.thinking(prefix + 't' + index, delta); },
+                onToolStart: (id, name) => {
+                  const tool = history.tools.find(entry => entry.name === name);
+                  emit.tool({ id, name, kind: tool?.kind || 'other', title: tool?.kind === 'mcp' ? tool.server + ' · ' + tool.tool : name, status: 'pending' });
+                }
+              }));
+            } catch (error) { failure = error; }
+            for (const id of open) emit.done(id);
+            // The service says the conversation is too big: summarise once and send the request again.
+            if (failure ? isContextError(failure) : reply.stop === 'context') {
+              if (!shrunk && !signal.aborted && await compact(signal, usage)) { shrunk = true; continue; }
+              if (failure) throw failure;
             }
-          }));
-          for (const id of open) emit.done(id);
+            if (failure) throw failure;
+            result = reply;
+            break;
+          }
           usage.inputTokens += result.usage.inputTokens;
           usage.outputTokens += result.usage.outputTokens;
           if (result.servedBy && result.servedBy !== backend.model) emit.model(result.servedBy);
+          history.size = { input: result.usage.inputTokens, output: result.usage.outputTokens, count: history.messages.length };
           history.messages.push(result.message);
           save();
           if (result.stop === 'refusal') throw new Error('The model declined this request.');
