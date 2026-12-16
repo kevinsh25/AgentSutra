@@ -82,7 +82,8 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     store, get, leaving, publishing, upsert, touch, limits: checkpointLimits, items: load,
     blocked: session => session.permissions.size || session.meta.status === 'waiting' ? 'The agent is waiting for an answer. Answer or decline it first.'
       : session.busy || session.meta.status === 'running' ? 'Wait for the agent to finish, or stop it first.'
-      : commands.running(session) ? COMMAND_WAIT : checks.running(session) ? 'Wait for the check to finish, or stop it first.' : null
+      : commands.running(session) ? COMMAND_WAIT : checks.running(session) ? 'Wait for the check to finish, or stop it first.'
+      : terminals.running(session.meta.id) ? 'Close the session\'s terminals first: a program running there may be writing to these files.' : null
   });
   function project(id) {
     const found = store.state.projects.find(p => p.id === id);
@@ -266,6 +267,7 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
   // sit in that folder, and nothing would stop it once the session is gone.
   function leaving(session) {
     if (session.removing || session.gone) throw new HttpError(409, 'This session is being removed.');
+    if (session.restoring) throw new HttpError(409, 'Files are being restored in this session. Try again when that is done.');   // nothing may write to the folder meanwhile
   }
 
   // While a branch is being published nothing else may touch it: Git is committing and pushing it.
@@ -286,7 +288,7 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     if (tree && !tree.removed && isDirectory(tree.path)) {
       try { digest = sha256((await snapshotPatch(tree.path, tree.base)).bytes); } catch { /* unknown: a brief will then call the result outdated */ }
     }
-    if (session.busy || session.publishing || session.removing || session.gone || session.meta.closed || checks.running(session) || !isDirectory(session.meta.cwd)) return false;
+    if (session.busy || session.publishing || session.restoring || session.removing || session.gone || session.meta.closed || checks.running(session) || !isDirectory(session.meta.cwd)) return false;
     checks.start(session, check, digest);
     return true;
   }
@@ -459,6 +461,7 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
   async function deleteSession(id) {
     const session = get(id);
     publishing(session);
+    if (session.restoring) throw new HttpError(409, 'Files are being restored in this session. Try again when that is done.');
     session.removing = true;
     session.stopping = true;
     session.queue.length = 0;
