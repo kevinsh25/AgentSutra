@@ -130,7 +130,7 @@ node agentsutra.mjs studio --demo                       # two scripted fixes for
 node agentsutra.mjs studio /path/to/project --parallel 2
 ```
 
-Studio and the app are separate for now: they do not share sessions, and the app has no review briefs or per-candidate checks yet. Use the app for interactive sessions with approvals, and Studio for comparing finished patches. See [the Studio guide](docs/studio.md) and [the design notes](docs/field-notes.md).
+The app now has the same four things: a project check that runs on each candidate, a pick, hand-off to another agent, and a downloadable patch with a review brief. See [checks, picks and hand-offs](docs/compare.md). Studio and the app still do not share sessions, and Studio stays available as `agentsutra studio` for now. See [the Studio guide](docs/studio.md) and [the design notes](docs/field-notes.md).
 
 ## Trust and safety
 
@@ -172,7 +172,7 @@ See the [client guide](CLIENT_INSTALLATION_GUIDE.md) for manifest details. The a
 ## Project
 
 - [Roadmap](ROADMAP.md) and [release notes](CHANGELOG.md)
-- Guides: [dashboard](docs/dashboard.md), [models and keys](docs/models.md), [desktop app](docs/desktop.md) and [Studio](docs/studio.md)
+- Guides: [checks, picks and hand-offs](docs/compare.md), [dashboard](docs/dashboard.md), [models and keys](docs/models.md), [desktop app](docs/desktop.md) and [Studio](docs/studio.md)
 - [Contributing](CONTRIBUTING.md): the whole test suite runs offline with `npm test`
 - [Third-party notices](THIRD_PARTY_NOTICES.md) for the two small libraries bundled with the web interface
 

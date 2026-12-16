@@ -1,3 +1,5 @@
+> The app now has the same checks, picks, hand-offs and review briefs: see [checks, picks and hand-offs](compare.md).
+
 # Compare coding agents in AgentSutra Studio
 
 Studio is a single-user local web app. It uses the Git and Node.js executables on your computer. The app has no build step, hosted account, telemetry SDK or npm dependencies.
