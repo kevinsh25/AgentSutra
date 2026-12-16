@@ -8,6 +8,7 @@ import { adfText, checkSite, jiraIssues, linearUrl, looksLocal, privateAddress }
 import { fakeGh, onGithub } from './gh-fake.mjs';
 import { cleanup, startApp, tempDir, tempRepo } from './helpers.mjs';
 
+process.env.NODE_ENV = 'test';   // the Linear stand-in address is read only then (core/issues.mjs)
 const { startServer } = await import('../core/server.mjs');
 
 // A local server that writes down what it was asked and answers with `respond(request, body)`.
@@ -47,20 +48,22 @@ test('GitHub: open issues of the project\'s repository are listed through gh, as
   const r = await rig(t);
   const project = await r.call('POST', 'projects', { path: onGithub(tempRepo(t)) });
   gh.scenario({ issues: [{ number: 12, title: 'Crash‮ on start​', body: 'Line one\r\nLine two <script>alert(1)</script>', author: { login: 'stranger' }, authorAssociation: 'NONE',
-    labels: [{ name: 'bug' }, { name: 'agent' }], url: 'https://github.com/acme/widget/issues/12' }, { number: 'x' }, { number: 13, title: 'Linked', url: 'https://evil.example/x', labels: [], author: null }] });
+    labels: [{ name: 'bug' }, { name: 'agent' }], url: 'https://github.com/acme/widget/issues/12' }, { number: 'x' }, { number: 13, title: 'Linked', url: 'https://evil.example/x', labels: [], author: null }, { number: 14, title: 'A pull request', pullRequest: true, labels: [] }] });
   const result = await r.call('GET', 'issues/github?project=' + project.id);
   assert.equal(result.repo, 'acme/widget');
   assert.equal(result.issues.length, 2);
-  assert.equal(result.issues[0].ref, '#12');
-  assert.equal(result.issues[0].title, 'Crash on start', 'direction and zero-width characters are removed');
-  assert.equal(result.issues[0].body, 'Line one\nLine two <script>alert(1)</script>', 'text stays text: the page escapes it');
-  assert.deepEqual(result.issues[0].labels, ['bug', 'agent']);
-  assert.equal(result.issues[0].author, 'stranger');
-  assert.equal(result.issues[1].url, '', 'a link off github.com is dropped');
-  assert.equal(result.issues[1].author, 'someone');
+  assert.deepEqual(result.issues.map(issue => issue.ref), ['#13', '#12'], 'newest first, and the pull request that the REST list carries is dropped');
+  const [linked, crash] = result.issues;
+  assert.equal(crash.title, 'Crash on start', 'direction and zero-width characters are removed');
+  assert.equal(crash.body, 'Line one\nLine two <script>alert(1)</script>', 'text stays text: the page escapes it');
+  assert.deepEqual(crash.labels, ['bug', 'agent']);
+  assert.equal(crash.author, 'stranger');
+  assert.equal(linked.url, '', 'a link off github.com is dropped');
+  assert.equal(linked.author, 'someone');
+  assert.match(crash.prompt, /^Work on this issue\.\n\n=== BEGIN EXTERNAL MATERIAL: .*#12/, 'the text for the prompt box is the quoted outside-text block');
+  assert.match(crash.prompt, /> Crash on start/);
   const call = gh.calls()[0];
-  assert.deepEqual(call.slice(0, 5), ['issue', 'list', '--repo', 'github.com/acme/widget', '--state']);
-  assert.ok(call.includes('--json') && !call.includes('--web'));
+  assert.deepEqual(call, ['api', 'repos/acme/widget/issues?state=open&per_page=100&sort=created&direction=desc&page=1', '--hostname', 'github.com']);
   // Problems are answered in words.
   gh.scenario({ mode: 'auth' });
   assert.match((await r.call('GET', 'issues/github?project=' + project.id)).error, /gh auth login/);
@@ -71,6 +74,15 @@ test('GitHub: open issues of the project\'s repository are listed through gh, as
   const plainFolder = await r.call('POST', 'projects', { path: tempRepo(t) });
   assert.match((await r.call('GET', 'issues/github?project=' + plainFolder.id)).error, /not on github.com/);
   assert.equal((await r.call('GET', 'issues/unknown?project=' + project.id).catch(error => error)).status, 404);
+});
+
+test('Linear: the stand-in address is read only under NODE_ENV=test', t => {
+  env(t, 'AGENTSUTRA_LINEAR_URL', 'http://127.0.0.1:9/graphql');
+  assert.equal(linearUrl(), 'http://127.0.0.1:9/graphql');
+  env(t, 'NODE_ENV', 'production');
+  assert.equal(linearUrl(), 'https://api.linear.app/graphql', 'outside a test the variable is ignored');
+  delete process.env.NODE_ENV;
+  assert.equal(linearUrl(), 'https://api.linear.app/graphql');
 });
 
 test('Linear: the key goes only to Linear\'s address, is never shown again, and a redirect does not carry it', async t => {
@@ -148,6 +160,10 @@ test('Jira: the site must be a name on the internet unless confirmed, the token 
   assert.equal(checkSite('https://jira.example.com/jira/', false).site, 'https://jira.example.com/jira');
   assert.equal(checkSite('http://127.0.0.1:8080', true).local, true);
   assert.ok(privateAddress('10.0.0.5') && privateAddress('::ffff:127.0.0.1') && privateAddress('fd00::1') && privateAddress('fe80::1') && !privateAddress('93.184.216.34'));
+  // Spellings of an inside address that a plain prefix test misses.
+  for (const inside of ['::ffff:7f00:1', '::ffff:127.0.0.1', '::ffff:a00:1', '64:ff9b::7f00:1', '64:ff9b::8.8.8.8', '198.18.0.1', '198.19.255.254', 'fec0::1', 'feff::1', '::7f00:1', '2002:7f00:1::1', '[::1]', 'ff02::1'])
+    assert.ok(privateAddress(inside), inside + ' is not a public address');
+  for (const outside of ['198.17.0.1', '198.20.0.1', '2606:4700::1111', '::ffff:808:808', '2001:4860:4860::8888']) assert.ok(!privateAddress(outside), outside + ' is public');
   assert.ok(looksLocal('localhost') && !looksLocal('team.atlassian.net'));
   // A name that looks public but points inside the network is refused before any request.
   await assert.rejects(jiraIssues({ site: 'https://jira.example.com', email: 'a@b.c' }, TOKEN, { checkAddress: true, lookup: async () => [{ address: '10.0.0.5', family: 4 }] }), /points at this computer or a private network/);
@@ -248,4 +264,17 @@ test('a paired device cannot list issues, read or change the connections, or rot
   }
   assert.equal(JSON.parse((await asDevice('GET', 'state')).text).automations.length, 0);
   assert.equal((await asOwner('GET', 'state')).json.automations[0].trigger.tunnel, false);
+});
+
+test('Jira: every address a name has is checked, the name is looked up once, and the connection goes to the address that was checked', async t => {
+  const jira = await fakeServer(t, () => ({ json: { issues: [] } }));
+  const port = new URL(jira.origin).port;
+  // One private address among public ones is enough to refuse.
+  await assert.rejects(jiraIssues({ site: 'http://jira.test:' + port, email: 'a@b.c' }, TOKEN, { checkAddress: true, lookup: async () => [{ address: '93.184.216.34', family: 4 }, { address: '::ffff:7f00:1', family: 6 }] }), /points at this computer or a private network/);
+  assert.equal(jira.seen.length, 0);
+  // With the check passed (stubbed, as no test may use a public address), one lookup is made and the request goes to that address with the site's own Host.
+  let lookups = 0;
+  await jiraIssues({ site: 'http://jira.test:' + port, email: 'a@b.c' }, TOKEN, { checkAddress: true, isPrivate: () => false, lookup: async () => { lookups++; return [{ address: '127.0.0.1', family: 4 }]; } });
+  assert.equal(lookups, 1, 'the name is not looked up a second time by the request');
+  assert.equal(jira.seen[0].headers.host, 'jira.test:' + port);
 });

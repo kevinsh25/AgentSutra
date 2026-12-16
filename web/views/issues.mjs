@@ -4,9 +4,6 @@ import { Button, Icon } from '/ui.mjs';
 
 const SOURCES = [['github', 'GitHub'], ['linear', 'Linear'], ['jira', 'Jira']];
 
-// What goes into the prompt box when an issue is picked. The person reads and edits it before anything starts.
-const promptFor = issue => 'Work on this issue.\n\n' + issue.ref + ': ' + issue.title + (issue.url ? '\n' + issue.url : '') + (issue.body ? '\n\n' + issue.body : '');
-
 // "From an issue" in the new-session view. Nothing here starts a session: picking an issue only fills the prompt box.
 export function IssuePicker({ project, onPick }) {
   const [open, setOpen] = useState(false);
@@ -29,13 +26,13 @@ export function IssuePicker({ project, onPick }) {
       ${state.error && html`<p class="hint warn"><${Icon} name="alert" size=${13} /> <span>${state.error}${/Settings/.test(state.error) ? html` <a href="#/settings">Open Settings</a>` : ''}</span></p>`}
       ${state.issues && !state.issues.length && !state.error && html`<p class="muted small">No open issues found.</p>`}
       ${state.issues?.length > 0 && html`<ul class="issue-list" aria-label="Issues">${state.issues.map(issue => html`<li key=${issue.ref + issue.title}>
-        <button type="button" class="issue-row" onClick=${() => { onPick(promptFor(issue)); setOpen(false); }} title="Put this issue in the prompt box">
+        <button type="button" class="issue-row" onClick=${() => { onPick(issue.prompt); setOpen(false); }} title="Add this issue to the prompt box, below what is there">
           <span class="issue-ref mono">${issue.ref}</span>
           <span class="issue-title">${issue.title}</span>
           <span class="issue-meta muted small">${[issue.author && 'by ' + issue.author, issue.status].filter(Boolean).join(' · ')}</span>
           ${issue.labels.map(label => html`<span class="chip" key=${label}>${label}</span>`)}
         </button></li>`)}</ul>
-        <p class="hint">Text in issues was written by other people. Picking one only fills the prompt box below: read and edit it before you start.</p>`}
+        <p class="hint">Text in issues was written by other people. Picking one adds it to the prompt box below, under anything you already typed, as quoted outside text: read and edit it before you start.</p>`}
     </div>
   </details>`;
 }

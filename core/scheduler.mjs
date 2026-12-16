@@ -1,7 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import { nextCron, parseCron } from './cron.mjs';
 import { createSecrets } from './secrets.mjs';
-import { MAX_STARTS_PER_POLL, POLL_MS, SEEN_LIMIT, checksPrompt, failedChecks, issuePrompt, kindOf, listIssues, parseTrigger, pickIssues, triggerOf, webhookPrompt } from './triggers.mjs';
+import { repoInfo } from './git.mjs';
+import { DEFAULT_MAX_PER_DAY, MAX_ISSUE_PAGES, MAX_STARTS_PER_POLL, POLL_MS, SEEN_LIMIT, checksPrompt, failedChecks, issuePrompt, kindOf, listIssues, parseTrigger, pickIssues, triggerOf, webhookPrompt } from './triggers.mjs';
 import { limitReason, startOfDay } from './usage.mjs';
 import { HttpError, newId, now, record } from './util.mjs';
 
@@ -253,17 +254,22 @@ export function createScheduler({ store, hub, clock = now }) {
       const project = store.state.projects.find(entry => entry.id === automation.projectId);
       if (!project) { state.error = 'The project was removed from AgentSutra.'; return; }
       if (trigger.kind === 'github-issue') {
-        const got = await listIssues(project.path);
+        const seen = new Set(state.seen || []);
+        // Before the first poll finished, or for a state saved before the mark existed, what was handled marks the edge.
+        if (state.primed && state.mark === undefined) state.mark = Math.max(0, ...seen);
+        const mark = state.mark || 0;
+        const got = await listIssues(project.path, state.primed ? { pages: MAX_ISSUE_PAGES, stop: issue => issue.number <= mark || seen.has(issue.number) } : {});
         if (!alive()) return;
         if (got.error) { state.error = got.error; return; }
         state.error = undefined;
-        const seen = new Set(state.seen || []);
-        if (!state.primed) {   // the issues that are open now are not new
+        if (got.capped) console.warn('AgentSutra: "' + automation.name + '" read ' + MAX_ISSUE_PAGES + ' pages of issues without reaching one it had seen; older new issues wait for the next poll.');
+        if (!state.primed) {   // the issues that are open now are not new, and neither is anything older than the newest of them
           for (const issue of got.issues) seen.add(issue.number);
+          state.mark = Math.max(0, ...got.issues.map(issue => issue.number));
           state.primed = true; state.seen = bound(seen);
           return;
         }
-        const { start, refused } = pickIssues(got.issues, trigger, seen);
+        const { start, refused } = pickIssues(got.issues, trigger, seen, mark);
         for (const issue of refused) seen.add(issue.number);
         for (const issue of start.slice(0, MAX_STARTS_PER_POLL)) {
           if (await launch(automation, 'issue', { prompt: issuePrompt(automation, issue), label: '#' + issue.number }) === 'held') break;
@@ -277,11 +283,24 @@ export function createScheduler({ store, hub, clock = now }) {
         state.error = undefined;
         state.branch = got.branch;
         const seen = new Set(state.seen || []);
+        // Commits that sessions of this automation produced are not news: a run that pushes to the watched branch would otherwise start the next one.
+        const mine = hub.sessions().filter(meta => meta.automationId === automation.id);
+        if (mine.some(running)) { state.seen = bound(seen); return; }   // the previous run has not finished: look again at the next poll
+        const own = new Set(state.own || []), done = new Set(state.ownSessions || []);
+        for (const meta of mine) {
+          if (done.has(meta.id)) continue;
+          done.add(meta.id);
+          const head = (await repoInfo(meta.worktree?.path || project.path).catch(() => ({}))).head;
+          if (head) own.add(head.toLowerCase());
+        }
+        state.own = [...own].slice(-SEEN_LIMIT); state.ownSessions = [...done].slice(-SEEN_LIMIT);
+        if (!alive()) return;
         if (!state.primed) {   // a commit that has already failed is not news; one that is still running may yet fail
           if (got.failed.length) seen.add(got.sha);
           state.primed = true; state.seen = bound(seen);
           return;
         }
+        if (got.sha && got.failed.length && own.has(got.sha)) seen.add(got.sha);
         if (got.sha && got.failed.length && !seen.has(got.sha)) {
           if (await launch(automation, 'checks', { prompt: checksPrompt(automation, got), label: got.sha.slice(0, 7) }) !== 'held') seen.add(got.sha);
         }
@@ -318,6 +337,7 @@ export function createScheduler({ store, hub, clock = now }) {
       }
       automation.catchUp ??= 'skip';
       automation.skipIfRunning ??= true;
+      if (kindOf(automation) !== 'schedule' && !automation.maxPerDay) automation.maxPerDay = DEFAULT_MAX_PER_DAY;   // only at creation: saved automations keep what they have
       automation.id = newId('a_');
       automation.createdAt = clock();
       automation.history = [];
@@ -350,6 +370,8 @@ export function createScheduler({ store, hub, clock = now }) {
     // For a webhook: whether this automation can be called, and from where. `receive` starts a run for a call that passed its signature check.
     hookTarget(id) { const automation = list().find(entry => entry.id === id); return automation && kindOf(automation) === 'webhook' ? { tunnel: !!automation.trigger.tunnel, enabled: automation.enabled } : null; },
     receive,
+    // Whether any webhook automation accepts calls from the tunnel (core/hooks.mjs refuses the rest before reading a body).
+    hookTunnelOpen: () => list().some(entry => kindOf(entry) === 'webhook' && entry.trigger.tunnel),
     // A new webhook secret, once. It is kept in secrets.json and cannot be read again.
     rotateSecret(id) { if (kindOf(find(id)) !== 'webhook') throw new HttpError(400, 'Only a webhook automation has a secret.'); return issueSecret(id); },
     takeSecret(id) { const secret = revealed.get(id); revealed.delete(id); return secret; },

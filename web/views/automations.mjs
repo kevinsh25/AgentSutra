@@ -39,6 +39,8 @@ function AutomationForm({ automation, onClose }) {
   const [preview, setPreview] = useState({ runs: [] });
   const patch = change => setDraft({ ...draft, ...change });
   const kind = kindOf(draft), trigger = draft.trigger || { kind: 'schedule' };
+  // A new automation that is not started by a schedule starts with a limit of 24 runs a day, which the person can change.
+  const capShown = draft.maxPerDay === undefined ? (!automation && kind !== 'schedule' ? 24 : '') : draft.maxPerDay;
   const schedule = draft.schedule || { type: 'daily', time: '09:00' };
   const setKind = next => patch({ trigger: { kind: next, ...(next === 'github-issue' ? { labels: [] } : {}) } });
   const setTrigger = change => patch({ trigger: { ...trigger, ...change } });
@@ -56,7 +58,7 @@ function AutomationForm({ automation, onClose }) {
     setBusy(true);
     const body = { name: draft.name, prompt: draft.prompt, projectId: draft.projectId, provider: draft.provider, mode: draft.mode, isolate: draft.isolate,
       trigger: kind === 'github-issue' ? { ...trigger, labels: Array.isArray(trigger.labels) ? trigger.labels : String(trigger.labels || '').split(',') } : trigger,
-      ...(kind === 'schedule' ? { schedule } : {}), catchUp: draft.catchUp || 'skip', skipIfRunning: draft.skipIfRunning !== false, maxPerDay: draft.maxPerDay ? Number(draft.maxPerDay) : null };
+      ...(kind === 'schedule' ? { schedule } : {}), catchUp: draft.catchUp || 'skip', skipIfRunning: draft.skipIfRunning !== false, maxPerDay: capShown ? Number(capShown) : null };
     const ok = await attempt(() => automation ? api('PATCH', 'automations/' + automation.id, body) : api('POST', 'automations', body));
     setBusy(false);
     if (ok) onClose(ok);
@@ -106,7 +108,7 @@ function AutomationForm({ automation, onClose }) {
         <div class="grid-2">
           <label>If runs were missed while the app was closed<select class="input" value=${draft.catchUp || 'skip'} onChange=${event => patch({ catchUp: event.target.value })}>
             <option value="skip">Skip them</option><option value="once">Run once when the app starts</option></select></label>
-          <label>Most runs per day<input class="input" type="number" min="1" max="1000" value=${draft.maxPerDay || ''} placeholder="No limit" onInput=${event => patch({ maxPerDay: event.target.value })} /></label>
+          <label>Most runs per day<input class="input" type="number" min="1" max="1000" value=${capShown || ''} placeholder=${!automation && kind !== 'schedule' ? '24 if left empty' : 'No limit'} onInput=${event => patch({ maxPerDay: event.target.value })} /></label>
           <label class="check inline"><input type="checkbox" checked=${draft.skipIfRunning !== false} onChange=${event => patch({ skipIfRunning: event.target.checked })} /> Do not start while the previous run is still working</label>
         </div>
         ${draft.mode === 'ask' && html`<p class="hint warn"><${Icon} name="alert" size=${13} /> With “Ask first”, a run pauses at the first edit or command until you approve it here.</p>`}

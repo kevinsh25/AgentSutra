@@ -100,7 +100,7 @@ export function NewSession() {
       </div>
       ${!available.length && html`<div class="notice notice-error"><${Icon} name="alert" size=${15} /><span>No agent is ready on this machine. Open <a href="#/agents">Agents</a> to see how to install one, or restart with <code>--demo</code> to try the offline demo agent.</span></div>`}
 
-      ${project && html`<${IssuePicker} project=${project} onPick=${text => setFill({ text })} />`}
+      ${project && html`<${IssuePicker} project=${project} onPick=${text => setFill({ text, append: true })} />`}
 
       <${Composer} autofocus fill=${fill} placeholder=${project ? 'Describe the task for ' + (several ? chosen.length + ' agents' : single?.label || 'the agent') + '…' : 'Add a project folder first, then describe the task…'}
         sendLabel=${several ? 'Start ' + chosen.length + ' agents' : 'Start'} disabled=${busy || !available.length} onSend=${start}>

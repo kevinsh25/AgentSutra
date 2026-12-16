@@ -13,6 +13,7 @@ export const SEEN_LIMIT = 500;          // issue numbers or commits remembered a
 export const MAX_STARTS_PER_POLL = 10;
 export const PAYLOAD_LIMIT = 6000;      // characters of a webhook body that reach the prompt
 const ISSUE_LIMIT = 8000, MAX_LABELS = 10;
+export const DEFAULT_MAX_PER_DAY = 24;   // for every trigger that is not a schedule, when the person leaves the limit empty at creation
 const TRUSTED = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);   // authorAssociation values that may start a run by default
 const FAILED = new Set(['failure', 'timed_out', 'startup_failure', 'action_required']);
 
@@ -91,32 +92,42 @@ export async function githubRepo(folder) {
   return { repo: parts.join('/') };
 }
 
+// One entry of GitHub's REST list of a repository's issues. Pull requests come in the same list and are dropped.
 export function normalizeIssue(raw) {
-  if (!record(raw) || !Number.isInteger(raw.number) || raw.number < 1) return null;
+  if (!record(raw) || !Number.isInteger(raw.number) || raw.number < 1 || 'pull_request' in raw) return null;
   return {
     number: raw.number, title: plain(raw.title, 300), body: plain(raw.body, ISSUE_LIMIT),
-    author: plain(record(raw.author) ? raw.author.login || '' : '', 80) || 'someone',
-    association: typeof raw.authorAssociation === 'string' ? raw.authorAssociation.toUpperCase() : '',
+    author: plain(record(raw.user) ? raw.user.login || '' : '', 80) || 'someone',
+    association: typeof raw.author_association === 'string' ? raw.author_association.toUpperCase() : '',
     labels: (Array.isArray(raw.labels) ? raw.labels : []).slice(0, 30).map(label => plain(record(label) ? label.name : label, 50)).filter(Boolean),
-    url: githubLink(raw.url)
+    url: githubLink(raw.html_url)
   };
 }
 
-export async function listIssues(folder, { limit = 50 } = {}) {
+export const ISSUE_PAGE = 100, MAX_ISSUE_PAGES = 5;
+// Open issues, newest first, a page of 100 at a time. Paging stops after the page in which `stop(issue)` is true for some issue (one already
+// handled, or older than the mark), at a short page, or at `pages` pages; `capped` says the last case happened with more still to read.
+export async function listIssues(folder, { pages = 1, stop } = {}) {
   const found = await githubRepo(folder);
   if (found.error) return found;
-  const got = await ghJson(['issue', 'list', '--repo', 'github.com/' + found.repo, '--state', 'open', '--limit', String(limit), '--json', 'number,title,body,author,authorAssociation,labels,url'], folder);
-  if (got.error) return got;
-  if (!Array.isArray(got.data)) return { error: 'gh returned something AgentSutra could not read.' };
-  return { repo: found.repo, issues: got.data.map(normalizeIssue).filter(Boolean) };
+  const issues = [];
+  for (let page = 1; page <= pages; page++) {
+    const got = await ghJson(['api', 'repos/' + found.repo + '/issues?state=open&per_page=' + ISSUE_PAGE + '&sort=created&direction=desc&page=' + page, '--hostname', 'github.com'], folder);
+    if (got.error) return got;
+    if (!Array.isArray(got.data)) return { error: 'gh returned something AgentSutra could not read.' };
+    const items = got.data.map(normalizeIssue).filter(Boolean);
+    issues.push(...items);
+    if (got.data.length < ISSUE_PAGE || (stop && items.some(stop))) return { repo: found.repo, issues };
+  }
+  return { repo: found.repo, issues, capped: true };
 }
 
 // Which of the open issues should start a run, and which carry the label but must not (a stranger wrote them).
-export function pickIssues(issues, trigger, seen) {
+export function pickIssues(issues, trigger, seen, mark = 0) {
   const wanted = new Set(trigger.labels.map(label => label.toLowerCase()));
   const start = [], refused = [];
   for (const issue of issues) {
-    if (seen.has(issue.number) || !issue.labels.some(label => wanted.has(label.toLowerCase()))) continue;
+    if (issue.number <= mark || seen.has(issue.number) || !issue.labels.some(label => wanted.has(label.toLowerCase()))) continue;
     (trigger.anyone || TRUSTED.has(issue.association) ? start : refused).push(issue);
   }
   start.sort((a, b) => a.number - b.number);
