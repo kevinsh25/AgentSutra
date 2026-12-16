@@ -176,7 +176,8 @@ test('the link command prints the link of a live instance and refuses a stale on
 test('service print and the usage text work from the command line', () => {
   const printed = spawnSync(process.execPath, [launcher, 'service', 'print', '--port', '4999'], { encoding: 'utf8' });
   assert.equal(printed.status, 0, printed.stderr);
-  assert.match(printed.stdout, /serve --port 4999 --no-link/);
+  // One line in a systemd unit and a Windows task, one element per word in a launchd plist.
+  assert.match(printed.stdout.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' '), /serve --port 4999 --no-link/);
   const bad = spawnSync(process.execPath, [launcher, 'service', 'print', '--enable'], { encoding: 'utf8' });
   assert.equal(bad.status, 1);
   const unknown = spawnSync(process.execPath, [launcher, 'service', 'bogus'], { encoding: 'utf8' });
