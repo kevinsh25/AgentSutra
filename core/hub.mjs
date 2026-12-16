@@ -194,7 +194,7 @@ export function createHub({ store, providers }) {
     try {
       await checks.stop(session);   // the agent is about to change the files the check is reading
       leaving(session);
-      if (session.meta.check) touch(session, { check: undefined });   // its result was for the files as they were
+      if (session.meta.check) { checks.forget(session); touch(session, { check: undefined }); }   // its result was for the files as they were
       if (!isDirectory(session.meta.cwd)) throw new Error('The working folder ' + session.meta.cwd + ' no longer exists.');
       if (!session.driver) {
         const driver = await providers.open(session.meta.provider, context(session));

@@ -133,6 +133,8 @@ export function createChecks({ store, touch }) {
     // Settles once the program has gone. Until then Windows will not let its folder be removed.
     stop: session => runs.get(session.meta.id)?.stop() ?? Promise.resolve(),
     stopAll: () => Promise.all([...runs.values()].map(run => run.stop())),
+    // Drop the stored output of an earlier run, when its result no longer describes the files.
+    forget(session) { try { rmSync(outputPath(session.meta.id), { force: true }); } catch { /* nothing stored */ } },
     output(session) {
       const run = runs.get(session.meta.id);
       if (run) return run.output();
