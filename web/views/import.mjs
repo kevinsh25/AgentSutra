@@ -33,13 +33,13 @@ export function ImportDialog({ project, onClose }) {
     return () => { live = false; };
   }, [agent, project.id]);
   const label = AGENTS.find(entry => entry.id === agent).label;
-  const entry = data?.sessions.find(item => item.id === picked);
+  const entry = data?.sessions.find(item => item.key === picked);
   const here = data?.sessions.filter(item => item.forProject) || [];
   const others = data?.sessions.filter(item => !item.forProject) || [];
 
   const start = async () => {
     setBusy(true);
-    const result = await attempt(() => api('POST', 'import', { agent, id: picked, projectId: project.id, mode }));
+    const result = await attempt(() => api('POST', 'import', { agent, key: picked, projectId: project.id, mode }));
     setBusy(false);
     if (!result) return;
     if (result.notShown) toast(result.notShown + (result.notShown === 1 ? ' record was' : ' records were') + ' not shown. The first note in the session says which.', 'info');
@@ -47,8 +47,8 @@ export function ImportDialog({ project, onClose }) {
     go('s/' + result.session.id);
   };
 
-  const row = item => html`<label class=${'import-row' + (picked === item.id ? ' on' : '')} key=${item.id}>
-    <input type="radio" name="import-session" value=${item.id} checked=${picked === item.id} onChange=${() => setPicked(item.id)} />
+  const row = item => html`<label class=${'import-row' + (picked === item.key ? ' on' : '')} key=${item.key}>
+    <input type="radio" name="import-session" value=${item.key} checked=${picked === item.key} onChange=${() => setPicked(item.key)} />
     <span class="import-main">
       <span class="import-prompt">${item.title || item.prompt}</span>
       <span class="muted small">${item.title ? item.prompt + ' · ' : ''}${ago(item.time)} · ${item.messages}${item.more ? '+' : ''} ${item.messages === 1 ? 'message' : 'messages'} · <span class="mono" title=${item.folder}>${tail(item.folder) || 'unknown folder'}</span></span>

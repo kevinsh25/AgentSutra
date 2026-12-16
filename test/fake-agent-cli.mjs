@@ -13,6 +13,11 @@
 // Like Codex it keeps a shell snapshot in its own folder (LOG.codexhome), made from the environment
 // minus what -c shell_environment_policy.exclude=[...] names.
 // Claude Code reads the key from the descriptor CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR names, if set.
+// Claude Code options, as arguments after LOG: `turncost=N` makes every turn cost N and the result report the cumulative total of the
+// conversation, kept in LOG.cost (so it survives a restart of the program, as a conversation does); `totals=A;B` makes turn n report the nth of those totals; `startcost=N` is the total a
+// conversation that is resumed (--resume) already has; `renew` makes it report another session id than the one it was resumed with.
+// In a message: `steerwait` keeps the turn open for 6 s (an interrupt ends it with an error_during_execution result, after 1.2 s
+// when the arguments say `slowinterrupt`); `stray` follows its result with a system line; `diemidturn` ends the program during the turn.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { join } from 'node:path';
@@ -35,21 +40,42 @@ async function claude(args) {
   const fdKey = fd ? readFileSync(Number(fd), 'utf8') : '';
   const key = fdKey || process.env.ANTHROPIC_API_KEY;
   log({ event: 'start', program: 'claude', argv: args, env: seenEnv(), fdKey, cwd: process.cwd() });
-  const sessionId = args.includes('--resume') ? args[args.indexOf('--resume') + 1] : 'claude-session-1';
+  const sessionId = args.includes('renew') ? 'renewed-session-id' : args.includes('--resume') ? args[args.indexOf('--resume') + 1] : 'claude-session-1';
+  const option = name => { const found = args.find(entry => entry.startsWith(name + '=')); return found ? Number(found.slice(name.length + 1)) : null; };
+  const costFile = logPath + '.cost';
+  const totals = (args.find(entry => entry.startsWith('totals=')) || '').slice(7).split(';').filter(Boolean).map(Number);   // `totals=-1;0.5`: the total each turn reports
+  const nextTotal = () => {
+    if (totals.length) {
+      const done = existsSync(logPath + '.turns') ? Number(readFileSync(logPath + '.turns', 'utf8')) : 0;
+      writeFileSync(logPath + '.turns', String(done + 1));
+      return totals[Math.min(done, totals.length - 1)];
+    }
+    const turn = option('turncost');
+    if (turn === null) return 0;
+    const before = existsSync(costFile) ? Number(readFileSync(costFile, 'utf8')) : args.includes('--resume') ? option('startcost') || 0 : 0;
+    writeFileSync(costFile, String(before + turn));
+    return before + turn;
+  };
   const lines = createInterface({ input: process.stdin });
   let open = null;
   const finishOpen = () => {
     clearTimeout(open.timer);
     open = null;
-    out({ type: 'result', subtype: 'success', is_error: false, result: 'ok', usage: { input_tokens: 5, output_tokens: 2 }, total_cost_usd: 0 });
+    out({ type: 'result', subtype: 'success', is_error: false, result: 'ok', usage: { input_tokens: 5, output_tokens: 2 }, total_cost_usd: nextTotal() });
   };
   for await (const line of lines) {
     let message;
     try { message = JSON.parse(line); } catch { continue; }
+    if (message.type === 'control_request' && message.request?.subtype === 'interrupt') {
+      log({ event: 'interrupt', open: !!open });
+      const end = () => { if (!open) return; clearTimeout(open.timer); open = null; out({ type: 'result', subtype: 'error_during_execution', is_error: true, usage: {}, total_cost_usd: 0 }); };
+      if (args.includes('slowinterrupt')) setTimeout(end, 1200); else end();
+      continue;
+    }
     if (message.type !== 'user') continue;
     const text = typeof message.message?.content === 'string' ? message.message.content : '';
-    // A turn that stays open until a second message arrives (or a few seconds pass), as Claude Code does when it is
-    // written to mid-turn: both messages are answered by one result. `steerwait` starts it; `steerlate` also keeps working after the result.
+    // AgentSutra writes one message per turn and never while a turn runs; a message that does arrive mid-turn is logged as such, so
+    // that a test can see it, and answered together with the turn.
     if (open) {
       log({ event: 'message', text, midTurn: true });
       out({ type: 'assistant', message: { id: 'msg_mid_' + Date.now(), role: 'assistant', content: [{ type: 'text', text: 'Claude Code stand-in heard mid-turn: ' + text }] }, parent_tool_use_id: null });
@@ -65,6 +91,7 @@ async function claude(args) {
       continue;
     }
     out({ type: 'system', subtype: 'init', session_id: sessionId, model: process.env.ANTHROPIC_MODEL || 'default' });
+    if (/\bdiemidturn\b/.test(text)) { out({ type: 'assistant', message: { id: 'msg_die', role: 'assistant', content: [{ type: 'text', text: 'about to die' }] }, parent_tool_use_id: null }); process.exit(3); }
     // A service that repeats the key it rejected, to see that the app hides it.
     if (/\bleak\b/.test(text)) { out({ type: 'result', subtype: 'success', is_error: true, result: 'invalid x-api-key ' + key, usage: {} }); continue; }
     if (/\bechokey\b/.test(text)) {   // a command that printed the key, and a message that streams it in two pieces
@@ -80,7 +107,8 @@ async function claude(args) {
       continue;
     }
     out({ type: 'assistant', message: { id: 'msg_' + Date.now(), role: 'assistant', content: [{ type: 'text', text: 'Claude Code stand-in heard: ' + text }] }, parent_tool_use_id: null });
-    out({ type: 'result', subtype: 'success', is_error: false, result: 'ok', usage: { input_tokens: 5, output_tokens: 2 }, total_cost_usd: 0 });
+    out({ type: 'result', subtype: 'success', is_error: false, result: 'ok', usage: { input_tokens: 5, output_tokens: 2 }, total_cost_usd: nextTotal() });
+    if (/\bstray\b/.test(text)) out({ type: 'system', subtype: 'status', status: 'idle' });
   }
   log({ event: 'exit' });   // standard input was closed: AgentSutra ended this program
 }

@@ -2,12 +2,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, linkSync, mkdirSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { idle, startApp, tempDir, tempRepo } from './helpers.mjs';
 import { DEVICE_ROUTES } from '../core/remote.mjs';
 import { LIMITS, openFile } from '../core/import.mjs';
+import { exportMarkdown } from '../core/export.mjs';
 
 const fake = fileURLToPath(new URL('./fake-agent-cli.mjs', import.meta.url));
 const CLAUDE_ID = '11111111-2222-4333-8444-555555555555';
@@ -55,12 +56,12 @@ function claudeConversation(cwd, extra = []) {
   ];
 }
 
-async function setup(t, { fakeClaude = true, fakeCodex = true } = {}) {
+async function setup(t, { fakeClaude = true, fakeCodex = true, claudeArgs = [] } = {}) {
   const homes = agentHomes(t);
   const kit = await startApp(t);
   const logs = { claude: join(tempDir(t), 'claude.log'), codex: join(tempDir(t), 'codex.log') };
   const agents = {};
-  if (fakeClaude) agents.claude = { command: process.execPath, args: [fake, 'claude', logs.claude] };
+  if (fakeClaude) agents.claude = { command: process.execPath, args: [fake, 'claude', logs.claude, ...claudeArgs] };
   if (fakeCodex) agents.codex = { command: process.execPath, args: [fake, 'codex', logs.codex], appServer: true };
   await kit.call('PUT', 'settings', { agents });
   const repo = realpathSync(tempRepo(t));
@@ -129,7 +130,7 @@ test('a Claude Code conversation is converted, resumed by its own id in the proj
   assert.deepEqual(start.argv.slice(start.argv.indexOf('--resume'), start.argv.indexOf('--resume') + 2), ['--resume', CLAUDE_ID]);
   assert.equal(realpathSync(start.cwd), repo);
   assert.equal(start.argv[start.argv.indexOf('--permission-mode') + 1], 'default');
-  // A resumed conversation reports its whole cost so far: only the difference is counted for this session.
+  // The stand-in reports no cost here; the cost tests below make it report cumulative totals.
   assert.equal((await call('GET', 'sessions/' + session.id)).session.usage.costUsd, 0);
 });
 
@@ -329,4 +330,247 @@ test('openFile refuses what is not a plain file inside the data folder, even whe
   assert.equal(openFile(join(root, 'inside-link.jsonl'), root), null, 'not even a link that stays inside');
   execFileSync('mkfifo', [join(root, 'pipe.jsonl')]);
   assert.equal(openFile(join(root, 'pipe.jsonl'), root), null, 'a pipe is refused, not waited for');
+});
+
+// ---- cost ----------------------------------------------------------------------------------------------------
+// The stand-in reports the running total of the whole conversation, as Claude Code does: `startcost` is what a resumed
+// conversation already had, `turncost` what each turn adds. The imported number comes from the file.
+const costOf = async (call, id) => (await call('GET', 'sessions/' + id)).session.usage.costUsd;
+const near = (actual, wanted, why) => assert.ok(Math.abs(actual - wanted) < 1e-9, why + ': ' + actual + ' vs ' + wanted);
+const withCost = (cwd, total) => [...claudeConversation(cwd).filter(record => record.type !== 'cost-state'), { type: 'cost-state', sessionId: CLAUDE_ID, totalCostUSD: total }];
+async function turn(kit, id, text) {
+  const before = (await kit.call('GET', 'sessions/' + id)).items.filter(item => item.type === 'user').length;
+  await kit.call('POST', 'sessions/' + id + '/messages', { text });
+  await kit.until(id, view => idle(view) && view.items.filter(item => item.type === 'user').length === before + 1 && view.items.at(-1).type !== 'user');
+}
+async function restart(ctx, t) {
+  await ctx.app.close();
+  return startApp(t, { home: ctx.home });
+}
+
+test('cost: a resumed conversation brings its earlier total; only what the new turns add is counted, also after a restart of the app', async t => {
+  const ctx = await setup(t, { claudeArgs: ['turncost=0.5', 'startcost=2'] });
+  claudeFile(ctx.homes, ctx.repo, CLAUDE_ID, withCost(ctx.repo, 2));
+  const { session } = await ctx.doImport({ agent: 'claude', id: CLAUDE_ID, projectId: ctx.project.id });
+  assert.deepEqual([session.imported.costUsd, session.imported.costSessionId, session.imported.resumable], [2, CLAUDE_ID, true]);
+  await turn(ctx, session.id, 'one');
+  near(await costOf(ctx.call, session.id), 0.5, 'the first turn costs what it added, not 2.5');
+  const again = await restart(ctx, t);
+  await turn(again, session.id, 'two');
+  near(await costOf(again.call, session.id), 1.0, 'after a restart the next turn still adds 0.5');
+});
+
+test('cost: a history-only import never brings a baseline, so a restart cannot hide what is spent afterwards', async t => {
+  const ctx = await setup(t, { claudeArgs: ['turncost=0.5'] });
+  const elsewhere = realpathSync(tempDir(t, 'sutra-else-'));
+  claudeFile(ctx.homes, elsewhere, CLAUDE_ID, withCost(elsewhere, 5));
+  const { session, resumable } = await ctx.doImport({ agent: 'claude', id: CLAUDE_ID, projectId: ctx.project.id });
+  assert.equal(resumable, false);
+  assert.equal(session.imported.costUsd, undefined, 'not even stored');
+  await turn(ctx, session.id, 'one');
+  near(await costOf(ctx.call, session.id), 0.5, 'first turn');
+  const again = await restart(ctx, t);
+  await turn(again, session.id, 'two');
+  near(await costOf(again.call, session.id), 1.0, 'the second turn is counted in full (it was hidden by the 5 of the file before)');
+});
+
+test('cost: a baseline larger than the first total the agent reports is ignored, and a cost never goes down or below zero', async t => {
+  const ctx = await setup(t, { claudeArgs: ['turncost=0.5', 'startcost=2'] });
+  claudeFile(ctx.homes, ctx.repo, CLAUDE_ID, withCost(ctx.repo, 100));
+  const { session } = await ctx.doImport({ agent: 'claude', id: CLAUDE_ID, projectId: ctx.project.id });
+  await turn(ctx, session.id, 'one');
+  near(await costOf(ctx.call, session.id), 2.5, 'the file said 100 but the agent reports 2.5: the first total is all that is known');
+  const again = await restart(ctx, t);
+  await turn(again, session.id, 'two');
+  near(await costOf(again.call, session.id), 3.0, 'then only the 0.5 the second turn added, not 3.0 on top');
+});
+
+test('cost: the baseline counts only for the conversation it was recorded for', async t => {
+  const ctx = await setup(t, { claudeArgs: ['turncost=0.5', 'startcost=2', 'renew'] });   // resumed, but the program answers with another session id
+  claudeFile(ctx.homes, ctx.repo, CLAUDE_ID, withCost(ctx.repo, 2));
+  const { session } = await ctx.doImport({ agent: 'claude', id: CLAUDE_ID, projectId: ctx.project.id });
+  await turn(ctx, session.id, 'one');
+  assert.equal((await ctx.call('GET', 'sessions/' + session.id)).session.providerSessionId, 'renewed-session-id');
+  near(await costOf(ctx.call, session.id), 2.5, 'another conversation: nothing is taken off');
+});
+
+test('cost: a negative total from the agent is not counted and does not distort the next one', async t => {
+  const ctx = await setup(t, { claudeArgs: ['totals=-1;0.5'] });
+  claudeFile(ctx.homes, ctx.repo, CLAUDE_ID, claudeConversation(ctx.repo).filter(record => record.type !== 'cost-state'));
+  const { session } = await ctx.doImport({ agent: 'claude', id: CLAUDE_ID, projectId: ctx.project.id });
+  await turn(ctx, session.id, 'one');
+  assert.equal(await costOf(ctx.call, session.id), 0);
+  await turn(ctx, session.id, 'two');
+  near(await costOf(ctx.call, session.id), 0.5, 'the next total is counted as it is, not from below zero');
+});
+
+test('a cost in the file that is negative, not a number or absurd is not kept', async t => {
+  for (const bad of [-3, 1e9, 'lots']) {
+    const ctx = await setup(t);
+    claudeFile(ctx.homes, ctx.repo, CLAUDE_ID, withCost(ctx.repo, bad));
+    const { session } = await ctx.doImport({ agent: 'claude', id: CLAUDE_ID, projectId: ctx.project.id });
+    assert.equal(session.imported.costUsd, undefined, String(bad));
+  }
+});
+
+// ---- the list ------------------------------------------------------------------------------------------------
+test('the list hides saved keys and strips control and direction characters, like the import does', async t => {
+  const secret = 'sk-test-list-secret-24680';
+  process.env.ANTHROPIC_API_KEY = secret;
+  t.after(() => { delete process.env.ANTHROPIC_API_KEY; });
+  const { homes, repo, list } = await setup(t);
+  claudeFile(homes, repo, CLAUDE_ID, [
+    { type: 'ai-title', aiTitle: 'Title with ' + secret + ' and \u202eevil\u0007' },
+    { type: 'user', cwd: repo, message: { role: 'user', content: 'first prompt ' + secret + ' \u202edrowssap\u0000 end' } },
+    { type: 'assistant', cwd: repo, message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }] } }]);
+  const view = await list('claude');
+  const dump = JSON.stringify(view);
+  assert.ok(!dump.includes(secret), 'the key is not in the list');
+  assert.match(view.sessions[0].prompt, /^first prompt \[key hidden\] drowssap end$/);
+  assert.match(view.sessions[0].title, /^Title with \[key hidden\] and evil$/);
+  assert.ok(!/[\u0000-\u0008\u202e]/.test(dump), 'no control or direction character');
+});
+
+test('the same id in two folders: each row has its own key, the key picks the right one, an id alone is refused as ambiguous', async t => {
+  const { homes, repo, project, list, doImport, call } = await setup(t);
+  const other = realpathSync(tempDir(t, 'sutra-other-'));
+  const conversation = (cwd, prompt) => [{ type: 'user', cwd, message: { role: 'user', content: prompt } }, { type: 'assistant', cwd, message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }] } }];
+  claudeFile(homes, repo, CLAUDE_ID, conversation(repo, 'the one in the project'));
+  claudeFile(homes, other, CLAUDE_ID, conversation(other, 'the one elsewhere'));
+  const view = await list('claude', '&project=' + project.id);
+  assert.equal(view.sessions.length, 2);
+  assert.equal(new Set(view.sessions.map(entry => entry.key)).size, 2, 'two keys');
+  assert.deepEqual(view.sessions.map(entry => entry.id), [CLAUDE_ID, CLAUDE_ID]);
+  const elsewhere = view.sessions.find(entry => entry.prompt === 'the one elsewhere');
+  const here = view.sessions.find(entry => entry.prompt === 'the one in the project');
+  const first = await doImport({ agent: 'claude', key: elsewhere.key, projectId: project.id });
+  assert.equal((await call('GET', 'sessions/' + first.session.id)).items.find(item => item.type === 'user').text, 'the one elsewhere');
+  assert.equal(first.resumable, false, 'made in a folder outside the project');
+  const second = await doImport({ agent: 'claude', key: here.key, projectId: project.id });
+  assert.equal((await call('GET', 'sessions/' + second.session.id)).items.find(item => item.type === 'user').text, 'the one in the project');
+  await assert.rejects(doImport({ agent: 'claude', id: CLAUDE_ID, projectId: project.id }), error => error.status === 409 && /More than one conversation has this id/.test(error.message));
+  await assert.rejects(doImport({ agent: 'claude', key: 'k_' + '0'.repeat(24), projectId: project.id }), error => error.status === 404 && /not found/.test(error.message));
+  for (const key of ['../../x', 'k_zz', 42, '', here.key + 'x']) await assert.rejects(doImport({ agent: 'claude', key, projectId: project.id }), error => error.status === 400 && /not a conversation key/.test(error.message), String(key));
+  assert.equal((await call('GET', 'state')).sessions.length, 2, 'only the two good imports made a session');
+});
+
+test('a conversation whose first line is longer than the part read for the list is reported, not silently left out', async t => {
+  const { homes, repo, list } = await setup(t);
+  claudeFile(homes, repo, CLAUDE_ID, claudeConversation(repo));
+  const big = '99999999-2222-4333-8444-555555555555';
+  claudeFile(homes, repo, big, [{ type: 'user', cwd: repo, message: { role: 'user', content: 'y'.repeat(5000) } }, { type: 'assistant', cwd: repo, message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }] } }]);
+  const saved = { ...LIMITS };
+  t.after(() => Object.assign(LIMITS, saved));
+  LIMITS.head = 2000;
+  const view = await list('claude');
+  assert.equal(view.total, 2);
+  assert.deepEqual(view.sessions.map(entry => entry.id), [CLAUDE_ID]);
+  assert.deepEqual(view.unread, [{ reason: 'whose first line is longer than ' + 2000 / 1048576 + ' MB', count: 1 }]);
+  assert.match(view.note, /1 conversation is not listed: 1 whose first line is longer than/);
+});
+
+// ---- what is read ----------------------------------------------------------------------------------------------
+test('a file with a second name (a hard link) is not read, listed or imported', { skip: process.platform === 'win32' && 'hard links need rights on Windows' }, async t => {
+  const { homes, repo, project, list, doImport } = await setup(t);
+  const outside = tempDir(t, 'sutra-outside-');
+  const target = join(outside, 'elsewhere.jsonl');
+  writeFileSync(target, lines(claudeConversation(repo)));
+  const dir = join(homes.claudeHome, 'projects', encode(repo));
+  mkdirSync(dir, { recursive: true });
+  linkSync(target, join(dir, 'linked.jsonl'));
+  const view = await list('claude');
+  assert.deepEqual(view.sessions, []);
+  assert.deepEqual(view.unread, [{ reason: "that are not plain files inside Claude Code's own folder", count: 1 }]);
+  await assert.rejects(doImport({ agent: 'claude', id: 'linked', projectId: project.id }), error => error.status === 409 && /plain file/.test(error.message));
+  const root = realpathSync(join(homes.claudeHome, 'projects'));
+  assert.equal(openFile(join(dir, 'linked.jsonl'), root), null);
+});
+
+test('a name that is swapped for another file after it was checked is not read', { skip: process.platform === 'win32' && 'renaming an open file is refused on Windows' }, t => {
+  const root = realpathSync(tempDir(t, 'sutra-root-'));
+  writeFileSync(join(root, 'a.jsonl'), '{"a":1}\n');
+  writeFileSync(join(root, 'b.jsonl'), '{"b":2}\n');
+  const swapped = openFile(join(root, 'a.jsonl'), root, { afterOpen() { renameSync(join(root, 'a.jsonl'), join(root, 'gone.jsonl')); renameSync(join(root, 'b.jsonl'), join(root, 'a.jsonl')); } });
+  assert.equal(swapped, null, 'the open descriptor is no longer the file that the listed name stands for');
+  const fine = openFile(join(root, 'a.jsonl'), root);
+  assert.ok(fine);
+  closeSync(fine.fd);
+});
+
+test('a conversation under a folder name that does not match its folder is history only, in the list and in the import', async t => {
+  const { homes, repo, project, list, doImport } = await setup(t);
+  const dir = join(homes.claudeHome, 'projects', 'some-other-name');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, CLAUDE_ID + '.jsonl'), lines(claudeConversation(repo)));
+  assert.equal((await list('claude', '&project=' + project.id)).sessions[0].resumes, false);
+  const result = await doImport({ agent: 'claude', id: CLAUDE_ID, projectId: project.id });
+  assert.equal(result.resumable, false);
+  assert.equal(result.session.providerSessionId, undefined);
+});
+
+test('a conversation made in a folder of the project that no longer exists is history only', async t => {
+  const { homes, repo, project, list, doImport, call } = await setup(t);
+  const gone = join(repo, 'removed-folder');
+  claudeFile(homes, gone, CLAUDE_ID, claudeConversation(gone));   // stored under the right name for that folder, which does not exist
+  assert.equal((await list('claude', '&project=' + project.id)).sessions[0].resumes, false);
+  const result = await doImport({ agent: 'claude', id: CLAUDE_ID, projectId: project.id });
+  assert.equal(result.resumable, false);
+  assert.match((await call('GET', 'sessions/' + result.session.id)).items[0].text, /not inside this project/);
+  const real = join(repo, 'real-folder');
+  mkdirSync(real);
+  const second = '22222222-2222-4333-8444-555555555555';
+  claudeFile(homes, real, second, claudeConversation(real));
+  assert.equal((await doImport({ agent: 'claude', id: second, projectId: project.id })).resumable, true, 'the same with the folder there');
+});
+
+test('control and direction characters in imported text, tool titles, details and diffs are removed', async t => {
+  const { homes, repo, project, doImport, call } = await setup(t);
+  const bad = 'a\u202eb\u0007c\u0000d\u2066e';
+  const base = { cwd: repo, sessionId: CLAUDE_ID };
+  claudeFile(homes, repo, CLAUDE_ID, [
+    { ...base, type: 'user', message: { role: 'user', content: 'say ' + bad } },
+    { ...base, type: 'assistant', message: { id: 'a', role: 'assistant', content: [
+      { type: 'thinking', thinking: 'think ' + bad }, { type: 'text', text: 'reply ' + bad },
+      { type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'echo ' + bad, description: 'desc ' + bad } },
+      { type: 'tool_use', id: 't2', name: 'Write', input: { file_path: join(repo, 'f' + bad + '.txt'), content: 'body ' + bad } },
+      { type: 'tool_use', id: 't3', name: 'Task', input: { description: 'sub ' + bad, subagent_type: 'x' + bad } }] } },
+    { ...base, type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'out ' + bad }] } }
+  ]);
+  const { session } = await doImport({ agent: 'claude', id: CLAUDE_ID, projectId: project.id });
+  const view = await call('GET', 'sessions/' + session.id);
+  const dump = JSON.stringify(view.items);
+  assert.ok(!/\\u0007|\\u0000|\u202e|\u2066/.test(dump), 'none of them is left: ' + dump.slice(0, 300));
+  const tools = view.items.filter(item => item.type === 'tool');
+  assert.equal(tools[0].title, 'echo abcde');
+  assert.equal(tools[0].detail, 'desc abcde');
+  assert.equal(tools[1].diffs[0].newText, 'body abcde');
+  assert.equal(tools[2].title, 'sub abcde');
+});
+
+// ---- deeply nested input ---------------------------------------------------------------------------------------
+const nested = depth => { let value = 'bottom'; for (let i = 0; i < depth; i++) value = { n: value }; return value; };
+
+test('tool input nested 3000 levels is cut at import, counted in the note, and the session can still be exported', async t => {
+  const { homes, repo, project, doImport, call, raw } = await setup(t);
+  const base = { cwd: repo, sessionId: CLAUDE_ID };
+  claudeFile(homes, repo, CLAUDE_ID, [
+    { ...base, type: 'user', message: { role: 'user', content: 'deep' } },
+    { ...base, type: 'assistant', message: { id: 'a', role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: 'Custom', input: { deep: nested(3000), fine: 'x' } }] } }
+  ]);
+  const { session } = await doImport({ agent: 'claude', id: CLAUDE_ID, projectId: project.id });
+  const view = await call('GET', 'sessions/' + session.id);
+  assert.match(view.items[0].text, /1 part of tool input nested too deeply to show was replaced by "\[nested too deeply\]"/);
+  const tool = view.items.find(item => item.type === 'tool');
+  assert.equal(tool.input.fine, 'x');
+  assert.match(JSON.stringify(tool.input), /\[nested too deeply\]/);
+  assert.ok(JSON.stringify(tool.input).length < 500);
+  const exported = await raw('GET', '/api/sessions/' + session.id + '/export?output=1');
+  assert.equal(exported.status, 200, 'the export of the session works');
+  assert.match(await exported.text(), /^# /);
+});
+
+test('the export scrub does not fail on input nested far deeper than any real record', () => {
+  const markdown = exportMarkdown({ session: { title: 't', provider: 'x', mode: 'ask' }, project: { name: 'p' }, agent: 'x', output: true,
+    items: [{ type: 'tool', kind: 'other', title: 'deep', status: 'ok', input: nested(20000), output: 'o' }] });
+  assert.match(markdown, /deep/);
 });

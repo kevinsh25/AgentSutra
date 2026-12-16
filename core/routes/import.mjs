@@ -13,18 +13,18 @@ export async function importRoutes({ route, body, url, store, hub, providers }) 
       const agent = url.searchParams.get('agent') || '';
       const wanted = url.searchParams.get('project') || undefined;
       if (wanted && !store.state.projects.some(project => project.id === wanted)) throw new HttpError(404, 'That project no longer exists.');
-      const found = listSessions({ agent, projects: store.state.projects, project: wanted });
+      const found = listSessions({ agent, projects: store.state.projects, project: wanted, keys: savedKeys(store) });
       const target = wanted ? store.state.projects.find(project => project.id === wanted) : null;
       const available = !!providers.get(agent)?.available;
       return { body: { ...found, available, sessions: found.sessions.map(({ encodedOk, ...entry }) => ({ ...entry, resumes: available && encodedOk && isDirectory(entry.folder) && (target ? projectFor([target], entry.folder) !== null : !!entry.project) })) } };
     }
     case 'POST import': {
-      const { agent, id, projectId } = body;
+      const { agent, id, key, projectId } = body;
       const mode = body.mode === undefined ? 'ask' : body.mode;   // never taken from the file: the person picks it here
       if (!MODES.includes(mode)) throw new HttpError(400, 'Unknown permission mode.');
       const project = typeof projectId === 'string' ? store.state.projects.find(entry => entry.id === projectId) : null;
       if (!project) throw new HttpError(404, 'Choose a project to import into.');
-      const loaded = loadSession({ agent, id, keys: savedKeys(store) });
+      const loaded = loadSession({ agent, id, key, keys: savedKeys(store) });
       const label = agentLabel(agent);
       const provider = providers.get(agent);
       const here = !!loaded.cwd && isDirectory(loaded.cwd) && projectFor([project], loaded.cwd) !== null;
@@ -44,7 +44,9 @@ export async function importRoutes({ route, body, url, store, hub, providers }) 
       const meta = await hub.importSession({
         projectId: project.id, provider: agent, mode, title: loaded.title, cwd: resumable || here ? loaded.cwd : project.path,
         items: [header, ...loaded.items], providerSessionId: resumable ? loaded.id : undefined, model: loaded.model,
-        imported: { agent, at: Date.now(), shown: loaded.items.length, notShown: loaded.notShown, resumable, ...(agent === 'claude' && loaded.cost ? { costUsd: loaded.cost } : {}) }
+        // The cost the conversation already had counts only for the Claude Code conversation it was recorded for, and only when that
+        // conversation is resumed: never for a history-only import (see the Claude driver).
+        imported: { agent, at: Date.now(), shown: loaded.items.length, notShown: loaded.notShown, resumable, ...(resumable && agent === 'claude' && loaded.cost ? { costUsd: loaded.cost, costSessionId: loaded.id } : {}) }
       });
       return { status: 201, body: { session: meta, resumable, notShown: loaded.notShown, notes: loaded.notes } };
     }

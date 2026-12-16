@@ -67,7 +67,6 @@ export function openClaude(ctx, definition) {
         proc = null;
         const pending = turn;
         turn = null;
-        clearTimeout(pending?.grace);
         if (!pending || closing) return pending?.resolve();
         const reason = error?.code === 'ENOENT' ? 'Could not start ' + definition.command + '. Is Claude Code installed?'
           : 'Claude Code stopped unexpectedly' + (code != null ? ' (exit ' + code + ')' : '') + (stderr ? ': ' + stderr.split('\n').slice(-4).join(' ') : '.');
@@ -77,7 +76,6 @@ export function openClaude(ctx, definition) {
   }
 
   function receive(message) {
-    if (turn?.grace) { clearTimeout(turn.grace); turn.grace = null; }   // more output after a result: the message sent mid-turn is being answered
     switch (message.type) {
       case 'system':
         if (message.subtype === 'init') { emit.providerSession(message.session_id); emit.model(message.model); }
@@ -164,22 +162,30 @@ export function openClaude(ctx, definition) {
       pending.reject(new Error(redact(typeof message.result === 'string' && message.result ? message.result : 'Claude Code reported ' + (message.subtype || 'an error') + '.', secret)));
       return;
     }
-    // A message written while the turn ran may be answered with a result of its own, or folded into this one. Wait briefly
-    // for the second result when fewer have come than messages were written; if nothing follows, the turn is over.
-    pending.results++;
-    if (pending.results < 1 + pending.steers) {
-      pending.grace = setTimeout(() => { if (turn === pending) { turn = null; pending.resolve(); } }, 2500);
-      pending.grace.unref?.();
-      return;
-    }
+    // One message is written per turn and a turn ends at its result, and only at a result. (A message is never written while
+    // a turn runs: "Stop and send" ends the turn first. See `steerOf` in core/providers/index.mjs.)
     turn = null;
     pending.resolve();
   }
   // Claude Code reports a running total for the whole conversation, and a resumed
   // conversation carries its earlier total with it, so keep only the difference.
-  let costSoFar = ctx.session.providerSessionId ? (ctx.session.usage?.costUsd || 0) + (ctx.session.imported?.costUsd || 0) : 0;   // an imported conversation brings the cost it had before
+  // An imported conversation brings the total it had before it was imported (its baseline). The baseline counts only for the
+  // conversation it was recorded for: while this session's provider session id is the imported one (a history-only import has
+  // none: the route stores the baseline only for a resumable import), and not when it is larger than the first total the agent reports (the number comes from a file).
+  const baselineNow = () => {
+    const imported = ctx.session.imported;
+    const usd = imported?.costSessionId && imported.costSessionId === ctx.session.providerSessionId ? imported.costUsd : 0;
+    return typeof usd === 'number' && Number.isFinite(usd) && usd > 0 ? usd : 0;
+  };
+  let applied = ctx.session.providerSessionId ? baselineNow() : 0;
+  let costSoFar = ctx.session.providerSessionId ? (ctx.session.usage?.costUsd || 0) + applied : 0;
+  let firstTotal = true;
   function turnCost(total) {
-    if (typeof total !== 'number') return 0;
+    if (typeof total !== 'number' || !Number.isFinite(total) || total < 0) return 0;
+    if (firstTotal) {
+      firstTotal = false;
+      if (applied && (applied > total || baselineNow() !== applied)) costSoFar -= applied;
+    }
     const delta = total >= costSoFar ? total - costSoFar : total;   // a lower total means the count started again
     costSoFar = total;
     return delta;
@@ -217,7 +223,7 @@ export function openClaude(ctx, definition) {
       if (proc && launch && launch.fingerprint !== launched) { await proc.stop(); proc = null; }
       if (!proc) start(launch);
       return new Promise((resolve, reject) => {
-        turn = { resolve, reject, steers: 0, results: 0, grace: null };
+        turn = { resolve, reject };
         proc.write({ type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null, session_id: ctx.session.providerSessionId || '' });
       });
     },
@@ -227,15 +233,6 @@ export function openClaude(ctx, definition) {
       // If the interrupt is not acknowledged, stop the process; the session resumes by id.
       const waiting = turn;
       setTimeout(() => { if (turn === waiting && proc) proc.stop(); }, 4000).unref?.();
-    },
-    // "Send now": Claude Code reads a message written to its streaming input while it works and takes it up at its next step.
-    // Returns false when no turn is running, so the caller keeps the message queued. An approval that is open stays open.
-    steer(text, files, { landed } = {}) {
-      if (!proc || !turn || closing) return false;
-      turn.steers++;
-      proc.write({ type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null, session_id: ctx.session.providerSessionId || '' });
-      landed?.();
-      return true;
     },
     setMode(mode) { request({ subtype: 'set_permission_mode', mode: MODES[mode] || 'default' }); },
     setModel(model) { request({ subtype: 'set_model', model: model || null }); },

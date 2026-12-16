@@ -171,7 +171,7 @@ function FeedbackDialog({ session, text, onClose }) {
     <footer><${Button} onClick=${onClose}>Cancel<//>
       <${Button} kind="primary" icon="send" busy=${busy} onClick=${async () => {
         setBusy(true);
-        const ok = await attempt(() => api('POST', 'sessions/' + session.id + '/messages', { text }), 'Sent to the agent.');
+        const ok = await attempt(() => api('POST', 'sessions/' + session.id + '/messages', { text, origin: 'review' }), 'Sent to the agent.');
         setBusy(false);
         if (ok) onClose();
       }}>Send to the agent<//></footer>
