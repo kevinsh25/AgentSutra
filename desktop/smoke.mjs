@@ -2,7 +2,7 @@
 // session through the API of the page, and fails on any console error.
 //   npm run smoke        (on Linux without a display: xvfb-run -a npm run smoke)
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -96,6 +96,51 @@ try {
     find(Menu.getApplicationMenu().items).click();
   });
   await page.waitForFunction(() => location.hash === '#/new', null, { timeout: 5000 }).then(() => check(true, 'menu "New session" navigated to #/new'), () => check(false, 'menu "New session" did not navigate'));
+  // Updates: nothing is requested unless asked, and the menu items exist. fetch is replaced inside the app to record and answer requests.
+  const menuLabels = await app.evaluate(({ Menu }) => {
+    const out = []; const walk = items => items.forEach(item => { out.push(item.label + (item.type === 'checkbox' ? ':' + item.checked : '')); if (item.submenu) walk(item.submenu.items); });
+    walk(Menu.getApplicationMenu().items); return out;
+  });
+  check(menuLabels.includes('Check for Updates…') && menuLabels.includes('Check for updates when the app starts:false'), 'update menu items exist and the start-up check is off by default');
+  await app.evaluate(({ dialog, shell }) => {
+    globalThis.requests = []; globalThis.shownBoxes = []; globalThis.opened = []; globalThis.releaseTag = '99.0.0'; globalThis.releaseLink = null;
+    globalThis.fetch = async url => {
+      globalThis.requests.push(String(url));
+      const tag = globalThis.releaseTag;
+      return new Response(JSON.stringify({ tag_name: 'v' + tag, draft: false, prerelease: false, html_url: globalThis.releaseLink || 'https://github.com/kevinsh25/AgentSutra/releases/tag/v' + tag }), { status: 200 });
+    };
+    dialog.showMessageBox = async (...args) => { globalThis.shownBoxes.push(args.at(-1)); return { response: 0 }; };
+    shell.openExternal = async url => { globalThis.opened.push(url); };
+  });
+  await page.waitForTimeout(1500);
+  check((await app.evaluate(() => globalThis.requests)).length === 0, 'a default launch made no update request');
+  const clickItem = label => app.evaluate(({ Menu }, label) => {
+    const find = items => { for (const item of items) { if (item.label === label) return item; const hit = item.submenu && find(item.submenu.items); if (hit) return hit; } };
+    find(Menu.getApplicationMenu().items).click();
+  }, label);
+  const settle = async () => { await page.waitForTimeout(600); return app.evaluate(() => ({ requests: globalThis.requests.splice(0), boxes: globalThis.shownBoxes.splice(0), opened: globalThis.opened.splice(0) })); };
+  await clickItem('Check for Updates…');
+  let got = await settle();
+  check(got.requests.length === 1 && got.requests[0].startsWith('https://api.github.com/') && /Version 99\.0\.0 is available/.test(got.boxes[0]?.message || '')
+    && got.opened.join() === 'https://github.com/kevinsh25/AgentSutra/releases/tag/v99.0.0', 'manual check offered the newer version and opened its release page: ' + JSON.stringify(got));
+  await app.evaluate(() => { globalThis.releaseLink = 'https://evil.example/kevinsh25/AgentSutra/releases/tag/v99.0.0'; });
+  await clickItem('Check for Updates…');
+  got = await settle();
+  check(got.opened.length === 0 && /latest version/.test(got.boxes[0]?.message || ''), 'a release link pointing elsewhere was ignored: ' + JSON.stringify(got));
+  await app.evaluate(() => { globalThis.releaseLink = null; globalThis.releaseTag = '0.0.1'; });
+  await clickItem('Check for Updates…');
+  got = await settle();
+  check(got.opened.length === 0 && /latest version/.test(got.boxes[0]?.message || ''), 'an older release reads as up to date: ' + JSON.stringify(got));
+  await app.evaluate(() => { globalThis.fetch = async () => { throw new TypeError('fetch failed'); }; });
+  await clickItem('Check for Updates…');
+  got = await settle();
+  check(/could not be completed/.test(got.boxes[0]?.message || '') && /network was not reachable/.test(got.boxes[0]?.detail || ''), 'a failed manual check says why: ' + JSON.stringify(got.boxes));
+  await clickItem('Check for updates when the app starts');
+  const stored = JSON.parse(readFileSync(join(userData, 'updates.json'), 'utf8'));
+  check(stored.checkOnStart === true && (await app.evaluate(() => globalThis.requests)).length === 0, 'the start-up check can be turned on and is remembered without making a request');
+  await clickItem('Check for updates when the app starts');
+  check(JSON.parse(readFileSync(join(userData, 'updates.json'), 'utf8')).checkOnStart === false, 'and turned off again');
+
   const origin = new URL(page.url()).origin;
   // External links go to the default browser, never into this window. Record the calls instead of opening one.
   await app.evaluate(({ shell }) => { globalThis.opened = []; shell.openExternal = async url => { globalThis.opened.push(url); }; });

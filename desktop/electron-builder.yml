@@ -11,6 +11,8 @@ directories:
   buildResources: build
 files:
   - main.mjs
+  - login-path.mjs
+  - updates.mjs
   - preload.cjs
   - assets/**
   - package.json
@@ -36,8 +38,13 @@ mac:
   target:
     - { target: dmg, arch: [x64, arm64] }
     - { target: zip, arch: [x64, arm64] }
-  # Unsigned and not notarized: Gatekeeper will warn on first launch.
-  identity: null
+  # Signing and notarisation are driven by the environment (see docs/desktop.md). With no
+  # certificate (CSC_LINK) and no Apple credentials the build is unsigned, as before.
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  notarize: true
 win:
   icon: build/icon.ico
   target:
