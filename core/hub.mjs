@@ -192,7 +192,7 @@ export function createHub({ store, providers }) {
   async function runTurn(session, text, userItemId, files = []) {
     session.busy = true;
     session.stopping = false;
-    touch(session, { status: 'running', note: undefined, lastError: undefined });
+    touch(session, { status: 'running', note: undefined, lastError: undefined, stopped: undefined });
     if (userItemId) upsert(session, { id: userItemId, queued: false });
     let failed = null;
     try {
@@ -223,7 +223,7 @@ export function createHub({ store, providers }) {
     if (session.stopping) {
       for (const queued of session.queue.splice(0)) upsert(session, { id: queued.id, queued: false, dropped: true });
     }
-    touch(session, { status: failed ? 'error' : 'idle', pending: 0, lastError: failed ? clip(failed.message, 300) : undefined,
+    touch(session, { status: failed ? 'error' : 'idle', pending: 0, stopped: session.stopping || undefined, lastError: failed ? clip(failed.message, 300) : undefined,
       unread: !failed || undefined });
     broadcast({ type: 'turn', sessionId: session.meta.id, ok: !failed });
     if (next) runTurn(session, next.text, next.id, next.files);

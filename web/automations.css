@@ -1,0 +1,29 @@
+/* Automations page, spending limits and the usage summary. Colours come from the tokens in styles.css. */
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.runs-next { min-height: 0; font-size: 13px; }
+.runs-next ol { margin: 4px 0 0; padding-left: 20px; display: grid; gap: 2px; color: var(--muted); }
+.runs-next strong { font-weight: 600; }
+.runs { font-size: 13px; }
+.runs summary { cursor: pointer; color: var(--muted); width: fit-content; }
+.runs ul { list-style: none; padding: 0; margin: 8px 0 0; display: grid; gap: 6px; }
+.runs li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; padding: 6px 0; border-top: 1px solid var(--line); }
+.runs-when { min-width: 9.5em; color: var(--muted); }
+.runs-note { min-width: 0; overflow-wrap: anywhere; flex: 1 1 14em; margin: 0; }
+.spend { margin-top: 4px; display: grid; gap: 6px; }
+.spend .hint { margin-top: 0; max-width: 70ch; }
+.spend .row { gap: 4px 18px; }
+.usage-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.usage-tile { display: grid; gap: 2px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); min-width: 0; }
+.usage-tile strong { font-size: 24px; font-weight: 650; letter-spacing: -.02em; line-height: 1.2; }
+.usage-more { margin-top: 8px; font-size: 13px; }
+.usage-more summary { cursor: pointer; color: var(--muted); width: fit-content; }
+.usage-breaks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 10px; }
+.usage-break h3 { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin-bottom: 6px; }
+.usage-break ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 4px; }
+.usage-break li { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.usage-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.usage-cost { text-align: right; white-space: nowrap; }
+@media (max-width: 720px) {
+  .usage-tiles, .usage-breaks { grid-template-columns: 1fr; }
+  .runs-when { min-width: 0; flex-basis: 100%; }
+}

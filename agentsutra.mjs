@@ -1,11 +1,16 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { load, options, render, clients } from './cli/manifest.mjs';
 import { probe } from './cli/probe.mjs';
 
 const usage = `AgentSutra • run your coding agents side by side
 
   node agentsutra.mjs ui     [--port N] [--host H] [--no-open] [--demo]
+  node agentsutra.mjs serve  [--port N] [--home DIR] [--no-link]   same server with no browser, for running in the background
+  node agentsutra.mjs link   [--home DIR]                           print the private link of the running background instance
+  node agentsutra.mjs service install|uninstall|status|print [--port N] [--enable]   start it at login, see docs/automations.md
   node agentsutra.mjs ui     --remote (--public-host NAME [--tunnel-port N] | --tls-cert FILE --tls-key FILE)   reach it from a phone, see docs/remote.md
 
 The Studio task board (patch handoffs and review briefs):
@@ -24,13 +29,16 @@ Local MCP servers, one manifest for every agent:
 The app starts agents that can edit files and run commands with your permissions.
 Check and export only read the manifest. Probe and run execute trusted commands.`;
 
-async function ui(args) {
-  const options = { open: true };
+async function ui(args, serving = false) {
+  const options = { open: !serving };
+  let printLink = true;
   const remoteFlags = {};
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === '--no-open') options.open = false;
     else if (arg === '--demo') options.demo = true;
+    else if (serving && arg === '--no-link') printLink = false;
+    else if (arg === '--home' && args[i + 1]) options.home = args[++i];
     else if (arg === '--port' && /^\d+$/.test(args[i + 1] || '')) options.port = Number(args[++i]);
     else if (arg === '--host' && args[i + 1]) options.host = args[++i];
     else if (arg === '--remote') remoteFlags.remote = true;
@@ -50,7 +58,7 @@ async function ui(args) {
     if (error.code !== 'EADDRINUSE' || options.port || options.tunnelPort) throw error.code === 'EADDRINUSE' && !error.tunnel ? new Error('Port ' + options.port + ' is in use. Choose another with --port.') : error;
     app = await startServer({ ...options, port: 0 });
   }
-  console.log('AgentSutra is running.\n\n  ' + app.url + '\n\nThis link is private to this run. Press Ctrl+C to stop.');
+  console.log('AgentSutra is running' + (serving ? ' in the background mode' : '') + '.\n\n' + (printLink ? '  ' + app.url + '\n\nThis link is private to this run. ' : 'Get its private link with: node agentsutra.mjs link\n\n') + 'Press Ctrl+C to stop.');
   if (app.remote) {
     const where = app.remote.publicHost ? 'https://' + app.remote.publicHost + '/pair' : 'the https address of this computer, path /pair';
     if (app.tunnelPort) console.log('\nPoint the tunnel or proxy for https://' + app.remote.publicHost + ' at http://127.0.0.1:' + app.tunnelPort + ' and have it pass the Host header through unchanged.\nThat port is only for the tunnel. Never point it at the port in the private link above.');
@@ -75,10 +83,31 @@ async function ui(args) {
   process.on('SIGTERM', stop);
 }
 
+async function link(args) {
+  const { dataHome, readInstance } = await import('./core/service.mjs');
+  if (args.length && !(args[0] === '--home' && args[1] && args.length === 2)) throw new Error(usage);
+  // The link carries the private token: it goes to the screen only because you asked for it.
+  console.log(readInstance(args[0] ? resolve(args[1]) : dataHome()));
+}
+
+async function service(args, action) {
+  const { DEFAULT_PORT, dataHome, manageService } = await import('./core/service.mjs');
+  const options = { node: process.execPath, script: fileURLToPath(import.meta.url), port: DEFAULT_PORT, dataDir: dataHome() };
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--port' && /^\d+$/.test(args[i + 1] || '')) options.port = Number(args[++i]);
+    else if (args[i] === '--enable') options.enable = true;
+    else throw new Error(usage);
+  }
+  if (!['install', 'uninstall', 'status', 'print'].includes(action) || (options.enable && action !== 'install')) throw new Error(usage);
+  console.log(manageService(action, options).join('\n'));
+}
+
 async function main([action, file, arg, ...extras]) {
   if (!action || action === '--help' || action === '-h') return console.log(usage);
   if (action === '--version' || action === '-v') return console.log((await import('./core/util.mjs')).VERSION);
-  if (action === 'ui' || action === 'serve') return ui([file, arg, ...extras].filter(value => value !== undefined));
+  if (action === 'ui' || action === 'serve') return ui([file, arg, ...extras].filter(value => value !== undefined), action === 'serve');
+  if (action === 'link') return link([file, arg, ...extras].filter(value => value !== undefined));
+  if (action === 'service') return service([arg, ...extras].filter(value => value !== undefined), file);
   if (action === 'studio') {
     const { launch } = await import('./studio/server.mjs');
     return launch(process.argv.slice(3));
