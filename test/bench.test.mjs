@@ -571,7 +571,14 @@ test('a runner started by the CLI writes an owner file, leaves no folder after S
   child.kill('SIGKILL');
   await exited;
   assert.equal(folders().length, 1, 'a hard kill cannot clean up');
-  assert.deepEqual(sweepStale({ tmp }).length, 1, 'the next start removes it');
+  // What the killed runner had started may still be ending, and the sweep leaves a folder it cannot remove yet.
+  const said = [];
+  let swept = [];
+  for (let i = 0; i < 40 && !swept.length; i++) {
+    swept = sweepStale({ tmp, log: line => said.push(line) });
+    if (!swept.length) await new Promise(done => setTimeout(done, 250));
+  }
+  assert.equal(swept.length, 1, 'the next start removes it. The sweep said: ' + JSON.stringify([...new Set(said)]) + ', the folder holds: ' + JSON.stringify(folders().flatMap(name => readdirSync(join(tmp, name), { recursive: true }).slice(0, 40))));
   assert.deepEqual(folders(), []);
 });
 

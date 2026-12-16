@@ -50,7 +50,7 @@ AgentSutra becomes an app for running coding agents, not only a manager for thei
 - The desktop package left out `login-path.mjs`, which `main.mjs` imports, so a packaged app could not start.
 - An agent that speaks the Agent Client Protocol and lists its "always allow" option first no longer turns a plain **Allow** into a permission that lasts. Options are chosen by kind, and an agent that offers no one-time option is answered only by an explicit **Always allow**.
 - A setup script of the Go catalogue (`mcp_orchestrator/scripts/configure_remaining_servers.sh`) contained what look like two real API keys and part of a third. They are replaced with placeholders. They remain in the Git history, so they must be revoked where they were issued.
-- On Windows, system tools (`cmd.exe`, `taskkill`) are started by full path and a program that is not on `PATH` is no longer looked for in the session's folder. A `.cmd` program is refused arguments that `cmd.exe` would misread. Untested on a real Windows desktop beyond the test suite in CI.
+- On Windows, system tools (`cmd.exe`, `taskkill`) are started by full path and a program that is not on `PATH` is no longer looked for in the session's folder. A `.cmd` program is refused arguments that `cmd.exe` would misread. A shell command from the built-in agent that starts and ends with a quote now reaches `cmd.exe` whole. Untested on a real Windows desktop beyond the test suite in CI.
 - In *Plan only* mode the built-in agent can no longer save memory notes.
 - Twelve compiler warnings in the macOS catalogue app. Eight about concurrency remain and need a Mac to fix safely.
 

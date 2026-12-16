@@ -300,6 +300,9 @@ test('a question that arrives when no turn is running does not leave the session
   await kit.decide(session.id, kit.pending(view), 'allow');
   const after = await kit.until(session.id, idle);
   assert.equal(after.session.pending, 0);
+  // No turn is running, so the session is idle as soon as the answer is sent. The program writes down what it
+  // received a moment later.
+  for (let i = 0; i < 100 && !kit.decisions().includes('late:accept'); i++) await new Promise(done => setTimeout(done, 50));
   assert.ok(kit.decisions().includes('late:accept'));
 });
 
