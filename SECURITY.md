@@ -37,6 +37,7 @@ The main branch and the latest release are the focus for fixes. Earlier snapshot
 
 - A local MCP server runs with your OS permissions. Review its code, source and arguments. A manifest can launch arbitrary programs. Only use manifests and installation directories you control.
 - The portable launcher forwards selected environment variables and a base environment. It is not an isolation boundary. Upstream programs may make network calls. Treat their responses and logs as untrusted.
+- `catalogue import` reads the Go service's `.env` files only for variable names. Values are dropped as they are read and never printed or written. It runs, builds and downloads nothing, writes only the manifest, its backups and its records, and refuses symbolic links. Imported entries arrive switched off. Read the full command and arguments in the preview before you import.
 - Client exports print local paths and variable names. Treat the output as private. Never commit credentials, generated client settings or local manifests.
 - The optional catalogue can download third-party code and run build scripts. Check the publisher and dependencies first. The Go service stores settings locally, including plaintext environment files. Protect your user account and backups.
 - Keep the original API and WebSocket ports on loopback. Other local processes may reach these services. Do not proxy them to a network or use them on a shared, untrusted machine.
