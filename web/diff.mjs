@@ -75,9 +75,13 @@ function patchRows(patch) {
   return rows;
 }
 
+// The files panel asks for one file's diff to be shown: the path waits here until the changes panel has it listed.
+let wanted = null;
+export const showDiff = path => { wanted = path; dispatchEvent(new Event('sutra-show-diff')); };
+
 function FileDiff({ file, open, onToggle, review }) {
   const label = { added: 'A', deleted: 'D', renamed: 'R', modified: 'M' }[file.status] || 'M';
-  return html`<section class="file">
+  return html`<section class="file" data-path=${file.path}>
     <button class="file-head" onClick=${onToggle} aria-expanded=${open}>
       <${Icon} name="chevron" size=${14} class=${open ? 'turn' : ''} />
       <span class=${'badge badge-' + file.status}>${label}</span>
@@ -98,6 +102,16 @@ export function ChangesPanel({ session, edits, onClose }) {
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState('');
   const review = useReview(session, data);
+  const [look, setLook] = useState(0);
+  useEffect(() => { const ask = () => setLook(n => n + 1); addEventListener('sutra-show-diff', ask); return () => removeEventListener('sutra-show-diff', ask); }, []);
+  useEffect(() => {   // open the file asked for and bring it into view, once the list has it
+    if (!wanted || !data?.files) return;
+    const path = wanted;
+    if (!data.files.some(file => file.path === path)) { wanted = null; return; }
+    wanted = null;
+    setClosed(current => ({ ...current, [path]: false }));
+    setTimeout(() => [...document.querySelectorAll('.changes .file')].find(node => node.dataset.path === path)?.scrollIntoView({ block: 'start' }), 50);
+  }, [look, data]);
   const load = () => api('GET', 'sessions/' + session.id + '/diff').then(setData, () => setData({ git: false, files: [] }));
   // Reload when a turn ends, when the worktree changes state, and shortly after each finished tool call.
   useEffect(() => { load(); }, [session.id, turn, session.worktree?.merged, session.worktree?.removed]);

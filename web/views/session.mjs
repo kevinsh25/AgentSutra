@@ -1,9 +1,11 @@
 import { html, useEffect, useRef, useState } from '/vendor/preact-htm.mjs';
-import { ChangesPanel } from '/diff.mjs';
+import { ChangesPanel, showDiff } from '/diff.mjs';
 import { api, attempt, go, loadSession, useStore } from '/store.mjs';
 import { Composer, Transcript } from '/transcript.mjs';
 import { exportSession } from '/views/search.mjs';
 import { CommandsButton, CommandsPanel } from '/views/commands.mjs';
+import { FilesButton, FilesPanel } from '/views/files.mjs';
+import { TerminalButton, TerminalPanel } from '/views/terminal.mjs';
 import { CandidateActions, CheckChip, CheckOutput, ParentLine, PickButton } from '/views/candidate.mjs';
 import { Button, Confirm, Empty, Icon, ModeSelect, ProviderMark, StatusDot, tokens, useProvider } from '/ui.mjs';
 
@@ -54,6 +56,8 @@ export function SessionView({ id }) {
   const provider = useProvider(session?.provider);
   const [output, setOutput] = useState(false);
   const [commands, setCommands] = useState(false);
+  const [files, setFiles] = useState(false);
+  const [terminal, setTerminal] = useState(false);
   const [changes, setChanges] = useState(() => localStorage.getItem('sutra.changes') !== '0');
   useEffect(() => { try { localStorage.setItem('sutra.changes', changes ? '1' : '0'); } catch { /* private mode */ } }, [changes]);
   useEffect(() => {
@@ -75,6 +79,8 @@ export function SessionView({ id }) {
           <span class="spacer" />
           <${CandidateActions} session=${session} />
           <${Button} size="sm" icon="diff" kind=${changes ? 'active' : 'default'} onClick=${() => setChanges(!changes)} aria-pressed=${changes}>Changes<//>
+          <${FilesButton} open=${files} onClick=${() => setFiles(!files)} />
+          <${TerminalButton} open=${terminal} onClick=${() => setTerminal(!terminal)} />
           <${CommandsButton} open=${commands} onClick=${() => setCommands(!commands)} />
           <${SessionMenu} session=${session} />
         </div>
@@ -89,6 +95,8 @@ export function SessionView({ id }) {
         </div>
       </header>
       <${Transcript} items=${items} session=${session} />
+      ${files && html`<${FilesPanel} session=${session} onClose=${() => setFiles(false)} onShowDiff=${path => { setChanges(true); showDiff(path); }} />`}
+      ${terminal && html`<${TerminalPanel} session=${session} onClose=${() => setTerminal(false)} />`}
       ${commands && html`<${CommandsPanel} session=${session} onClose=${() => setCommands(false)} />`}
       <div class="composer-dock">
         ${session.closed ? html`<div class="notice notice-info">This session is closed because its worktree was removed. The transcript is kept for reference.</div>`

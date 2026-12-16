@@ -12,6 +12,8 @@ import { createHub } from './hub.mjs';
 import { enabledServers, probeAll, readManifest, writeManifest } from './mcp.mjs';
 import { createProviders } from './providers/index.mjs';
 import { commandsRoutes } from './routes/commands.mjs';
+import { filesRoutes } from './routes/files.mjs';
+import { terminalRoutes } from './routes/terminal.mjs';
 import { compareRoutes } from './routes/compare.mjs';
 import { automationRoutes } from './routes/automations.mjs';
 import { dashboardRoutes } from './routes/dashboard.mjs';
@@ -48,6 +50,7 @@ async function run({ port = 4517, host = '127.0.0.1', demo = false, token = rand
   const providers = createProviders({ store, demo });
   await providers.detect();
   const hub = createHub({ store, providers, commandLimitMs });
+  hub.terminals.addSecret(token);   // the launch token is never given to a terminal's shell
   const scheduler = createScheduler({ store, hub });
   const streams = new Set();
   const deviceStreams = new Set();   // these get only what core/remote.mjs lets a device see
@@ -187,8 +190,9 @@ async function run({ port = 4517, host = '127.0.0.1', demo = false, token = rand
     const shown = reply => !device || !record(reply) ? reply : reply.worktree ? remote.sessionForDevice(reply) : record(reply.session) ? { ...reply, session: remote.sessionForDevice(reply.session) } : reply;
 
     // Feature areas keep their routes in their own modules.
-    for (const handle of [automationRoutes, dashboardRoutes, modelRoutes, compareRoutes, commandsRoutes, sessionRoutes, reviewRoutes, remoteRoutes]) {
-      const answer = await handle({ route, method, parts, id, sub, body, url, store, hub, providers, scheduler, remote, device });
+    for (const handle of [automationRoutes, dashboardRoutes, modelRoutes, compareRoutes, commandsRoutes, filesRoutes, terminalRoutes, sessionRoutes, reviewRoutes, remoteRoutes]) {
+      const answer = await handle({ route, method, parts, id, sub, body, url, store, hub, providers, scheduler, remote, device, request, response });
+      if (answer?.stream) return;   // the route wrote the reply itself
       if (answer?.bytes) {   // a file download
         response.writeHead(answer.status || 200, { ...answer.headers, 'cache-control': 'no-store', 'content-length': answer.bytes.length });
         return response.end(answer.bytes);

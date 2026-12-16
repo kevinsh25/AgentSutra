@@ -4,11 +4,13 @@ import { resolveAttachments } from './attachments.mjs';
 import { createChecks, parseCheck } from './checks.mjs';
 import { createCommands } from './commands.mjs';
 import { createComments } from './comments.mjs';
+import { createFiles } from './files.mjs';
 import * as git from './git.mjs';
 import { enabledServers } from './mcp.mjs';
 import { applyPatch, patchName, sha256, snapshotPatch } from './patch.mjs';
 import { createPublish, PUBLISHING } from './publish.mjs';
 import { createPull } from './pull.mjs';
+import { createTerminals } from './terminal.mjs';
 import { HttpError, clip, isDirectory, newId, now, record, slug, titleFrom } from './util.mjs';
 
 export const MODES = ['ask', 'auto-edit', 'plan', 'full'];
@@ -70,6 +72,8 @@ export function createHub({ store, providers, commandLimitMs }) {
   }
   const checks = createChecks({ store, touch });
   const commands = createCommands({ store, get, leaving, broadcast, limitMs: commandLimitMs });   // typed by a person in the commands panel; see core/commands.mjs
+  const terminals = createTerminals({ store, get, leaving });   // typed by a person in the terminal panel; see core/terminal.mjs
+  const files = createFiles({ store, get });                   // the read-only file view; see core/files.mjs
   function project(id) {
     const found = store.state.projects.find(p => p.id === id);
     if (!found) throw new HttpError(404, 'That project no longer exists.');
@@ -442,7 +446,7 @@ export function createHub({ store, providers, commandLimitMs }) {
     session.queue.length = 0;
     cancelPermissions(session);
     try {
-      await Promise.all([closeDriver(session), checks.stop(session), commands.stop(session)]);
+      await Promise.all([closeDriver(session), checks.stop(session), commands.stop(session), terminals.stopSession(session.meta.id)]);
       const tree = session.meta.worktree;
       if (tree && !tree.removed) await git.removeWorktree(tree.repo, tree.path, tree.branch);
     } catch (error) {
@@ -498,7 +502,7 @@ export function createHub({ store, providers, commandLimitMs }) {
       if (action === 'discard') {
         session.removing = true;
         try {
-          await Promise.all([closeDriver(session), checks.stop(session), commands.stop(session)]);
+          await Promise.all([closeDriver(session), checks.stop(session), commands.stop(session), terminals.stopSession(session.meta.id)]);
           await git.removeWorktree(tree.repo, tree.path, tree.merged ? null : tree.branch);
         } finally { session.removing = false; }
         touch(session, { worktree: { ...tree, removed: true }, closed: true, archived: true });
@@ -629,7 +633,7 @@ export function createHub({ store, providers, commandLimitMs }) {
 
   return {
     commandRunning: id => { const found = sessions.get(id); return !!found && commands.running(found); },
-    review, commands: { start: (id, line) => { if (get(id).publishing) throw new HttpError(409, 'This session\'s branch is being published. Wait for it to finish.'); return commands.start(id, line); }, state: commands.state, stop: id => commands.stop(get(id)).then(() => commands.state(id)) },
+    review, terminals, files, commands: { start: (id, line) => { if (get(id).publishing) throw new HttpError(409, 'This session\'s branch is being published. Wait for it to finish.'); return commands.start(id, line); }, state: commands.state, stop: id => commands.stop(get(id)).then(() => commands.state(id)) },
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     broadcast,
     sessions: () => [...sessions.values()].map(s => s.meta),
@@ -648,7 +652,7 @@ export function createHub({ store, providers, commandLimitMs }) {
         session.stopping = true;
         if (session.busy) { session.meta.status = 'idle'; store.saveMeta(session.meta); }
         flush(session);
-        closing.push(closeDriver(session), checks.stop(session), commands.stop(session));
+        closing.push(closeDriver(session), checks.stop(session), commands.stop(session), terminals.stopSession(session.meta.id));
       }
       store.flush();
       return Promise.all(closing);
