@@ -1,6 +1,7 @@
 import { html, useEffect, useState } from '/vendor/preact-htm.mjs';
 import { api, attempt, useStore } from '/store.mjs';
 import { Button, Confirm, Empty, Icon } from '/ui.mjs';
+import { ReviewRows, ReviewTop, useReview } from '/views/review.mjs';
 
 // Line diff of two texts as rows of { type: ' ' | '+' | '-', text }.
 export function lineDiff(before, after) {
@@ -74,7 +75,7 @@ function patchRows(patch) {
   return rows;
 }
 
-function FileDiff({ file, open, onToggle }) {
+function FileDiff({ file, open, onToggle, review }) {
   const label = { added: 'A', deleted: 'D', renamed: 'R', modified: 'M' }[file.status] || 'M';
   return html`<section class="file">
     <button class="file-head" onClick=${onToggle} aria-expanded=${open}>
@@ -85,7 +86,7 @@ function FileDiff({ file, open, onToggle }) {
     </button>
     ${open && (file.binary ? html`<p class="muted pad">Binary file.</p>`
       : file.truncated || !file.patch ? html`<p class="muted pad">Too large to show here.</p>`
-      : html`<div class="diff-wrap"><${Rows} rows=${patchRows(file.patch)} /></div>`)}
+      : html`<div class="diff-wrap"><${review ? ReviewRows : Rows} rows=${patchRows(file.patch)} path=${file.path} review=${review} /></div>`)}
   </section>`;
 }
 
@@ -96,6 +97,7 @@ export function ChangesPanel({ session, edits, onClose }) {
   const [dialog, setDialog] = useState(null);
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState('');
+  const review = useReview(session, data);
   const load = () => api('GET', 'sessions/' + session.id + '/diff').then(setData, () => setData({ git: false, files: [] }));
   // Reload when a turn ends, when the worktree changes state, and shortly after each finished tool call.
   useEffect(() => { load(); }, [session.id, turn, session.worktree?.merged, session.worktree?.removed]);
@@ -129,12 +131,13 @@ export function ChangesPanel({ session, edits, onClose }) {
       <span class="mono">${tree.branch}</span><span class="muted">from ${tree.baseBranch || 'HEAD'}</span>
       ${tree.merged && html`<span class="chip chip-ok">merged</span>`}</div>`}
     <div class="changes-body">
+      <${ReviewTop} session=${session} review=${review} />
       ${!data ? html`<p class="muted pad">Loading…</p>`
         : data.removed ? html`<${Empty} icon="archive" title="Worktree removed">This session's files are gone. The transcript is kept.<//>`
         : !data.git ? html`<${Empty} icon="diff" title="Not a Git repository">Changes are tracked through Git. Run <code>git init</code> in the project to see diffs here.<//>`
         : !hasChanges ? html`<${Empty} icon="diff" title="No changes yet">Edits the agent makes will show up here as a diff.<//>`
         : data.files.map(file => html`<${FileDiff} key=${file.path} file=${file} open=${!closed[file.path]}
-            onToggle=${() => setClosed({ ...closed, [file.path]: !closed[file.path] })} />`)}
+            onToggle=${() => setClosed({ ...closed, [file.path]: !closed[file.path] })} review=${review} />`)}
     </div>
     ${data?.git && !data.removed && html`<footer>
       <input class="input" placeholder=${'Commit message (default: session title)'} value=${message} onInput=${event => setMessage(event.target.value)} aria-label="Commit message" />
