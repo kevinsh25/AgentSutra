@@ -175,6 +175,7 @@ export function createTerminals({ store, get, leaving }) {
 
   function write(sessionId, id, bytes) {
     const term = find(sessionId, id);
+    leaving?.(get(sessionId));   // refused while the session is being removed or its files restored
     if (term.status !== 'running') throw new HttpError(409, 'That terminal has ended. Open a new one.');
     if (bytes.length > INPUT_LIMIT) throw new HttpError(413, 'Too much input at once. Paste less than ' + INPUT_LIMIT / 1024 + ' KB.');
     if (!term.child.stdin.writable) throw new HttpError(409, 'That terminal has ended. Open a new one.');
@@ -208,6 +209,7 @@ export function createTerminals({ store, get, leaving }) {
 
   return {
     start, stream, write, resize, close, stopSession,
+    running: sessionId => running(sessionId).length > 0,
     stopAll: () => Promise.all([...terminals.keys()].map(id => { const term = terminals.get(id); return term && halt(term); })),
     addSecret: value => { if (typeof value === 'string' && value.length >= 4) extraSecrets.add(value); },
     async state(sessionId) {

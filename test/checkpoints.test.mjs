@@ -2,13 +2,16 @@
 // network, an account or a real agent.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { which } from '../core/util.mjs';
 import { request as httpRequest } from 'node:http';
 import { join, relative } from 'node:path';
 import { cleanup, git, idle, startApp, tempDir, tempRepo, waiting } from './helpers.mjs';
 
 const { startServer } = await import('../core/server.mjs');
 const windows = process.platform === 'win32';
+const NO_TERMINAL = windows ? 'a terminal needs a pseudo-terminal, which is not opened on Windows' : !(which('python3') || which('script')) ? 'neither python3 nor script is installed' : false;
 
 // An agent that speaks the Agent Client Protocol and does what a prompt of the form `OPS [json]` says, in its working folder.
 const AGENT = `
@@ -424,4 +427,334 @@ test('comparison runs and hand-offs still work with checkpoints on', async t => 
   await s.until(handed.id, idle);
   assert.equal(refsOf(s.repo, handed.id).length, 1);
   assert.equal(handed.groupId, one.groupId);
+});
+
+// ---- Directly on core/checkpoints.mjs, with a stand-in for the hub -------------------------------------------------
+const { createCheckpoints } = await import('../core/checkpoints.mjs');
+const posix = windows ? 'the marker programs and links are POSIX shell scripts and symbolic links' : false;
+const linux = process.platform !== 'linux' ? 'only Linux file systems accept names that are not valid UTF-8' : false;
+const bytesOf = path => readFileSync(path).toString('base64');
+
+function direct(t, cwd, limits) {
+  const root = tempDir(t, 'sutra-store-');
+  const store = { root, sessionDir: id => { const d = join(root, 'sessions', id); mkdirSync(d, { recursive: true }); return d; } };
+  const session = { meta: { id: 's1', cwd }, permissions: new Set() };
+  const items = [];
+  const cp = createCheckpoints({ store, get: () => session, leaving() {}, publishing() {}, upsert: (s, item) => items.push(item), touch: (s, patch) => Object.assign(s.meta, patch), blocked: () => null, items: () => items, limits });
+  const take = async (itemId = 'u' + (items.length + 1)) => { items.push({ id: itemId, text: 'Message ' + itemId }); const result = await cp.take(session.meta, { itemId }); assert.ok(result.record, JSON.stringify(result)); return result.record.id; };
+  return { cp, session, items, root, take, restore: id => cp.restore('s1', id) };
+}
+function plainRepo(t) {
+  const repo = tempRepo(t);
+  return repo;
+}
+
+test('a session in a subfolder two levels deep restores and undoes only its own folder', async t => {
+  const repo = plainRepo(t);
+  for (const [name, text] of Object.entries({ 'a/b/x.txt': 'x\n', 'a/b/deep/y.txt': 'y\n', 'a/sibling/s.txt': 's\n', 'top.txt': 't\n' })) { mkdirSync(join(repo, name, '..'), { recursive: true }); writeFileSync(join(repo, name), text); }
+  git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'files');
+  const work = join(repo, 'a', 'b');
+  const k = direct(t, work);
+  const first = await k.take();
+  const outside = () => ({ ...listing(join(repo, 'a', 'sibling')), top: readFileSync(join(repo, 'top.txt'), 'utf8') });
+  const was = outside();
+  writeFileSync(join(work, 'x.txt'), 'changed\n'); writeFileSync(join(work, 'new.txt'), 'new\n'); rmSync(join(work, 'deep'), { recursive: true });
+  writeFileSync(join(repo, 'a', 'sibling', 'later.txt'), 'outside, added after\n');
+  writeFileSync(join(repo, 'top2.txt'), 'outside\n');
+  const after = listing(work);
+  const result = await k.restore(first);
+  assert.deepEqual(result.failed, []);
+  assert.deepEqual(listing(work), { 'deep/y.txt': 'y\n', 'x.txt': 'x\n' });
+  assert.deepEqual(outside(), { ...was, 'later.txt': 'outside, added after\n' }, 'the sibling folder is not touched');
+  assert.equal(readFileSync(join(repo, 'top2.txt'), 'utf8'), 'outside\n');
+  await k.restore(result.undo);
+  assert.deepEqual(listing(work), after, 'undo brings back what the restore changed');
+  assert.deepEqual(outside(), { ...was, 'later.txt': 'outside, added after\n' });
+});
+
+test('no program named in the repository\'s Git config runs when saving, showing, restoring or undoing', { skip: posix }, async t => {
+  const repo = plainRepo(t);
+  const marks = tempDir(t, 'sutra-marks-');
+  const script = name => { const path = join(marks, name + '.sh'); writeFileSync(path, '#!/bin/sh\ntouch "' + join(marks, 'MARK-' + name) + '"\ncat\n'); chmodSync(path, 0o755); return path; };
+  writeFileSync(join(repo, 'a.txt'), 'alpha\n');
+  git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'files');
+  const hookDir = join(marks, 'myhooks');
+  mkdirSync(hookDir);
+  for (const name of ['pre-commit', 'post-index-change', 'reference-transaction', 'post-commit']) {
+    for (const dir of [hookDir, join(repo, '.git', 'hooks')]) { writeFileSync(join(dir, name), '#!/bin/sh\ntouch "' + join(marks, 'MARK-hook-' + name) + '"\n'); chmodSync(join(dir, name), 0o755); }
+  }
+  const set = (key, value) => git(repo, 'config', key, value);
+  set('filter.evil.clean', script('clean')); set('filter.evil.smudge', script('smudge')); set('filter.evil.process', script('process')); set('filter.evil.required', 'true');
+  set('core.fsmonitor', script('fsmonitor')); set('core.hooksPath', hookDir);
+  set('diff.external', script('external')); set('diff.evil.textconv', script('textconv')); set('core.pager', script('pager'));
+  set('core.editor', script('editor')); set('gpg.program', script('gpg')); set('commit.gpgSign', 'true'); set('credential.helper', '!' + script('credential'));
+  writeFileSync(join(repo, '.gitattributes'), '* filter=evil diff=evil\n');
+  const k = direct(t, repo);
+  const first = await k.take();
+  writeFileSync(join(repo, 'a.txt'), 'changed\n'); writeFileSync(join(repo, 'b.txt'), 'new\n');
+  const second = await k.take();
+  const overview = await k.cp.overview('s1');
+  assert.equal(overview.off, null);
+  await k.cp.diff('s1', first);
+  const result = await k.restore(first);
+  assert.deepEqual(result.failed, []);
+  await k.restore(result.undo);
+  await k.cp.drop(k.session.meta);
+  assert.ok(second > first);
+  assert.deepEqual(readdirSync(marks).filter(name => name.startsWith('MARK')), [], 'no marker file was made');
+  // The setup itself works: plain Git runs the hooks and the filter.
+  try { git(repo, 'add', 'a.txt'); } catch { /* the stand-in process filter does not speak the protocol */ }
+  git(repo, '-c', 'commit.gpgSign=false', '-c', 'filter.evil.process=', '-c', 'filter.evil.required=false', 'commit', '--allow-empty', '-qm', 'control');
+  const made = readdirSync(marks).filter(name => name.startsWith('MARK'));
+  assert.ok(made.includes('MARK-clean') || made.includes('MARK-process'), made.join(' '));
+  assert.ok(made.includes('MARK-hook-pre-commit'), made.join(' '));
+});
+
+test('a repository whose config names hooks for newer Git gets no checkpoint, and says why', async t => {
+  const repo = plainRepo(t);
+  git(repo, 'config', 'hook.mine.command', 'echo hi');
+  const k = direct(t, repo);
+  const result = await k.cp.take(k.session.meta);
+  assert.equal(result.record, undefined);
+  assert.match(result.note, /names hooks \(hook\.mine\.command\)/);
+});
+
+test('line endings and Git LFS files come back byte for byte after an unrelated restore', { skip: posix }, async t => {
+  const repo = plainRepo(t);
+  let lfs = true;
+  try { git(repo, 'lfs', 'install', '--local'); } catch { lfs = false; }
+  if (!lfs) {   // a stand-in for git-lfs: stores a pointer, gives back the file
+    const clean = join(repo, '..', 'fake-lfs-' + Date.now() + '.sh');
+    writeFileSync(clean, '#!/bin/sh\ncat >/dev/null\nprintf "version https://git-lfs.github.com/spec/v1\\n"\n'); chmodSync(clean, 0o755);
+    cleanup(t, () => rmSync(clean, { force: true }));
+    git(repo, 'config', 'filter.lfs.clean', clean); git(repo, 'config', 'filter.lfs.smudge', 'cat'); git(repo, 'config', 'filter.lfs.required', 'true');
+  }
+  writeFileSync(join(repo, '.gitattributes'), '*.txt text eol=crlf\n*.bin filter=lfs diff=lfs merge=lfs -text\n');
+  writeFileSync(join(repo, 'crlf.txt'), 'one\r\ntwo\r\n');
+  writeFileSync(join(repo, 'big.bin'), Buffer.alloc(5000, 7));
+  writeFileSync(join(repo, 'other.txt'), 'other\r\n');
+  git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'files');
+  const status = git(repo, 'status', '--porcelain');
+  const crlf = bytesOf(join(repo, 'crlf.txt')), big = bytesOf(join(repo, 'big.bin'));
+  const k = direct(t, repo);
+  const first = await k.take();
+  const tree = refsOf(repo, 's1')[0];
+  assert.equal(execGit(repo, 'cat-file', 'blob', tree + ':crlf.txt'), 'one\r\ntwo\r\n', 'the checkpoint holds the bytes on disk');
+  assert.equal(Buffer.from(execGit(repo, 'cat-file', 'blob', tree + ':big.bin'), 'latin1').length, 5000, 'the real file, not a pointer');
+  writeFileSync(join(repo, 'other.txt'), 'changed by the agent\r\n');
+  const result = await k.restore(first);
+  assert.deepEqual(result.failed, []);
+  assert.equal(result.written, 1, 'only the changed file was written');
+  assert.equal(bytesOf(join(repo, 'crlf.txt')), crlf);
+  assert.equal(bytesOf(join(repo, 'big.bin')), big);
+  assert.equal(readFileSync(join(repo, 'other.txt'), 'utf8'), 'other\r\n');
+  assert.equal(git(repo, 'status', '--porcelain'), status, 'Git sees no change');
+  // And the other way: the agent replaces the LFS file, and the restore brings back the real one.
+  writeFileSync(join(repo, 'big.bin'), Buffer.alloc(10, 1));
+  await k.restore(first);
+  assert.equal(bytesOf(join(repo, 'big.bin')), big);
+});
+const execGit = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'latin1' });
+
+test('a file that was ignored when the checkpoint was taken stays when the agent un-ignores it', async t => {
+  const repo = plainRepo(t);
+  writeFileSync(join(repo, '.gitignore'), '.env\n');
+  git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'ignore');
+  writeFileSync(join(repo, '.env'), 'SECRET=1\n');
+  const k = direct(t, repo);
+  const first = await k.take();
+  assert.ok(!git(repo, 'ls-tree', '-r', '--name-only', refsOf(repo, 's1')[0]).split('\n').includes('.env'), 'an ignored file is not saved');
+  writeFileSync(join(repo, '.gitignore'), '\n');   // the agent un-ignores it
+  writeFileSync(join(repo, 'agent.txt'), 'added\n');
+  const result = await k.restore(first);
+  assert.deepEqual(result.failed, []);
+  assert.equal(readFileSync(join(repo, '.env'), 'utf8'), 'SECRET=1\n', 'the ignored file is kept');
+  assert.equal(readFileSync(join(repo, '.gitignore'), 'utf8'), '.env\n');
+  assert.equal(existsSync(join(repo, 'agent.txt')), false, 'a file the agent added is still removed');
+});
+
+test('nested repositories, with and without commits, are neither saved nor touched', { skip: windows && 'tested on Linux and macOS' }, async t => {
+  const repo = plainRepo(t);
+  const k = direct(t, repo);
+  mkdirSync(join(repo, 'empty-inner')); git(join(repo, 'empty-inner'), 'init', '-q');
+  writeFileSync(join(repo, 'empty-inner', 'wip.txt'), 'w\n');
+  const first = await k.take();   // used to fail: "does not have a commit checked out"
+  mkdirSync(join(repo, 'inner')); git(join(repo, 'inner'), 'init', '-q');
+  writeFileSync(join(repo, 'inner', 'precious.txt'), 'p\n'); git(join(repo, 'inner'), 'add', '.'); git(join(repo, 'inner'), 'commit', '-qm', 'x');
+  writeFileSync(join(repo, 'inner', 'wip.txt'), 'w\n');
+  writeFileSync(join(repo, 'agent.txt'), 'a\n');
+  const before = { inner: listing(join(repo, 'inner')), empty: listing(join(repo, 'empty-inner')) };
+  const result = await k.restore(first);
+  assert.deepEqual(result.failed, []);
+  assert.equal(existsSync(join(repo, 'agent.txt')), false);
+  assert.deepEqual({ inner: listing(join(repo, 'inner')), empty: listing(join(repo, 'empty-inner')) }, before);
+  await k.restore(result.undo);
+  assert.deepEqual({ inner: listing(join(repo, 'inner')), empty: listing(join(repo, 'empty-inner')) }, before);
+  assert.equal(readFileSync(join(repo, 'agent.txt'), 'utf8'), 'a\n');
+});
+
+test('an ignored link to a folder elsewhere, on the way to a file, is never written through', { skip: posix }, async t => {
+  const repo = plainRepo(t);
+  mkdirSync(join(repo, 'sub')); writeFileSync(join(repo, 'sub', 'f.txt'), 'orig\n'); writeFileSync(join(repo, 'keep.txt'), 'k\n');
+  git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'files');
+  const victim = tempDir(t, 'sutra-victim-');
+  writeFileSync(join(victim, 'f.txt'), 'VICTIM\n');
+  const k = direct(t, repo);
+  const first = await k.take();
+  git(repo, 'rm', '-rq', 'sub'); symlinkSync(victim, join(repo, 'sub')); writeFileSync(join(repo, '.gitignore'), 'sub\n');
+  const result = await k.restore(first);
+  assert.equal(readFileSync(join(victim, 'f.txt'), 'utf8'), 'VICTIM\n');
+  assert.deepEqual(readdirSync(victim), ['f.txt']);
+  assert.deepEqual(result.failed.map(entry => entry.path), ['sub/f.txt']);
+  assert.match(result.failed[0].reason, /a link is where its folder should be/);
+  assert.equal(result.partial, true);
+  assert.match(k.items.at(-1).text, /partly restored/);
+});
+
+test('a link swapped for a folder, a folder for a link, a file for a folder and a folder for a file all come back', { skip: posix }, async t => {
+  const repo = plainRepo(t);
+  const outside = tempDir(t, 'sutra-outside-');
+  writeFileSync(join(outside, 'x.txt'), 'outside\n');
+  writeFileSync(join(repo, 'a.txt'), 'alpha\n'); symlinkSync('a.txt', join(repo, 'link'));
+  mkdirSync(join(repo, 'd')); writeFileSync(join(repo, 'd', 'x.txt'), 'dx\n');
+  writeFileSync(join(repo, 'f'), 'file f\n');
+  mkdirSync(join(repo, 'e')); writeFileSync(join(repo, 'e', 'y.txt'), 'ey\n');
+  git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'files');
+  const k = direct(t, repo);
+  const first = await k.take();
+  const was = listing(repo);
+  rmSync(join(repo, 'link')); mkdirSync(join(repo, 'link', 'deeper'), { recursive: true }); writeFileSync(join(repo, 'link', 'deeper', 'in.txt'), 'in\n');   // link -> folder
+  rmSync(join(repo, 'd'), { recursive: true }); symlinkSync(outside, join(repo, 'd'));   // folder -> link
+  rmSync(join(repo, 'f')); mkdirSync(join(repo, 'f')); writeFileSync(join(repo, 'f', 'z.txt'), 'z\n');   // file -> folder
+  rmSync(join(repo, 'e'), { recursive: true }); writeFileSync(join(repo, 'e'), 'now a file\n');   // folder -> file
+  rmSync(join(repo, 'a.txt')); mkdirSync(join(repo, 'a.txt'));   // file -> empty folder, which Git does not list
+  const result = await k.restore(first);
+  assert.deepEqual(result.failed, []);
+  assert.deepEqual(listing(repo), was);
+  assert.equal(readlinkSync(join(repo, 'link')), 'a.txt');
+  assert.deepEqual(readdirSync(outside), ['x.txt']);
+  assert.equal(readFileSync(join(outside, 'x.txt'), 'utf8'), 'outside\n');
+});
+
+test('a tracked link replaced by a folder holding an ignored file is left, and reported', { skip: posix }, async t => {
+  const repo = plainRepo(t);
+  writeFileSync(join(repo, 'a.txt'), 'alpha\n'); symlinkSync('a.txt', join(repo, 'link')); writeFileSync(join(repo, '.gitignore'), '*.log\n');
+  git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'files');
+  const k = direct(t, repo);
+  const first = await k.take();
+  rmSync(join(repo, 'link')); mkdirSync(join(repo, 'link')); writeFileSync(join(repo, 'link', 'keep.log'), 'ignored\n');
+  const result = await k.restore(first);
+  assert.deepEqual(result.failed.map(entry => entry.path), ['link']);
+  assert.equal(readFileSync(join(repo, 'link', 'keep.log'), 'utf8'), 'ignored\n');
+});
+
+test('a restore that fails part-way says which files, and Undo restore still puts everything back', { skip: posix }, async t => {
+  const repo = plainRepo(t);
+  mkdirSync(join(repo, 'gen')); writeFileSync(join(repo, 'gen', 'a.txt'), 'gen\n');
+  writeFileSync(join(repo, 'one.txt'), 'one\n');
+  git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'files');
+  const k = direct(t, repo);
+  const first = await k.take();
+  // The agent turns gen/ into an ignored file and edits one.txt.
+  rmSync(join(repo, 'gen'), { recursive: true }); writeFileSync(join(repo, 'gen'), 'agent file\n'); writeFileSync(join(repo, '.gitignore'), 'gen\n');
+  writeFileSync(join(repo, 'one.txt'), 'agent\n');
+  const before = listing(repo);
+  const result = await k.restore(first);
+  assert.equal(result.partial, true);
+  assert.deepEqual(result.failed.map(entry => entry.path), ['gen/a.txt']);
+  assert.equal(result.failedCount, 1);
+  assert.equal(readFileSync(join(repo, 'one.txt'), 'utf8'), 'one\n', 'the rest was restored');
+  const note = k.items.at(-1);
+  assert.equal(note.partial, true);
+  assert.match(note.text, /1 file could not be restored/);
+  assert.deepEqual(note.failed.map(entry => entry.path), ['gen/a.txt']);
+  const undone = await k.restore(note.undo);
+  assert.deepEqual(undone.failed, []);
+  assert.deepEqual(listing(repo), before, 'undo restore gives back the folder as it was');
+});
+
+test('a read-only folder makes a restore partial, not broken', { skip: windows || process.getuid?.() === 0 ? 'needs a non-root POSIX user: root may write anywhere' : false }, async t => {
+  const repo = plainRepo(t);
+  mkdirSync(join(repo, 'locked')); writeFileSync(join(repo, 'locked', 'l.txt'), 'l\n'); writeFileSync(join(repo, 'free.txt'), 'f\n');
+  git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'files');
+  const k = direct(t, repo);
+  const first = await k.take();
+  writeFileSync(join(repo, 'locked', 'l.txt'), 'agent\n'); writeFileSync(join(repo, 'free.txt'), 'agent\n');
+  chmodSync(join(repo, 'locked'), 0o555);
+  cleanup(t, () => chmodSync(join(repo, 'locked'), 0o755));
+  const result = await k.restore(first);
+  assert.deepEqual(result.failed.map(entry => entry.path), ['locked/l.txt']);
+  assert.equal(readFileSync(join(repo, 'free.txt'), 'utf8'), 'f\n');
+  chmodSync(join(repo, 'locked'), 0o755);
+  await k.restore(result.undo);
+  assert.equal(readFileSync(join(repo, 'free.txt'), 'utf8'), 'agent\n');
+});
+
+test('names that cannot be handled safely are listed, also when they would be removed', { skip: linux }, async t => {
+  const repo = plainRepo(t);
+  const k = direct(t, repo);
+  const first = await k.take();
+  writeFileSync(Buffer.concat([Buffer.from(repo + '/bad-'), Buffer.from([0xff, 0xfe]), Buffer.from('.txt')]), 'x');
+  const result = await k.restore(first);
+  assert.equal(result.failed.length, 1);
+  assert.match(result.failed[0].reason, /not one that can be removed safely/);
+});
+
+test('while files are restored, commands, checks, publishing, terminals, messages and deleting are refused', async t => {
+  let release, held;
+  const paused = new Promise(resolve => { held = resolve; });
+  const s = await setup(t, { remote: true, limits: { pause: () => { held(); return new Promise(resolve => { release = resolve; }); } } });
+  const first = await s.turn(ops([{ path: 'a.txt', write: 'x\n' }]));
+  const restoring = s.restore(first.checkpoint);
+  await paused;
+  const busy = /Files are being restored/;
+  await fails(s.call('POST', s.base + '/commands', { command: 'node --version' }), 409, busy);
+  await fails(s.call('POST', s.base + '/check', {}), 409, busy);
+  await fails(s.call('POST', s.base + '/publish', { message: 'now' }), 409, busy);
+  await fails(s.call('POST', s.base + '/terminals', { rows: 24, cols: 80 }), 409, NO_TERMINAL ? undefined : busy);
+  await fails(s.call('POST', s.base + '/messages', { text: 'hi' }), 409, busy);
+  await fails(s.call('POST', s.base + '/git', { action: 'commit', message: 'x' }), 409, busy);
+  await fails(s.call('DELETE', s.base), 409, busy);
+  release();
+  assert.equal((await restoring).ok, true);
+  assert.equal(readFileSync(join(s.work, 'a.txt'), 'utf8'), 'alpha\n');
+});
+
+test('a restore does not write into a folder that has become another Git repository', { skip: windows && 'tested on Linux and macOS' }, async t => {
+  const repo = plainRepo(t);
+  mkdirSync(join(repo, 'inner')); writeFileSync(join(repo, 'inner', 'x.txt'), 'x\n');
+  git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'files');
+  const k = direct(t, repo);
+  const first = await k.take();
+  rmSync(join(repo, 'inner', 'x.txt')); git(join(repo, 'inner'), 'init', '-q'); writeFileSync(join(repo, 'inner', 'own.txt'), 'theirs\n');
+  const result = await k.restore(first);
+  assert.deepEqual(result.failed.map(entry => [entry.path, entry.reason]), [['inner/x.txt', 'it is inside another Git repository']]);
+  assert.deepEqual(readdirSync(join(repo, 'inner')).sort(), ['.git', 'own.txt']);
+});
+
+test('saving never reads a tracked file through a link the agent put in place of its folder', { skip: posix }, async t => {
+  const repo = plainRepo(t);
+  mkdirSync(join(repo, 'dir')); writeFileSync(join(repo, 'dir', 'c.txt'), 'mine\n');
+  git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'files');
+  const outside = tempDir(t, 'sutra-outside-');
+  writeFileSync(join(outside, 'c.txt'), 'SECRET FROM OUTSIDE\n');
+  rmSync(join(repo, 'dir'), { recursive: true }); symlinkSync(outside, join(repo, 'dir'));
+  const k = direct(t, repo);
+  await k.take();
+  const ref = refsOf(repo, 's1')[0];
+  assert.deepEqual(git(repo, 'ls-tree', '-r', '--name-only', ref).split('\n').sort(), ['README.md', 'dir'], 'the link is saved as a link, and nothing behind it');
+  assert.equal(git(repo, 'cat-file', '-p', ref + ':dir'), outside);
+  const secret = execFileSync('git', ['hash-object', '--stdin'], { cwd: repo, input: 'SECRET FROM OUTSIDE\n', encoding: 'utf8' }).trim();
+  assert.throws(() => execFileSync('git', ['cat-file', '-e', secret], { cwd: repo, stdio: 'ignore' }), 'the outside file was never read into Git');
+});
+
+test('a restore is refused while a terminal of the session is open', { skip: NO_TERMINAL }, async t => {
+  const s = await setup(t);
+  const first = await s.turn(ops([{ path: 'a.txt', write: 'x\n' }]));
+  const { terminal } = await s.call('POST', s.base + '/terminals', { rows: 24, cols: 80 });
+  await fails(s.restore(first.checkpoint), 409, /Close the session's terminals first: a program running there may be writing to these files\./);
+  assert.equal(readFileSync(join(s.work, 'a.txt'), 'utf8'), 'x\n', 'nothing was restored');
+  await s.call('DELETE', s.base + '/terminals/' + terminal.id);
+  assert.equal((await s.restore(first.checkpoint)).ok, true);
+  assert.equal(readFileSync(join(s.work, 'a.txt'), 'utf8'), 'alpha\n');
 });

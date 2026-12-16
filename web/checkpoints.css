@@ -8,3 +8,5 @@
 .turn-diff { width: 100%; display: grid; gap: 6px; text-align: left; }
 .notice.restored { gap: 14px; align-items: center; justify-content: center; }
 .notice.restored .small { opacity: .8; }
+.restore-failed { margin: 4px 0 0; padding-left: 18px; max-height: 12em; overflow: auto; }
+.notice.restored.partial { border-color: var(--warn, currentColor); }

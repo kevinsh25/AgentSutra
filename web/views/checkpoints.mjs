@@ -77,9 +77,10 @@ export function RestoreNotice({ item, sessionId }) {
   const latest = useStore(s => { const list = (s.items[sessionId] || []).filter(entry => entry.restored); return list.at(-1)?.id === item.id; });
   const [busy, setBusy] = useState(false);
   const canUndo = item.undo && latest && !device && status !== 'running' && status !== 'waiting';
-  return html`<div class="notice notice-info restored" role="status">
+  return html`<div class=${'notice notice-info restored' + (item.partial ? ' partial' : '')} role="status">
     <div><div>${item.text}</div><div class="small">${item.detail}</div>
-      ${item.failed?.length > 0 && html`<div class="small">${item.failed.map(file => file.path + ' (' + file.reason + ')').join(', ')}</div>`}</div>
+      ${item.failed?.length > 0 && html`<ul class="small restore-failed">${item.failed.map(file => html`<li key=${file.path}>${file.path} (${file.reason})</li>`)}
+        ${item.failedCount > item.failed.length && html`<li>and ${item.failedCount - item.failed.length} more</li>`}</ul>`}</div>
     ${canUndo && html`<${Button} size="sm" busy=${busy} onClick=${async () => { setBusy(true); await restoreTo(sessionId, item.undo); setBusy(false); }}>Undo restore<//>`}
   </div>`;
 }
