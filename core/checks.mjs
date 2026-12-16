@@ -33,8 +33,7 @@ export function parseCheck(value) {
 // Saved keys and the variables the model settings read keys from: none of them belongs in a stored log.
 // `cut` says the start of the text was dropped, which can leave the tail of a key there that no longer
 // matches the whole key. Drop as much as the longest key from the start in that case.
-export function hideKeys(store, text, cut = false) {
-  const keys = savedKeys(store);
+export function hideKeys(store, text, cut = false, keys = savedKeys(store)) {
   const longest = keys.reduce((max, key) => Math.max(max, String(key).length), 0);
   const clean = redact(text, ...keys);   // whole keys first, then the possible fragment at the start
   return (cut ? clean.slice(longest) : clean).slice(-OUTPUT_LIMIT);
