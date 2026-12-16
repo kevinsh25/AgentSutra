@@ -51,6 +51,7 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     }
     sessions.set(meta.id, runtime(meta));
   }
+  git.adoptAll(store.state.projects, [...sessions.values()].map(s => s.meta), () => store.save());   // which repository each folder belongs to; see core/git.mjs
 
   function runtime(meta) {
     return { meta, items: null, index: new Map(), driver: null, queue: [], steering: new Map(), redirect: null, permissions: new Map(), dirty: new Set(), busy: false, stopping: false, seq: 0 };
@@ -434,8 +435,8 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     if (!isDirectory(full)) throw new HttpError(400, 'That folder does not exist.');
     const existing = store.state.projects.find(p => p.path === full);
     if (existing) return existing;
-    const info = await git.repoInfo(full);
-    const entry = { id: newId('pr_'), name: (name || basename(full) || full).slice(0, 80), path: full, git: info.git, createdAt: now() };
+    const entry = { id: newId('pr_'), name: (name || basename(full) || full).slice(0, 80), path: full, createdAt: now() };
+    await git.adoptProject(entry);   // records its repository, or that it has none, once; see core/git.mjs
     store.state.projects.push(entry);
     store.save();
     broadcast({ type: 'projects', projects: store.state.projects });

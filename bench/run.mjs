@@ -8,8 +8,8 @@ import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, re
 import { homedir, platform, release, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { execFileSync } from 'node:child_process';
 import { parseCheck } from '../core/checks.mjs';
+import { gitSync, placeOf } from '../core/git.mjs';
 import { snapshotPatch, sha256 } from '../core/patch.mjs';
 import { createSecrets, openKeys, redact } from '../core/secrets.mjs';
 import { MODES } from '../core/hub.mjs';
@@ -107,8 +107,10 @@ export function makeRedactor(home = defaultHome(), env = process.env, extra = []
 const sleep = ms => new Promise(done => setTimeout(done, ms));
 const rm = path => rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 
+// Git goes through core/git.mjs like every other Git call of the app: no hooks, no file watcher, no signing. The benchmark's
+// own new repository is the one folder where Git may look for the repository itself (`discover`).
 function git(cwd, ...args) {
-  return execFileSync('git', ['-c', 'user.name=bench', '-c', 'user.email=bench@example.invalid', '-c', 'core.autocrlf=false', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  return gitSync(cwd, ['-c', 'user.name=bench', '-c', 'user.email=bench@example.invalid', '-c', 'core.autocrlf=false', ...args], { discover: true }).trim();
 }
 
 // A fresh Git repository holding only the task's project files.
@@ -129,8 +131,10 @@ export function makeRepo(task, dir) {
 // flags such as assume-unchanged can hide a change.
 export function changedProtected(tree, base, paths, scratch) {
   mkdirSync(scratch, { recursive: true });
-  const env = { ...process.env, GIT_INDEX_FILE: join(scratch, 'index') };
-  const run = (...args) => execFileSync('git', ['-c', 'core.quotepath=off', '-c', 'core.autocrlf=false', ...args], { cwd: tree, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024 });
+  // The worktree is the one the app recorded when it made it, so Git is told which repository it is (see core/git.mjs);
+  // outside the app (tests) the folder is one the caller made.
+  const env = { GIT_INDEX_FILE: join(scratch, 'index') };
+  const run = (...args) => gitSync(tree, ['-c', 'core.quotepath=off', '-c', 'core.autocrlf=false', ...args], { env, discover: !placeOf(tree), maxBuffer: 256 * 1024 * 1024 });
   run('read-tree', base);
   run('add', '-A', '-f', '.');
   const names = run('diff', '--cached', '--name-only', '-z', '--no-renames', base).split('\0').filter(Boolean);
@@ -140,7 +144,7 @@ export function changedProtected(tree, base, paths, scratch) {
 // Puts every protected path back as the base commit has it. Nothing is followed through a link: a folder the agent
 // replaced by a link is removed as a link, and the path is then restored from Git.
 export function restoreProtected(tree, base, paths) {
-  const checkout = target => execFileSync('git', ['-c', 'core.autocrlf=false', 'checkout', base, '--', target], { cwd: tree, stdio: ['ignore', 'pipe', 'pipe'] });
+  const checkout = target => gitSync(tree, ['-c', 'core.autocrlf=false', 'checkout', base, '--', target], { discover: !placeOf(tree) });
   for (const path of paths) {
     const parts = path.split('/');
     let target = path;

@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { join } from 'node:path';
+import { adoptProject } from '../core/git.mjs';
 import { createScheduler } from '../core/scheduler.mjs';
 import { DEVICE_ROUTES } from '../core/remote.mjs';
 import { createStore } from '../core/store.mjs';
@@ -258,6 +259,7 @@ async function pollRig(t, trigger, extra = {}) {
   const repo = onGithub(tempRepo(t));
   const clock = { time: new Date(2026, 5, 10, 8).getTime() };
   const state = { automations: [], projects: [{ id: 'p1', path: repo, name: 'widget' }], settings: { limits: { dailyUsd: null, monthlyUsd: null } } };
+  await adoptProject(state.projects[0]);   // the hub records each project's repository; the app's Git runs only there
   const sessions = [], prompts = [];
   const hub = { broadcast() {}, subscribe: () => () => {}, sessions: () => sessions,
     async createSessions(options) {

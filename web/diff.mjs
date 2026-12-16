@@ -151,7 +151,7 @@ export function ChangesPanel({ session, edits, onClose }) {
       <${ReviewTop} session=${session} review=${review} />
       ${!data ? html`<p class="muted pad">Loading…</p>`
         : data.removed ? html`<${Empty} icon="archive" title="Worktree removed">This session's files are gone. The transcript is kept.<//>`
-        : !data.git ? html`<${Empty} icon="diff" title="Not a Git repository">Changes are tracked through Git. Run <code>git init</code> in the project to see diffs here.<//>`
+        : !data.git ? html`<${Empty} icon="diff" title="Not a Git repository">${data.note || html`Changes are tracked through Git. To see diffs here, run <code>git init</code> in the project, then remove the project and add it again.`}<//>`
         : !hasChanges ? html`<${Empty} icon="diff" title="No changes yet">Edits the agent makes will show up here as a diff.<//>`
         : data.files.map(file => html`<${FileDiff} key=${file.path} file=${file} open=${!closed[file.path]}
             onToggle=${() => setClosed({ ...closed, [file.path]: !closed[file.path] })} review=${review} />`)}

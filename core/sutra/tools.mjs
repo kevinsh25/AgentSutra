@@ -96,6 +96,10 @@ export function createToolbox({ cwd, home, sandbox }) {
   };
   const root = real(cwd);
   const inside = path => { const rel = relative(root, real(abs(path))); return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel)); };
+  // Git's own folders and `.git` files are never written by the file tools, which run on this computer even when the
+  // project has a sandbox: a setting written there could make Git run a program when the app runs Git.
+  const intoGit = file => real(file).split(/[\\/]/).some(part => part.toLowerCase() === '.git');
+  const refuseGit = file => { if (intoGit(file)) throw new Error('The file tools do not write inside a .git folder or to a .git file. Use git commands instead.'); };
   const running = new Set();
   // A command runs in its own process group, or on Windows its own tree, so what it started ends with it.
   const end = child => { if (child.stop) { child.stop(); return; } try { process.platform === 'win32' ? killTree(child) : process.kill(-child.pid, 'SIGKILL'); } catch { /* already gone */ } };
@@ -157,6 +161,7 @@ export function createToolbox({ cwd, home, sandbox }) {
     },
     write_file({ path, content }) {
       const file = abs(path);
+      refuseGit(file);
       mkdirSync(dirname(file), { recursive: true });
       const existed = existsSync(file);
       writeFileSync(file, content);
@@ -164,6 +169,7 @@ export function createToolbox({ cwd, home, sandbox }) {
     },
     edit_file({ path, old_string: before, new_string: after, replace_all: all }) {
       const file = abs(path);
+      refuseGit(file);
       const text = readFileSync(file, 'utf8');
       if (before === after) throw new Error('old_string and new_string are identical.');
       const count = before ? text.split(before).length - 1 : 0;

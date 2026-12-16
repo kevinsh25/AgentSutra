@@ -12,9 +12,10 @@ export function SandboxSettings({ project, onClose }) {
   const [memoryMb, setMemoryMb] = useState(String(current?.memoryMb || 2048));
   const [cpus, setCpus] = useState(String(current?.cpus || 2));
   const [pidsLimit, setPidsLimit] = useState(String(current?.pidsLimit || 512));
+  const [runAsRoot, setRunAsRoot] = useState(current?.runAsRoot === true);
   const [busy, setBusy] = useState(false);
   const [report, setReport] = useState(null);
-  const settings = () => ({ engine, image: image.trim(), network, memoryMb: Number(memoryMb), cpus: Number(cpus), pidsLimit: Number(pidsLimit) });
+  const settings = () => ({ engine, image: image.trim(), network, memoryMb: Number(memoryMb), cpus: Number(cpus), pidsLimit: Number(pidsLimit), ...(runAsRoot ? { runAsRoot: true } : {}) });
   const save = async sandbox => {
     setBusy(true);
     const result = await attempt(() => api('PATCH', 'projects/' + project.id, { sandbox }), sandbox ? 'Turned the sandbox on for ' + project.name + '.' : 'Turned the sandbox off for ' + project.name + '.');
@@ -43,6 +44,8 @@ export function SandboxSettings({ project, onClose }) {
           <label>CPUs<input class="input mono" type="number" min="0.1" max="128" step="0.1" value=${cpus} onInput=${event => setCpus(event.target.value)} /></label>
           <label>Most processes<input class="input mono" type="number" min="16" max="65536" step="1" value=${pidsLimit} onInput=${event => setPidsLimit(event.target.value)} /></label>
         </div>
+        <label class="check"><input type="checkbox" checked=${runAsRoot} onChange=${event => { setRunAsRoot(event.target.checked); setReport(null); }} /> Run as root in the container
+          <span class="hint">Only needed when AgentSutra itself runs as root. Commands in the container then run as root too, and files they make in the session's folder belong to root. Without this, the sandbox refuses to start as root.</span></label>
         <span class="hint">Only the session's folder is shared with the container, with write access, plus the repository's Git folder for reading. Commits are made by the app; <code>git commit</code> inside the container fails. If the sandbox cannot start, the command is refused and is not run on this computer.</span>
         ${report && html`<div class=${'notice ' + (report.image?.present ? 'notice-info' : 'notice-warn')} role="status"><span>${report.message}${report.pull && !report.image?.present ? html` <code class="mono">${report.pull}</code>` : ''}</span></div>`}
       </div>

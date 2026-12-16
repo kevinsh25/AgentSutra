@@ -158,6 +158,7 @@ test('worktree diffs include new, changed and deleted files, and merges refuse a
   writeFileSync(join(repo, 'old.txt'), 'bye\n');
   git(repo, 'add', '.');
   git(repo, 'commit', '-qm', 'more');
+  await gitOps.adoptProject({ path: repo });   // as the app does when a project is added: Git is never run in a folder it has not recorded
   const info = await gitOps.repoInfo(repo);
   assert.equal(info.branch, 'main');
   assert.equal(info.dirty, 0);
@@ -185,6 +186,7 @@ test('worktree diffs include new, changed and deleted files, and merges refuse a
 
 test('removing a worktree never deletes a folder that is not one', async t => {
   const repo = tempRepo(t);
+  await gitOps.adoptProject({ path: repo });
   const other = join(tempDir(t), 'notes');
   mkdirSync(other);
   writeFileSync(join(other, 'keep.txt'), 'mine\n');
@@ -193,6 +195,7 @@ test('removing a worktree never deletes a folder that is not one', async t => {
 
   // A worktree of some other repository is not this repository's to remove either.
   const elsewhere = tempRepo(t);
+  await gitOps.adoptProject({ path: elsewhere });
   const tree = join(tempDir(t), 'wt');
   await gitOps.addWorktree(elsewhere, tree, 'sutra/else', (await gitOps.repoInfo(elsewhere)).head);
   await gitOps.removeWorktree(repo, tree, null);

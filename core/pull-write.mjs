@@ -4,6 +4,7 @@ import { savedKeys } from './export.mjs';
 import { describeRemote, githubLink, hideCredentials, plain, validBranch, validRemoteName } from './forge.mjs';
 import { feedbackBatch } from './pull.mjs';
 import { killTree, spawnProgram } from './proc.mjs';
+import { ghEnv, neutralFolder } from './git.mjs';
 import { git, pushEnv } from './publish.mjs';
 import { HttpError, clip, isDirectory, now, which } from './util.mjs';
 
@@ -24,8 +25,11 @@ const CI_FILES = ['.gitlab-ci.yml', 'azure-pipelines.yml', 'jenkinsfile'];
 const bad = (message, status = 409) => new HttpError(status, message);
 
 // Runs gh with text on its standard input. Returns { code, stdout, stderr }, or { missing } / { timedOut } / { error }.
-function ghWrite(args, cwd, input) {
-  const env = { ...process.env, GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', GH_SPINNER_DISABLED: '1', NO_COLOR: '1', GH_PAGER: '' };
+// It is started in an empty folder of the app's, never in the session's folder: gh runs Git to look for a repository
+// there, and the repository is always named with --repo instead.
+function ghWrite(args, _cwd, input) {
+  const env = ghEnv({ GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', GH_SPINNER_DISABLED: '1', NO_COLOR: '1', GH_PAGER: '' });
+  const cwd = neutralFolder();
   const program = process.env.AGENTSUTRA_GH || 'gh';
   if (!which(program, env)) return Promise.resolve({ missing: true });
   return new Promise(resolve => {
@@ -259,13 +263,15 @@ export function createPullWrite({ store, get, leaving, touch, note, pull, publis
     try {
       const here = (await git(tree.path, ['rev-parse', '--abbrev-ref', 'HEAD'])).stdout.trim();
       if (here !== branch) return refuse('the worktree is on ' + (here || 'no branch') + ', not on ' + branch + '.');
-      const status = await git(tree.path, ['status', '--porcelain', '--untracked-files=all']);
+      const status = await git(tree.path, ['status', '--porcelain', '--untracked-files=all', '--ignore-submodules=all']);
       if (status.code !== 0) return refuse('the worktree could not be read.');
       if (status.stdout.split('\n').some(Boolean)) return final('Follow-up did not push the branch: the agent left changes that are not committed. They are waiting for you to review and publish them with Publish branch.');
       const reason = await inspect(tree, published.head || '');
       if (reason) return refuse(reason);
+      let env;
+      try { env = await pushEnv(tree.path); } catch (error) { return refuse(error.message.replace(/^This/, 'this').replace(/\.$/, '') + '.'); }
       const result = await git(tree.path, ['push', '--no-follow-tags', '--recurse-submodules=no', '--', remote, 'refs/heads/' + branch + ':refs/heads/' + branch],
-        { timeout: PUSH_SECONDS * 1000, group: true, env: await pushEnv(tree.path) });
+        { timeout: PUSH_SECONDS * 1000, group: true, network: true, env });
       if (result.code !== 0) {
         state.tries++;
         const why = plain(clip(hideCredentials(result.timedOut ? 'Git did not finish within ' + PUSH_SECONDS + ' seconds' : (result.stderr || result.stdout || '').trim().split('\n').slice(-2).join(' ')), 300)) || 'no reason given';

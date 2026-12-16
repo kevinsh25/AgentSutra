@@ -136,6 +136,8 @@ export function openAcp(ctx, definition) {
       if (method === 'fs/write_text_file') {
         const target = resolve(params.path);
         if (!isAbsolute(params.path) || !inside(target)) return fail(id, -32602, 'Writes are limited to the session folder.');
+        // Git's own folder is not written through the app: a setting there could make the app's Git run a program.
+        if (real(target).split(/[\\/]/).some(part => part.toLowerCase() === '.git')) return fail(id, -32602, 'Writes inside a .git folder or to a .git file are not allowed.');
         mkdirSync(dirname(target), { recursive: true });
         writeFileSync(target, params.content ?? '');
         return reply(id, null);
