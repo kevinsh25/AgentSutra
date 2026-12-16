@@ -1,7 +1,7 @@
 // Routes for searching sessions, exporting one as Markdown, files attached to prompts and a connection's
 // context window. The token, Host and Origin checks happen before any route runs.
 import { exportMarkdown, exportName, savedKeys } from '../export.mjs';
-import { loadAttachment, saveAttachment } from '../attachments.mjs';
+import { loadAttachment, removeAttachment, saveAttachment } from '../attachments.mjs';
 import { searchSessions } from '../search.mjs';
 import { checkWindow, WINDOW_RANGE } from '../sutra/compact.mjs';
 import { HttpError } from '../util.mjs';
@@ -35,6 +35,13 @@ export async function sessionRoutes({ route, method, parts, id, sub, body, url, 
       return { bytes: found.bytes, headers: {
         'content-type': found.meta.type, 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; sandbox",
         'content-disposition': (image ? 'inline' : 'attachment') + '; filename="' + ascii(found.meta.name) + '"' } };
+    }
+    case 'DELETE sessions/:id/attachments/:id': {
+      if (!hub.sessions().some(meta => meta.id === id)) throw new HttpError(404, 'That session no longer exists.');
+      // Any message that names the file, even one that was queued or not sent, keeps it.
+      const sent = hub.session(id).items.some(item => item.type === 'user' && item.attachments?.some(file => file.id === parts[3]));
+      removeAttachment(store.sessionDir(id), parts[3], sent);
+      return { body: { ok: true } };
     }
     default: break;
   }

@@ -3,9 +3,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { idle, startApp, tempRepo } from './helpers.mjs';
 import { mockApi } from './mock-api.mjs';
 import { claude, openai, pairsIntact, sutraApp } from './sutra-kit.mjs';
-import { PREFIX, chooseCut, windowOf } from '../core/sutra/compact.mjs';
+import { PREFIX, chooseCut, isContextError, tokensIn, transcriptOf, windowOf } from '../core/sutra/compact.mjs';
 
 const formats = [
   { api: 'anthropic', reply: claude, path: '/v1/messages', config: url => ({ api: 'anthropic', baseUrl: url, model: 'claude-opus-5-5' }),
@@ -13,6 +14,8 @@ const formats = [
   { api: 'openai', reply: openai, path: '/v1/chat/completions', config: url => ({ api: 'openai', baseUrl: url + '/v1', model: 'local-model' }),
     user: m => typeof m.content === 'string' ? m.content : m.content.map(b => b.text || '').join(''), first: r => r.body.messages[0].content }
 ];
+// Text of about this many tokens by the estimate the agent uses, so a history is big enough for a summary to help.
+const pad = (text, tokens) => text + ' ' + 'filler words '.repeat(Math.ceil(tokens * 3.5 / 13));
 const history = (home, id) => JSON.parse(readFileSync(join(home, 'sessions', id, 'sutra-history.json'), 'utf8'));
 const messagesOf = (format, request) => format.api === 'openai' ? request.body.messages.slice(1) : request.body.messages;
 
@@ -25,8 +28,9 @@ for (const format of formats) {
       format.reply('Third answer', { input: 400 })
     ]);
     const { begin, say, home } = await sutraApp(t, format.config(api.url), { contextWindow: 4096 });
-    const session = await begin('First question');
-    await say(session, 'Second question');
+    const first = pad('First question', 2000), second = pad('Second question', 300);
+    const session = await begin(first);
+    await say(session, second);
     let view = await say(session, 'Third question');
     assert.equal(api.chats().length, 4);
 
@@ -45,7 +49,7 @@ for (const format of formats) {
     const sent = messagesOf(format, three);
     assert.deepEqual(sent.map(message => message.role), ['user', 'assistant', 'user']);
     assert.ok(format.user(sent[0]).startsWith(PREFIX + 'THE SUMMARY'));
-    assert.match(format.user(sent[0]), /Second question/);
+    assert.ok(format.user(sent[0]).endsWith(second), 'the recent turn stays word for word');
     assert.match(JSON.stringify(sent[1]), /Second answer/);
     assert.match(format.user(sent[2]), /Third question/);
     assert.doesNotMatch(JSON.stringify(sent), /First answer/, 'the model no longer sees the first turn');
@@ -58,7 +62,7 @@ for (const format of formats) {
 
     // The person still sees everything, and is told.
     const texts = view.items.filter(item => item.type === 'user' || item.type === 'assistant').map(item => item.text);
-    assert.deepEqual(texts, ['First question', 'First answer', 'Second question', 'Second answer', 'Third question', 'Third answer']);
+    assert.deepEqual(texts, [first, 'First answer', second, 'Second answer', 'Third question', 'Third answer']);
     assert.equal(view.items.filter(item => item.type === 'info' && /summarised/.test(item.text)).length, 1);
     assert.equal(view.items.some(item => /THE SUMMARY/.test(item.text || '')), false, 'the summary is not a chat message');
     assert.equal(history(home, session.id).messages.length, 4);
@@ -77,7 +81,7 @@ test('compaction in the middle of a tool conversation keeps every call with its 
     claude('Fine.', { input: 500 })
   ]);
   const { begin, say } = await sutraApp(t, { api: 'anthropic', baseUrl: api.url, model: 'claude-opus-5-5' }, { contextWindow: 4096 });
-  const session = await begin('Look around');
+  const session = await begin(pad('Look around', 2000));
   await say(session, 'Second question');
   await say(session, 'Third question');
   const chats = api.chats();
@@ -141,7 +145,7 @@ test('a context-full error summarises once and sends the request again', async t
   const full = { status: 400, message: 'prompt is too long: 250000 tokens > 200000 maximum' };
   const api = await mockApi(t, [claude('First answer', { input: 100 }), full, claude('SUMMARY'), claude('Second answer', { input: 300 })]);
   const { begin, say } = await sutraApp(t, { api: 'anthropic', baseUrl: api.url, model: 'claude-opus-5-5' });
-  const session = await begin('First question');
+  const session = await begin(pad('First question', 1500));
   const view = await say(session, 'Second question');
   assert.equal(view.session.status, 'idle');
   assert.equal(api.chats().length, 4);
@@ -155,7 +159,7 @@ test('a context-full error after a summary is reported, with no second summary',
   const full = { status: 400, message: 'prompt is too long: 250000 tokens > 200000 maximum' };
   const api = await mockApi(t, [claude('First answer'), full, claude('SUMMARY'), full]);
   const { begin, say } = await sutraApp(t, { api: 'anthropic', baseUrl: api.url, model: 'claude-opus-5-5' });
-  const session = await begin('First question');
+  const session = await begin(pad('First question', 1500));
   const view = await say(session, 'Second question');
   assert.equal(view.session.status, 'error');
   assert.equal(api.chats().length, 4);
@@ -170,8 +174,8 @@ test('when the summary fails the history stays exactly as it was and the turn go
     claude('Third answer', { input: 400 })
   ]);
   const { begin, say, home } = await sutraApp(t, { api: 'anthropic', baseUrl: api.url, model: 'claude-opus-5-5' }, { contextWindow: 4096 });
-  const session = await begin('First question');
-  await say(session, 'Second question');
+  const session = await begin(pad('First question', 2000));
+  await say(session, pad('Second question', 300));
   const before = history(home, session.id).messages;
   const view = await say(session, 'Third question');
   assert.equal(view.session.status, 'idle');
@@ -197,4 +201,127 @@ test('the context window can be set per connection and for the built-in agent, a
   await assert.rejects(call('PUT', 'models/' + connection.id + '/context-window', { contextWindow: '9000' }), /whole number of tokens/);
   await assert.rejects(call('PUT', 'models/m-nothing-00000000/context-window', { contextWindow: 9000 }), /no longer exists/);
   assert.equal((await call('PUT', 'models/' + connection.id + '/context-window', { contextWindow: null })).contextWindow, null);
+});
+
+const wrap = (status, text) => new Error('The model API returned ' + status + ': ' + text);
+
+test('only wording that names the context or the prompt is taken for "the conversation is too big"', () => {
+  const full = [
+    [400, 'prompt is too long: 250000 tokens > 200000 maximum'],
+    [400, 'prompt is too long: 213460 tokens > 200000 maximum. Request too large for this model.'],
+    [413, 'request_too_large: Request exceeds the maximum allowed number of bytes.'],
+    [400, 'Input is too long for requested model.'],
+    [400, "This model's maximum context length is 128000 tokens. However, your messages resulted in 140112 tokens. Please reduce the length of the messages."],
+    [400, "Error code: 400 - {'error': {'message': 'Your input exceeds the context window of this model. Please adjust your input and try again.', 'code': 'context_length_exceeded'}}"],
+    [400, 'The request exceeds the available context size. Try increasing the context window.'],
+    [422, 'Too many tokens in the prompt: 40000 > 32768 context length']
+  ];
+  const other = [
+    [400, 'messages.0.content.1.image.source.base64: image exceeds 5 MB maximum: 7340032 bytes > 5242880 bytes'],
+    [400, 'max_tokens: 64000 > 32000, which is the maximum allowed number of output tokens for claude-sonnet-4'],
+    [400, "'max_tokens' is too large: 100000. This model supports at most 16384 completion tokens, whereas you provided 100000."],
+    [413, 'The image is too large. Images can be up to 5 MB.'],
+    [400, 'Invalid image: animated GIF images are not supported'],
+    [400, 'file too large: attachments exceed the maximum size'],
+    [400, 'messages: text content blocks must be non-empty'],
+    [400, 'Invalid value for temperature: must be at most 1'],
+    [401, 'prompt is too long'],   // not a request the service judged on its size
+    [500, 'context window exceeded internally']
+  ];
+  for (const [status, text] of full) assert.equal(isContextError(wrap(status, text)), true, text);
+  for (const [status, text] of other) assert.equal(isContextError(wrap(status, text)), false, text);
+  assert.equal(isContextError(new Error('fetch failed')), false);
+});
+
+test('an image the service rejects as too big does not trigger a summary', async t => {
+  const api = await mockApi(t, [claude('First answer'), { status: 400, message: 'messages.0.content.0.image.source.base64: image exceeds 5 MB maximum' }]);
+  const { begin, say } = await sutraApp(t, { api: 'anthropic', baseUrl: api.url, model: 'claude-opus-5-5' });
+  const session = await begin(pad('First question', 1500));
+  const view = await say(session, 'Second question');
+  assert.equal(view.session.status, 'error');
+  assert.equal(api.chats().length, 2, 'no summary request, no retry');
+});
+
+const summariesOf = api => api.chats().filter(request => /summaries of coding-assistant/.test(JSON.stringify(request.body)));
+
+for (const format of formats) {
+  test('a window mostly taken by the fixed part is summarised only a few times in 20 tool steps (' + format.api + ')', async t => {
+    // The service reports about 2,100 tokens for the system prompt and tools, in a 4,096 window. Every reply is a
+    // step with a tool call, and a summary comes back about as long as what it replaces, so it frees almost nothing.
+    let api;
+    const script = new Proxy([], { get(target, key) {
+      if (typeof key !== 'string' || !/^\d+$/.test(key)) return Reflect.get(target, key);
+      if (summariesOf(api).includes(api.requests.at(-1))) return format.reply('A summary that is nearly as long as the part it replaces. '.repeat(70), { input: 800 });
+      const step = api.chats().length - summariesOf(api).length;
+      const input = 3200 + 37 * step;   // grows with the messages, as a real service's count does
+      return step > 22 ? format.reply('All done.', { input }) : format.reply('', { input, tools: [{ id: 'call_' + step, name: 'list_files', input: {} }] });
+    } });
+    api = await mockApi(t, script);
+    const { begin, until } = await sutraApp(t, format.config(api.url), { contextWindow: 4096 });
+    const session = await begin(pad('Please do the work', 1100));
+    const view = await until(session.id, v => v.session.status === 'idle' && v.items.some(entry => entry.text === 'All done.'));
+    const steps = api.chats().length - summariesOf(api).length;
+    assert.ok(steps > 20, 'the turn ran ' + steps + ' steps');
+    assert.equal(summariesOf(api).length, 1, 'one summary request, which did not free enough, and no more');
+    const notes = view.items.filter(entry => entry.type === 'info' && /use most of this model's context window \(about \d+ of 4096 tokens\)/.test(entry.text));
+    assert.equal(notes.length, 1);
+    assert.match(notes[0].text, /Earlier messages cannot be summarised further; choose a model with a larger window or reduce MCP servers and memory\./);
+    assert.equal(view.items.some(entry => /were summarised/.test(entry.text || '')), false, 'a summary that frees little is not used');
+  });
+}
+
+test('the summary of a very large conversation is cut by a cautious token count, CJK text included', () => {
+  assert.equal(tokensIn('abcdef'), 2);
+  assert.equal(tokensIn('日本語'), 3);
+  for (const text of ['あ'.repeat(5000), '日本語のテスト '.repeat(1000), 'eyJhbGciOiJIUzI1NiJ9'.repeat(1000)]) {
+    const shown = transcriptOf('anthropic', Array.from({ length: 8 }, () => ({ role: 'user', content: text })), 4096);
+    assert.ok(tokensIn(shown) <= 2048, 'about ' + tokensIn(shown) + ' tokens');
+    assert.match(shown, /omitted/);
+  }
+  assert.ok(!/omitted/.test(transcriptOf('anthropic', [{ role: 'user', content: 'short' }], 4096)));
+});
+
+test('a summary request that is itself too big is sent once more with half the conversation', async t => {
+  const api = await mockApi(t, [
+    claude('First answer', { input: 100 }), claude('Second answer', { input: 3500 }),
+    { status: 400, message: 'prompt is too long: 9000 tokens > 8000 maximum' },
+    claude('THE SUMMARY'), claude('Third answer', { input: 400 })
+  ]);
+  const { begin, say } = await sutraApp(t, { api: 'anthropic', baseUrl: api.url, model: 'claude-opus-5-5' }, { contextWindow: 4096 });
+  const session = await begin(pad('First question', 2000));
+  await say(session, pad('Second question', 300));
+  const view = await say(session, 'Third question');
+  const [one, two] = summariesOf(api);
+  assert.equal(summariesOf(api).length, 2);
+  assert.ok(JSON.stringify(two.body).length < JSON.stringify(one.body).length * 0.9, 'the second request holds less');
+  assert.equal(view.session.status, 'idle');
+  assert.equal(view.items.filter(entry => /were summarised/.test(entry.text || '')).length, 1);
+  assert.equal(view.items.some(entry => /Could not summarise/.test(entry.text || '')), false);
+});
+
+test('when a reply is cut off by the context window the half reply leaves the transcript and the turn is retried', async t => {
+  const cut = claude('Half a rep');
+  cut.events.find(event => event.type === 'message_delta').delta.stop_reason = 'model_context_window_exceeded';
+  const api = await mockApi(t, [claude('First answer', { input: 100 }), cut, claude('SUMMARY'), claude('Whole reply', { input: 300 })]);
+  const { begin, say } = await sutraApp(t, { api: 'anthropic', baseUrl: api.url, model: 'claude-opus-5-5' });
+  const session = await begin(pad('First question', 1500));
+  const view = await say(session, 'Second question');
+  assert.equal(view.session.status, 'idle');
+  assert.deepEqual(view.items.filter(entry => entry.type === 'assistant' && entry.text).map(entry => entry.text), ['First answer', 'Whole reply']);
+  assert.equal(JSON.stringify(view.items).includes('Half a rep'), false);
+});
+
+test('after a summary the connection is looked up again before the request is sent a second time', async t => {
+  const api = await mockApi(t, [openai('First answer'), { status: 400, message: () => { off(); return 'This model\'s maximum context length is 8192 tokens.'; } }, openai('SUMMARY'), openai('Never sent')]);
+  const kit = await startApp(t);
+  const connection = await kit.call('POST', 'models', { preset: 'deepseek', model: 'm', baseUrl: api.url + '/v1' });
+  await kit.call('PUT', 'models/' + connection.id + '/key', { key: 'sk-test-KEY-123456' });
+  const off = () => { kit.app.store.state.settings.models.find(entry => entry.id === connection.id).enabled = false; };
+  const project = await kit.call('POST', 'projects', { path: tempRepo(t) });
+  const [session] = await kit.start(project.id, pad('First question', 1500), { agents: [{ provider: connection.id }], mode: 'full', isolate: false });
+  await kit.until(session.id, idle);
+  await kit.call('POST', 'sessions/' + session.id + '/messages', { text: 'Second question' });
+  const view = await kit.until(session.id, v => v.session.status === 'error');
+  assert.match(view.items.at(-1).text, /turned off under Models/);
+  assert.equal(api.chats().length, 3, 'the summary was made, the request was not repeated');
 });

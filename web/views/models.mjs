@@ -87,6 +87,9 @@ function ConnectionForm({ preset, connection, dataDir, tested, onClose, onSaved 
   const save = async (andTest, event) => {
     event?.preventDefault();
     if (!label.trim() || busy) return;
+    // Checked first, so nothing is saved when this value is refused (the range mirrors core/sutra/compact.mjs).
+    const size = windowText.trim() ? Number(windowText) : null;
+    if (size !== null && !(Number.isInteger(size) && size >= 4096 && size <= 2000000)) { setError('The context window must be a whole number of tokens from 4096 to 2000000, or empty to use the default.'); return; }
     setBusy(andTest ? 'test' : 'save');
     setError('');
     try {
@@ -96,9 +99,8 @@ function ConnectionForm({ preset, connection, dataDir, tested, onClose, onSaved 
       setCurrent(result);
       if (removed) setSaved(false);
       if (windowText.trim() !== (result.contextWindow ? String(result.contextWindow) : '')) {
-        const contextWindow = windowText.trim() ? Number(windowText) : null;
-        await api('PUT', 'models/' + result.id + '/context-window', { contextWindow });
-        result = { ...result, contextWindow: contextWindow ?? undefined };
+        await api('PUT', 'models/' + result.id + '/context-window', { contextWindow: size });
+        result = { ...result, contextWindow: size ?? undefined };
       }
       // The key goes in after the address is saved, so a key typed with a new address is kept.
       if (key.trim() && auth !== 'none') { result = await api('PUT', 'models/' + result.id + '/key', { key: key.trim() }); setKey(''); setSaved(true); }

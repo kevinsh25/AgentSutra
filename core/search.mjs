@@ -6,7 +6,7 @@ import { HttpError } from './util.mjs';
 // Searching the transcripts on disk. Only what a person would look for is read: session titles, prompts, agent
 // replies and tool titles. Thinking and tool output are skipped. Each request reads a bounded amount, one
 // session at a time, and says when it stopped early.
-export const LIMITS = { min: 2, max: 200, words: 8, file: 4 * 1024 * 1024, total: 48 * 1024 * 1024, results: 30, snippets: 3, around: 60, width: 170, ms: 2500 };
+export const LIMITS = { min: 2, max: 200, words: 8, file: 4 * 1024 * 1024, total: 48 * 1024 * 1024, keyWord: 6, results: 30, snippets: 3, around: 60, width: 170, ms: 2500 };
 
 let running = 0;
 
@@ -41,17 +41,18 @@ function marks(folded, words) {
   return merged;
 }
 
-function snippet(item, words, keys) {
+function snippet(item, words) {
   const folded = fold(item.text);
   const first = Math.min(...words.map(word => { const at = folded.indexOf(word); return at < 0 ? Infinity : at; }));
   const start = Math.max(0, first - LIMITS.around);
   const raw = item.text.slice(start, start + LIMITS.width);
-  const text = redact(raw, ...keys).replace(/\s+/g, ' ').trim();
+  const text = raw.replace(/\s+/g, ' ').trim();
   return { itemId: item.id, kind: item.kind, text, before: start > 0, after: start + LIMITS.width < item.text.length, marks: marks(fold(text), words) };
 }
 
 // The searchable items of one transcript: the last snapshot of each id wins, as when the transcript is loaded.
-function itemsOf(text) {
+// Saved keys are removed first, so what is searched, sliced and shown is the redacted text.
+function itemsOf(text, keys) {
   const order = new Map();
   for (const line of text.split('\n')) {
     if (!line) continue;
@@ -59,7 +60,7 @@ function itemsOf(text) {
     try { item = JSON.parse(line); } catch { continue; }
     if (!item || typeof item.id !== 'string') continue;
     const body = item.type === 'user' || item.type === 'assistant' ? item.text : item.type === 'tool' ? String(item.title || '').split('\n')[0] : '';
-    order.set(item.id, { id: item.id, kind: item.type, text: typeof body === 'string' ? body : '' });
+    order.set(item.id, { id: item.id, kind: item.type, text: typeof body === 'string' ? redact(body, ...keys) : '' });
   }
   return [...order.values()].filter(item => item.text);
 }
@@ -82,6 +83,9 @@ async function readHead(path, room) {
 // sessions: metas, newest first is not required. dir(id) is the transcript folder of a session.
 export async function searchSessions({ query, sessions, dir, projects, agents, keys = [] }) {
   const words = parseQuery(query);
+  // Whether a word matches must not tell anything about a saved key: a word that is part of one matches nothing.
+  const folds = keys.filter(key => typeof key === 'string' && key.length >= 4).map(fold);
+  const guessing = words.some(word => word.length >= LIMITS.keyWord && folds.some(key => key.includes(word)));
   if (running >= 4) throw new HttpError(429, 'Other searches are still running. Try again in a moment.');
   running++;
   try {
@@ -89,7 +93,7 @@ export async function searchSessions({ query, sessions, dir, projects, agents, k
     const list = [...sessions].sort((a, b) => b.updatedAt - a.updatedAt);
     const out = { query: words.join(' '), results: [], scanned: 0, total: list.length, truncated: false, reason: '', partial: 0 };
     let room = LIMITS.total;
-    for (const meta of list) {
+    for (const meta of guessing ? [] : list) {
       if (out.results.length >= LIMITS.results) { out.truncated = true; out.reason = 'results'; break; }
       if (room <= 0) { out.truncated = true; out.reason = 'bytes'; break; }
       if (Date.now() - started > LIMITS.ms) { out.truncated = true; out.reason = 'time'; break; }
@@ -97,8 +101,8 @@ export async function searchSessions({ query, sessions, dir, projects, agents, k
       room -= file.bytes;
       out.scanned++;
       if (file.cut) out.partial++;
-      const title = String(meta.title || '');
-      const items = itemsOf(file.text);
+      const title = redact(String(meta.title || ''), ...keys);
+      const items = itemsOf(file.text, keys);
       const seen = new Set(words.filter(word => fold(title).includes(word)));
       const hits = [];
       for (const item of items) {
@@ -114,7 +118,7 @@ export async function searchSessions({ query, sessions, dir, projects, agents, k
           id: meta.id, title, titleMarks: marks(fold(title), words), projectId: meta.projectId,
           project: projects.find(project => project.id === meta.projectId)?.name || '', provider: meta.provider,
           agent: agents.get(meta.provider) || meta.provider, updatedAt: meta.updatedAt, archived: !!meta.archived,
-          partial: file.cut || undefined, snippets: best.map(hit => snippet(hit.item, words, keys))
+          partial: file.cut || undefined, snippets: best.map(hit => snippet(hit.item, words))
         });
       }
       await new Promise(done => setImmediate(done));   // let other requests through between sessions
