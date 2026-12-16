@@ -7,7 +7,7 @@ function CustomForm({ onSave, onClose }) {
   const [command, setCommand] = useState('');
   const [args, setArgs] = useState('');
   return html`<${Modal} title="Add a custom agent" onClose=${onClose}>
-    <form onSubmit=${event => { event.preventDefault(); if (command.trim()) onSave({ label: label.trim() || command.trim(), command: command.trim(), args: args.trim() ? args.trim().split(/\s+/) : [] }); }}>
+    <form onSubmit=${event => { event.preventDefault(); if (command.trim()) onSave({ label: label.trim(), command: command.trim(), args: args.trim() ? args.trim().split(/\s+/) : [] }); }}>
       <div class="modal-body form">
         <p class="muted">Any agent that speaks the <a href="https://agentclientprotocol.com" target="_blank" rel="noopener noreferrer">Agent Client Protocol</a> over stdio works here. Enter the command that starts it in ACP mode.</p>
         <label>Name<input class="input" value=${label} onInput=${event => setLabel(event.target.value)} placeholder="My agent" /></label>

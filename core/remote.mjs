@@ -61,18 +61,22 @@ export const deviceDecision = decision => decision === 'always' ? 'allow' : deci
 
 // What a device is told about agents and projects: enough to label a session, nothing about how
 // this computer is set up. Agent commands and their arguments are where people put tokens.
-const agentForDevice = p => ({ id: p.id, label: p.label, kind: p.kind, available: !!p.available, enabled: p.enabled !== false,
-  models: Array.isArray(p.models) ? p.models : [] });
+const agentForDevice = p => ({ id: p.id, label: p.custom && p.command && String(p.label).startsWith(String(p.command).slice(0, 40)) ? 'Custom agent' : p.label,
+  kind: p.kind, available: !!p.available, enabled: p.enabled !== false, models: Array.isArray(p.models) ? p.models : [] });
 const projectForDevice = p => ({ id: p.id, name: p.name, git: p.git });
+// A session names its folders. A device keeps the working folder, which every transcript and diff shows anyway,
+// and loses the project's own folder and the data folder that a worktree's full path would give away.
+const sessionForDevice = s => !s?.worktree ? s : { ...s, worktree: { ...s.worktree, repo: undefined, path: undefined } };
 // Events a device stream may carry. Anything not listed is dropped, so a new kind of event is closed to devices too.
 const DEVICE_EVENTS = {
-  hello: e => e, session: e => e, 'session.deleted': e => e, item: e => e, delta: e => e, turn: e => e, state: e => e,
+  hello: e => e, session: e => ({ ...e, session: sessionForDevice(e.session) }), 'session.deleted': e => e, item: e => e, delta: e => e, turn: e => e, state: e => e,
   projects: e => ({ ...e, projects: (e.projects || []).map(projectForDevice) })
 };
 export const eventForDevice = event => DEVICE_EVENTS[event?.type]?.(event) ?? null;
 
 // Headers a tunnel or proxy adds. The computer's own browser never sends them.
-const FORWARDED = ['forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'x-real-ip', 'cf-connecting-ip', 'cf-ray', 'tailscale-user-login', 'via'];
+const FORWARDED = ['forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'x-forwarded-port', 'x-forwarded-server', 'x-original-host',
+  'x-real-ip', 'cf-connecting-ip', 'cf-ray', 'true-client-ip', 'tailscale-user-login', 'via'];
 
 const wildcardHosts = new Set(['0.0.0.0', '::']);
 const loopbackHosts = new Set(['127.0.0.1', 'localhost', '::1']);
@@ -402,9 +406,10 @@ export function createRemote({ root, publicHost, tlsCert, tlsKey, recheckMs = 50
     decorate(state, device) {
       if (!device) return { ...state, remote: { enabled: true, device: null } };
       return { ...state, home: '', dataDir: '', automations: [], settings: { theme: state.settings.theme },
-        providers: state.providers.map(agentForDevice), projects: state.projects.map(projectForDevice),
+        providers: state.providers.map(agentForDevice), projects: state.projects.map(projectForDevice), sessions: state.sessions.map(sessionForDevice),
         remote: { enabled: true, device: device.name } };
     },
+    sessionForDevice,
     close() { clearInterval(timer); endStreams(); }
   };
 }

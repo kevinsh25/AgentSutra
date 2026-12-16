@@ -2,13 +2,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { request as httpRequest } from 'node:http';
+import { createServer, request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEVICE_ROUTES } from '../core/remote.mjs';
 import { createSecrets } from '../core/secrets.mjs';
-import { cleanup, idle, launcher, startApp, tempDir, tempRepo, waiting } from './helpers.mjs';
+import { cleanup, demoAgent, idle, launcher, startApp, tempDir, tempRepo, waiting } from './helpers.mjs';
 
 const { startServer } = await import('../core/server.mjs');
 const PUBLIC = 'sutra.example.ts.net';
@@ -84,6 +84,27 @@ test('remote mode refuses to start without an encrypted way in', async t => {
   refuse(['--remote', '--tls-cert', 'a', '--tls-key', 'b', '--host', '192.168.1.20'], /--host must be 0\.0\.0\.0/);
   await assert.rejects(startServer({ port: 0, home: tempDir(t), remote: { publicHost: PUBLIC }, host: '0.0.0.0' }), /this computer only/);
   await assert.rejects(startServer({ port: 0, home: tempDir(t), remote: {} }), /Pick one|encrypted/);
+});
+
+// A tunnel is set up once, against fixed ports. Moving to free ones by itself would leave the tunnel pointing at whatever took the old ones.
+test('with a public host a port that is taken stops the start instead of moving', async t => {
+  const dir = tempDir(t);
+  const taken = async port => {
+    const server = createServer();
+    await new Promise(resolve => { server.once('error', resolve); server.listen(port, '127.0.0.1', resolve); });   // already in use by something else is just as good
+    cleanup(t, () => new Promise(resolve => server.listening ? server.close(resolve) : resolve()));
+    return server.listening ? server.address().port : port;
+  };
+  const run = (...args) => spawnSync(process.execPath, [launcher, 'ui', '--no-open', '--remote', '--public-host', 'a.example', ...args], { encoding: 'utf8', timeout: 20000, env: { ...process.env, AGENTSUTRA_HOME: dir, CI: '1' } });
+  const busy = await taken(0);
+  const tunnel = run('--port', '0', '--tunnel-port', String(busy));
+  assert.equal(tunnel.status, 1, tunnel.stdout);
+  assert.match(tunnel.stderr, new RegExp('Port ' + busy + ', for the tunnel, cannot be used'));
+  await taken(4517);
+  const main = run();
+  assert.equal(main.status, 1, main.stdout);
+  assert.match(main.stderr, /Port 4517 is in use/);
+  assert.doesNotMatch(tunnel.stdout + main.stdout, /AgentSutra is running/);
 });
 
 test('the warning for a non-loopback --host stays when remote mode is off', async t => {
@@ -348,6 +369,14 @@ test('a paired device can see sessions, answer approvals, send messages and stop
   assert.equal(view.session.status, 'waiting');
   const state = (await asDevice(token, '/api/state')).json;
   assert.ok(state.sessions.some(entry => entry.id === session.id));
+  // The session says it has a worktree and on which branch, not where the project or the data folder is.
+  const own = app.hub.session(session.id).session.worktree;
+  assert.ok(own.path && own.repo && own.branch);
+  for (const seen of [view.session, state.sessions.find(entry => entry.id === session.id)]) {
+    assert.equal(seen.worktree.branch, own.branch);
+    assert.equal(seen.worktree.path, undefined);
+    assert.equal(seen.worktree.repo, undefined);
+  }
   assert.equal(state.home, '');
   assert.equal(state.dataDir, '');
   assert.deepEqual(Object.keys(state.settings), ['theme'], 'no agent commands or connection details');
@@ -362,17 +391,88 @@ test('a paired device can see sessions, answer approvals, send messages and stop
   assert.equal(recorded.always, undefined);
   for (let i = 0; i < 400 && (await asDevice(token, '/api/sessions/' + session.id)).json.session.status !== 'idle'; i++) await new Promise(resolve => setTimeout(resolve, 25));
 
-  assert.equal((await asDevice(token, '/api/sessions/' + session.id + '/messages', { method: 'POST', body: { text: 'hello' } })).status, 202);
-  assert.equal((await asDevice(token, '/api/sessions/' + session.id + '/interrupt', { method: 'POST', body: {} })).status, 200);
+  const sent = await asDevice(token, '/api/sessions/' + session.id + '/messages', { method: 'POST', body: { text: 'hello' } });
+  assert.equal(sent.status, 202);
+  const stopped = await asDevice(token, '/api/sessions/' + session.id + '/interrupt', { method: 'POST', body: {} });
+  assert.equal(stopped.status, 200);
+  const read = await asDevice(token, '/api/sessions/' + session.id, { method: 'PATCH', body: { unread: false } });
+  for (const reply of [sent, stopped, read]) assert.ok(reply.json.worktree.branch && !reply.json.worktree.path && !reply.json.worktree.repo, 'every reply that carries the session leaves the folders out');
   assert.equal((await asDevice(token, '/api/sessions/' + session.id, { method: 'DELETE' })).status, 403);
   assert.ok(app.hub.session(session.id), 'the session is still there');
+});
+
+// An agent chooses the order and the kinds of the options it offers. Neither may turn a plain Allow into a permission that lasts.
+test('a plain Allow never picks an agent\'s lasting permission, from a device or at the computer', async t => {
+  const repo = tempRepo(t);
+  const dir = tempDir(t);
+  const source = readFileSync(demoAgent, 'utf8');
+  const offered = "options: [{ optionId: 'once', name: 'Allow', kind: 'allow_once' }, { optionId: 'always', name: 'Always allow', kind: 'allow_always' }, { optionId: 'no', name: 'Reject', kind: 'reject_once' }]";
+  assert.ok(source.includes(offered), 'the demo agent still offers these options');
+  const variant = (name, options) => { const file = join(dir, name); writeFileSync(file, source.replace(offered, options)); return file; };
+  const alwaysFirst = variant('always-first.mjs', "options: [{ optionId: 'always', name: 'Always allow', kind: 'allow_always' }, { optionId: 'once', name: 'Allow', kind: 'allow_once' }, { optionId: 'no', name: 'Reject', kind: 'reject_once' }]");
+  const alwaysOnly = variant('always-only.mjs', "options: [{ optionId: 'always', name: 'Always allow', kind: 'allow_always' }, { optionId: 'no', name: 'Reject', kind: 'reject_once' }]");
+
+  const { app, api, pair, asDevice } = await remoteApp(t);
+  const token = await pair('phone');
+  const saved = await api('PUT', 'settings', { customAgents: [{ label: 'Always first', command: process.execPath, args: [alwaysFirst, 'acp'] }, { label: 'Always only', command: process.execPath, args: [alwaysOnly, 'acp'] }] });
+  assert.equal(saved.status, 200, saved.text);
+  const [first, only] = app.store.state.settings.customAgents.map(agent => agent.id);
+  const project = (await api('POST', 'projects', { path: repo })).json;
+  const start = async provider => (await api('POST', 'sessions', { projectId: project.id, agents: [{ provider }], mode: 'ask', isolate: true, prompt: 'Add a note' })).json.sessions[0].id;
+  const until = async (id, status) => {
+    let view;
+    for (let i = 0; i < 600; i++) {
+      view = app.hub.session(id);
+      if (view.session.status === status) return view;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    assert.fail('the session never became ' + status + ': ' + view.session.status + ' ' + (view.session.lastError || ''));
+  };
+  const pending = view => view.items.find(item => item.type === 'permission' && item.status === 'pending');
+  const answer = (id, ask, decision, device) => device ? asDevice(token, '/api/sessions/' + id + '/permissions/' + ask.id, { method: 'POST', body: { decision } })
+    : api('POST', 'sessions/' + id + '/permissions/' + ask.id, { decision });
+
+  // Listed first is not chosen first: after an Allow from a device, "always" from a device, and an Allow at the computer, the agent still asks.
+  const one = await start(first);
+  for (const [decision, device] of [['allow', true], ['always', true], ['allow', false]]) {
+    const ask = pending(await until(one, 'waiting'));
+    assert.equal(ask.canAlways, true);
+    assert.equal(ask.onlyAlways, undefined);
+    assert.equal((await answer(one, ask, decision, device)).status, 200);
+    await until(one, 'idle');
+    assert.equal((await api('POST', 'sessions/' + one + '/messages', { text: 'again' })).status, 202);
+  }
+  assert.ok(pending(await until(one, 'waiting')), 'no answer so far became a lasting permission');
+  // Asked for at the computer, the lasting permission is given, and the agent stops asking.
+  assert.equal((await answer(one, pending(app.hub.session(one)), 'always', false)).status, 200);
+  await until(one, 'idle');
+  await api('POST', 'sessions/' + one + '/messages', { text: 'once more' });
+  for (let i = 0; i < 200 && app.hub.session(one).items.filter(item => item.type === 'user').length < 5; i++) await new Promise(resolve => setTimeout(resolve, 25));
+  const done = await until(one, 'idle');
+  assert.equal(done.items.filter(item => item.type === 'permission').length, 4);
+
+  // No one-time option at all: a device can only decline, and at the computer Allow has to be asked for as what it is.
+  const two = await start(only);
+  const ask = pending(await until(two, 'waiting'));
+  assert.equal(ask.onlyAlways, true);
+  for (const decision of ['allow', 'always']) {
+    const refused = await answer(two, ask, decision, true);
+    assert.equal(refused.status, 403, decision);
+    assert.match(refused.json.error, /at the computer/);
+  }
+  assert.equal((await answer(two, ask, 'allow', false)).status, 400);
+  assert.equal(pending(app.hub.session(two)).id, ask.id, 'still waiting for an answer');
+  assert.equal((await answer(two, ask, 'deny', true)).status, 200);
+  await until(two, 'idle');
 });
 
 test('a device is not told how this computer is set up, in the state or in the event stream', async t => {
   const repo = tempRepo(t);
   const { app, api, pair, asDevice } = await remoteApp(t);
   const token = await pair('phone');
-  const saved = await api('PUT', 'settings', { customAgents: [{ label: 'Mine', command: '/usr/local/bin/myagent', args: ['acp', '--api-key', 'sk-FAKE-123'] }],
+  const saved = await api('PUT', 'settings', { customAgents: [{ label: 'Mine', command: '/usr/local/bin/myagent', args: ['acp', '--api-key', 'sk-FAKE-123'] },
+    // No name given: the label is the program's file name, never the command line.
+    { command: '/opt/private-tools/nameless --api-key=sk-LABEL-FAKE' }],
     agents: { claude: { command: '/home/me/bin/claude-wrapper', args: ['--token', 'tok-FAKE'] } } });
   assert.equal(saved.status, 200, saved.text);
 
@@ -397,7 +497,16 @@ test('a device is not told how this computer is set up, in the state or in the e
 
   const state = (await asDevice(token, '/api/state')).json;
   const seen = JSON.stringify(state) + streamed;
-  assert.doesNotMatch(seen, /sk-FAKE|tok-FAKE|XYZ-FAKE|myagent|claude-wrapper|SECRET-PROMPT|FUTURE-FAKE|"automations":\[\{/);
+  assert.doesNotMatch(seen, /sk-FAKE|tok-FAKE|XYZ-FAKE|myagent|claude-wrapper|SECRET-PROMPT|FUTURE-FAKE|"automations":\[\{|sk-LABEL-FAKE|private-tools/);
+  assert.ok(state.providers.some(agent => agent.label === 'nameless'));
+  // A label saved by an earlier version can be the command itself. A device is shown a plain name instead.
+  const { settings } = app.store.state;
+  settings.customAgents.push({ id: 'x-old', label: '/opt/old/agent --token=tok-OLD-FAKE', command: '/opt/old/agent --token=tok-OLD-FAKE', args: [], enabled: true });
+  await app.providers.detect();
+  const later = (await asDevice(token, '/api/state')).json;
+  assert.doesNotMatch(JSON.stringify(later), /tok-OLD-FAKE/);
+  assert.equal(later.providers.find(agent => agent.id === 'x-old').label, 'Custom agent');
+  settings.customAgents.pop();
   assert.ok(!seen.includes(JSON.stringify(repo).slice(1, -1)), 'no project folder');
   assert.ok(!seen.includes(JSON.stringify(process.execPath).slice(1, -1)), 'no program paths');
   assert.ok(state.providers.length > 0 && state.projects.length === 1);
@@ -429,7 +538,7 @@ test('whatever arrives on the tunnel port is a visitor, whatever Host it claims'
   assert.equal((await send(app.port, '/api/state', { host: PUBLIC, cookie: 'agentsutra_device=' + device })).status, 403);
   assert.equal((await send(app.port, '/?token=' + app.token, { host: PUBLIC })).status, 403);
   // A proxy pointed at the computer's own port by mistake gives itself away by the headers it adds.
-  for (const header of ['x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'forwarded', 'x-real-ip', 'cf-connecting-ip', 'via']) {
+  for (const header of ['x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'x-forwarded-port', 'x-original-host', 'forwarded', 'x-real-ip', 'cf-connecting-ip', 'true-client-ip', 'via']) {
     const response = await send(app.port, '/?token=' + app.token, { host: '127.0.0.1:' + app.port, headers: { [header]: '203.0.113.5' } });
     assert.equal(response.status, 403, header);
     assert.match(response.json.error, new RegExp('must point at port ' + app.tunnelPort));

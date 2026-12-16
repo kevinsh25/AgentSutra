@@ -3,7 +3,7 @@ import { createReadStream, readdirSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createServer as createSecureServer } from 'node:https';
 import { homedir } from 'node:os';
-import { dirname, extname, join, normalize, resolve, sep } from 'node:path';
+import { basename, dirname, extname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { render } from '../cli/manifest.mjs';
 import { branches, repoInfo } from './git.mjs';
@@ -143,7 +143,8 @@ export async function startServer({ port = 4517, host = '127.0.0.1', home, demo 
       settings.customAgents = [];
       for (const agent of patch.customAgents.slice(0, 20)) {
         if (!record(agent) || typeof agent.command !== 'string' || !agent.command.trim()) throw new HttpError(400, 'Each custom agent needs a command.');
-        const label = String(agent.label || agent.command).trim().slice(0, 40);
+        // With no name given, the program's file name: the label is shown to paired devices, the command is not.
+        const label = String(agent.label && agent.label !== agent.command ? agent.label : basename(agent.command.trim().replace(/\\/g, '/')).split(/\s+-/)[0] || 'Agent').trim().slice(0, 40);
         let id = /^[a-z][a-z0-9_-]{0,31}$/.test(agent.id || '') ? agent.id : 'x-' + label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24);
         while (seen.has(id)) id += '-2';
         seen.add(id);
@@ -170,6 +171,8 @@ export async function startServer({ port = 4517, host = '127.0.0.1', home, demo 
     const body = method === 'GET' || method === 'DELETE' ? {} : await readBody(request, parts[2] === 'attachments' ? 8 * 1024 * 1024 : undefined);
     if (device) remote.gate(route, body);
     const id = parts[1], sub = parts[3];
+    // A device gets a session without the folders core/remote.mjs keeps from it, whichever reply carries it.
+    const shown = reply => !device || !record(reply) ? reply : reply.worktree ? remote.sessionForDevice(reply) : record(reply.session) ? { ...reply, session: remote.sessionForDevice(reply.session) } : reply;
 
     // Feature areas keep their routes in their own modules.
     for (const handle of [dashboardRoutes, modelRoutes, compareRoutes, sessionRoutes, reviewRoutes, remoteRoutes]) {
@@ -193,15 +196,20 @@ export async function startServer({ port = 4517, host = '127.0.0.1', home, demo 
         return json(response, 200, { ...info, branches: info.git ? await branches(project.path) : [] });
       }
       case 'POST sessions': return json(response, 201, { sessions: await hub.createSessions(body) });
-      case 'GET sessions/:id': return json(response, 200, hub.session(id));
-      case 'PATCH sessions/:id': return json(response, 200, hub.updateSession(id, body));
+      case 'GET sessions/:id': return json(response, 200, shown(hub.session(id)));
+      case 'PATCH sessions/:id': return json(response, 200, shown(hub.updateSession(id, body)));
       case 'DELETE sessions/:id': await hub.deleteSession(id); return json(response, 200, { ok: true });
-      case 'POST sessions/:id/messages': return json(response, 202, hub.send(id, body.text, body.attachments));
-      case 'POST sessions/:id/interrupt': return json(response, 200, await hub.interrupt(id));
+      case 'POST sessions/:id/messages': return json(response, 202, shown(hub.send(id, body.text, body.attachments)));
+      case 'POST sessions/:id/interrupt': return json(response, 200, shown(await hub.interrupt(id)));
       case 'GET sessions/:id/diff': return json(response, 200, await hub.diff(id));
       case 'POST sessions/:id/git': return json(response, 200, await hub.gitAction(id, body));
       case 'POST sessions/:id/permissions/:id': {
         if (!['allow', 'always', 'deny'].includes(body.decision)) throw new HttpError(400, 'Unknown decision.');
+        // Some agents offer no one-time permission. Allowing then lasts, which is a choice for the person at the computer to make knowingly.
+        if (body.decision !== 'deny' && hub.session(id).items.find(item => item.id === sub)?.onlyAlways) {
+          if (device) throw new HttpError(403, 'This agent only offers a permission that lasts. Answer it at the computer, or decline.');
+          if (body.decision === 'allow') throw new HttpError(400, 'This agent only offers a permission that lasts. Choose Always allow, or decline.');
+        }
         hub.answer(id, sub, { decision: device ? deviceDecision(body.decision) : body.decision, answers: record(body.answers) ? body.answers : undefined,
           message: typeof body.message === 'string' ? body.message.slice(0, 2000) : undefined });
         return json(response, 200, { ok: true });
@@ -313,14 +321,16 @@ export async function startServer({ port = 4517, host = '127.0.0.1', home, demo 
   });
   const address = server.address();
   if (tunnel) {
+    const wanted = tunnelPort ?? (port ? address.port + 1 : 0);
     try {
+      if (wanted > 65535) throw Object.assign(new Error(), { code: 'EADDRINUSE' });
       await new Promise((resolveListen, reject) => {
         tunnel.once('error', reject);
-        tunnel.listen(tunnelPort ?? (port ? port + 1 : 0), host, resolveListen);
+        tunnel.listen(wanted, host, resolveListen);
       });
     } catch (error) {
       server.close();
-      throw error.code === 'EADDRINUSE' ? Object.assign(new Error('The port for the tunnel is in use. Choose another with --tunnel-port.'), { code: 'EADDRINUSE', tunnel: true }) : error;
+      throw error.code === 'EADDRINUSE' ? Object.assign(new Error('Port ' + wanted + ', for the tunnel, cannot be used. Choose another with --tunnel-port.'), { code: 'EADDRINUSE', tunnel: true }) : error;
     }
   }
   remote?.listening(address.port, tunnel?.address().port);
