@@ -1,4 +1,6 @@
 import { lookup as dnsLookup } from 'node:dns/promises';
+import http from 'node:http';
+import https from 'node:https';
 import { isIP } from 'node:net';
 import { plain } from './forge.mjs';
 import { checkKey } from './models.mjs';
@@ -14,20 +16,39 @@ export const MAX_REPLY = 1024 * 1024;
 const LIST = 30, BODY = 6000, TITLE = 300;
 export const secretId = name => 'int-' + name;
 
-// The address Linear's API is at. AGENTSUTRA_LINEAR_URL exists so that tests can use a stand-in; it is read from the
-// environment of the process, like AGENTSUTRA_GH.
-export const linearUrl = () => (process.env.AGENTSUTRA_LINEAR_URL || LINEAR_ORIGIN + '/graphql');
+// The address Linear's API is at. AGENTSUTRA_LINEAR_URL points it at a stand-in, and it is read only when NODE_ENV is "test": a
+// variable like that must never be able to send the real key to another address. (Other test-only overrides, such as AGENTSUTRA_GH, name a
+// program rather than an address.) The saved key is also bound to the address it was saved for (keyOrigin, core/routes/issues.mjs).
+export const linearUrl = () => (process.env.NODE_ENV === 'test' && process.env.AGENTSUTRA_LINEAR_URL) || LINEAR_ORIGIN + '/graphql';
 export const originOf = url => { try { return new URL(url).origin; } catch { return ''; } };
 
 // ---- which addresses count as this computer or a private network ----------------------------------------------
+// An IPv6 address as eight 16-bit numbers, or null.
+function groups(address) {
+  let text;
+  try { text = new URL('http://[' + address + ']').hostname.replace(/^\[|\]$/g, ''); } catch { return null; }   // the URL parser also turns ::ffff:1.2.3.4 into hex
+  const [head, tail] = text.split('::');
+  const part = value => (value ? value.split(':').map(group => parseInt(group, 16)) : []);
+  const first = part(head), last = tail === undefined ? [] : part(tail);
+  const all = tail === undefined ? first : [...first, ...Array(8 - first.length - last.length).fill(0), ...last];
+  return all.length === 8 && all.every(Number.isInteger) ? all : null;
+}
+const dotted = (high, low) => [high >> 8, high & 255, low >> 8, low & 255].join('.');
 export function privateAddress(address) {
-  const a = String(address).toLowerCase().replace(/^\[|\]$/g, '').replace(/^::ffff:/, '');
+  const a = String(address).toLowerCase().replace(/^\[|\]$/g, '');
   if (isIP(a) === 4) {
     const [p, q] = a.split('.').map(Number);
-    return p === 0 || p === 10 || p === 127 || (p === 169 && q === 254) || (p === 172 && q >= 16 && q <= 31) || (p === 192 && q === 168) || (p === 100 && q >= 64 && q <= 127) || p >= 224;
+    return p === 0 || p === 10 || p === 127 || (p === 169 && q === 254) || (p === 172 && q >= 16 && q <= 31) || (p === 192 && q === 168) || (p === 100 && q >= 64 && q <= 127) || (p === 198 && (q === 18 || q === 19)) || p >= 224;
   }
-  if (isIP(a) === 6) return a === '::' || a === '::1' || /^f[cd]/.test(a) || /^fe[89ab]/.test(a);
-  return false;
+  if (isIP(a) !== 6) return false;
+  const g = groups(a);
+  if (!g) return true;   // cannot be read, so it is not trusted
+  const zeros = n => g.slice(0, n).every(group => group === 0);
+  if (zeros(5) && g[5] === 0xffff) return privateAddress(dotted(g[6], g[7]));   // IPv4-mapped, in any spelling
+  if (zeros(6)) return true;                                                      // ::, ::1 and the old IPv4-compatible form
+  if (g[0] === 0x64 && g[1] === 0xff9b) return true;                              // 64:ff9b::/96 and 64:ff9b:1::/48 (NAT64)
+  if (g[0] === 0x2002) return privateAddress(dotted(g[1], g[2]));                // 6to4 carries an IPv4 address
+  return (g[0] & 0xfe00) === 0xfc00 || (g[0] & 0xffc0) === 0xfe80 || (g[0] & 0xffc0) === 0xfec0 || (g[0] & 0xff00) === 0xff00;   // fc00::/7, fe80::/10, fec0::/10, multicast
 }
 // A name or address that points at this computer or a network the person is on, or that is no name on the internet at all.
 export function looksLocal(hostname) {
@@ -71,23 +92,34 @@ async function readCapped(response, max = MAX_REPLY) {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-// `origin` is where the key may go. A request to anywhere else is refused before it is made.
-async function call(url, { origin, headers, body, key, timeout = 15000, lookup = dnsLookup, checkAddress = false }) {
+// One request to the address given (the callers take it from the address the key was saved for), without following a redirect. With `checkAddress`
+// the name is looked up once, every address it has must be public, and the connection is made to the address that was checked: the Host header
+// and the certificate name stay those of the site.
+async function call(url, { headers, body, timeout = 15000, lookup = dnsLookup, checkAddress = false, isPrivate = privateAddress }) {   // `lookup` and `isPrivate` are replaced in tests only
   const target = new URL(url);
-  if (target.origin !== origin) throw new HttpError(400, 'Refused to send a saved key anywhere but the address it was saved for.');
-  const host = target.hostname;
-  if (checkAddress && !isIP(host.replace(/^\[|\]$/g, ''))) {   // a public-looking name that points inside the network is refused
+  const host = target.hostname.replace(/^\[|\]$/g, '');
+  let pinned = null;
+  if (checkAddress && !isIP(host)) {   // a public-looking name that points inside the network is refused
     let found;
     try { found = await lookup(host, { all: true }); } catch { throw new HttpError(502, 'Could not find ' + host + '. Check the address and that you are online.'); }
-    if (found.some(entry => privateAddress(entry.address))) throw new HttpError(400, host + ' points at this computer or a private network. If that is what you mean, confirm the address in the settings and save again.');
+    if (!found.length || found.some(entry => isPrivate(entry.address))) throw new HttpError(400, host + ' points at this computer or a private network. If that is what you mean, confirm the address in the settings and save again.');
+    pinned = found[0];
   }
-  let response;
-  try {
-    response = await fetch(url, { method: body === undefined ? 'GET' : 'POST', headers, body, redirect: 'manual', signal: AbortSignal.timeout(timeout) });
-  } catch (error) {
-    if (error.name === 'TimeoutError' || error.name === 'AbortError') throw new HttpError(502, 'Gave up waiting for ' + target.host + ' after ' + Math.round(timeout / 1000) + ' seconds.');
+  const response = await new Promise((resolve, reject) => {
+    const send = target.protocol === 'https:' ? https : http;
+    const request = send.request(target, {
+      method: body === undefined ? 'GET' : 'POST', headers: { ...headers, ...(body === undefined ? {} : { 'content-length': Buffer.byteLength(body) }) }, agent: false,
+      ...(pinned ? { lookup: (name, options, done) => (options?.all ? done(null, [{ address: pinned.address, family: pinned.family || isIP(pinned.address) }]) : done(null, pinned.address, pinned.family || isIP(pinned.address))) } : {})
+    }, reply => resolve({ status: reply.statusCode, ok: reply.statusCode >= 200 && reply.statusCode < 300, headers: { get: name => reply.headers[name.toLowerCase()] ?? null },
+      body: Object.assign(reply, { cancel: async () => { reply.destroy(); } }) }));
+    const timer = setTimeout(() => request.destroy(Object.assign(new Error('timeout'), { name: 'TimeoutError' })), timeout);
+    request.once('close', () => clearTimeout(timer));
+    request.once('error', reject);
+    request.end(body);
+  }).catch(error => {
+    if (error.name === 'TimeoutError') throw new HttpError(502, 'Gave up waiting for ' + target.host + ' after ' + Math.round(timeout / 1000) + ' seconds.');
     throw new HttpError(502, 'Could not reach ' + target.host + '.');
-  }
+  });
   if (response.status >= 300 && response.status < 400) { response.body?.cancel().catch(() => {}); throw new HttpError(502, target.host + ' redirected the request, so it was not followed and the key was not sent on. Check the address.'); }
   const text = await readCapped(response);
   if (text === null) throw new HttpError(502, target.host + ' sent more than AgentSutra will read (' + MAX_REPLY / 1024 + ' KB).');
@@ -110,7 +142,7 @@ const LINEAR_QUERY = 'query { viewer { assignedIssues(first: ' + LIST + ', order
 
 export async function linearIssues(key, options = {}) {
   const url = linearUrl();
-  const result = await call(url, { origin: options.origin || originOf(url), headers: { authorization: key, 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify({ query: LINEAR_QUERY }), ...options.call });
+  const result = await call(url, { headers: { authorization: key, 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify({ query: LINEAR_QUERY }), ...options.call });
   if (result.gone) throw new HttpError(502, 'Linear did not answer at its API address.');
   const nodes = result.data?.data?.viewer?.assignedIssues?.nodes;
   if (!Array.isArray(nodes)) throw new HttpError(502, 'Linear answered, but not with a list of issues' + (result.data?.errors?.[0]?.message ? ': ' + plain(redact(result.data.errors[0].message, key), 200) : '.'));
@@ -131,12 +163,11 @@ export function adfText(node, depth = 0) {
 
 const JQL = 'assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC';
 export async function jiraIssues({ site, email }, token, options = {}) {
-  const origin = originOf(site);
   const headers = { authorization: 'Basic ' + Buffer.from(email + ':' + token).toString('base64'), accept: 'application/json' };
   const query = '?jql=' + encodeURIComponent(JQL) + '&fields=summary,description,status,reporter,labels&maxResults=' + LIST;
   // Jira Cloud replaced /search with /search/jql; a server that has only the old one answers 404 or 410 to the new.
-  let result = await call(site + '/rest/api/3/search/jql' + query, { origin, headers, ...options });
-  if (result.gone) result = await call(site + '/rest/api/3/search' + query, { origin, headers, ...options });
+  let result = await call(site + '/rest/api/3/search/jql' + query, { headers, ...options });
+  if (result.gone) result = await call(site + '/rest/api/3/search' + query, { headers, ...options });
   if (result.gone) throw new HttpError(502, 'This site has no issue search at the usual address. Check that it is a Jira site.');
   const issues = result.data?.issues;
   if (!Array.isArray(issues)) throw new HttpError(502, 'Jira answered, but not with a list of issues.');

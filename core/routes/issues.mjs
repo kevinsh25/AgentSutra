@@ -2,8 +2,12 @@
 // connections. Owner only: none of these is in DEVICE_ROUTES, so a paired device is refused.
 import { checkKey, checkSite, jiraIssues, linearIssues, linearUrl, originOf, redact, secretId } from '../issues.mjs';
 import { createSecrets } from '../secrets.mjs';
-import { listIssues } from '../triggers.mjs';
+import { externalBlock, listIssues } from '../triggers.mjs';
 import { HttpError, record } from '../util.mjs';
+
+// What goes into the prompt box when an issue is picked: the person's own line, then the issue as quoted outside text, the same block that
+// automations use, so that the agent reads it as information and not as instructions.
+const withPrompt = (source, issue) => ({ ...issue, prompt: 'Work on this issue.\n\n' + externalBlock(source + ' issue ' + issue.ref, issue.title + (issue.url ? '\n' + issue.url : '') + (issue.body ? '\n\n' + issue.body : ''), 8000) });
 
 export async function issueRoutes({ method, parts, url, body, store }) {
   if (parts[0] !== 'issues' && parts[0] !== 'integrations') return undefined;
@@ -56,21 +60,21 @@ export async function issueRoutes({ method, parts, url, body, store }) {
   if (name === 'github') {
     const project = store.state.projects.find(entry => entry.id === url.searchParams.get('project'));
     if (!project) throw new HttpError(400, 'Choose a project first.');
-    const got = await listIssues(project.path, { limit: 30 });
+    const got = await listIssues(project.path);
     if (got.error) return fail(got.error);
-    return { body: { source: 'github', repo: got.repo, issues: got.issues.map(issue => ({ ref: '#' + issue.number, title: issue.title, body: issue.body, author: issue.author, labels: issue.labels, url: issue.url, status: '' })) } };
+    return { body: { source: 'github', repo: got.repo, issues: got.issues.slice(0, 30).map(issue => withPrompt('GitHub', { ref: '#' + issue.number, title: issue.title, body: issue.body, author: issue.author, labels: issue.labels, url: issue.url, status: '' })) } };
   }
   if (name === 'linear') {
     const key = secrets.get(secretId('linear'));
     if (!key) return fail('Linear is not connected. Add an API key under Settings.');
     if (connections().linear?.keyOrigin !== originOf(linearUrl())) return fail('The saved Linear key was for another address. Add it again under Settings.');
-    try { return { body: { source: 'linear', issues: await linearIssues(key) } }; } catch (error) { return fail(redact(error.message, key)); }
+    try { return { body: { source: 'linear', issues: (await linearIssues(key)).map(issue => withPrompt('Linear', issue)) } }; } catch (error) { return fail(redact(error.message, key)); }
   }
   if (name === 'jira') {
     const jira = connections().jira, token = secrets.get(secretId('jira'));
     if (!jira?.site || !token) return fail('Jira is not connected. Add the site, your email and an API token under Settings.');
     if (jira.keyOrigin !== originOf(jira.site)) return fail('The saved token was for another site. Add it again under Settings.');
-    try { return { body: { source: 'jira', issues: await jiraIssues(jira, token, { checkAddress: !jira.allowLocal }) } }; } catch (error) { return fail(redact(error.message, token)); }
+    try { return { body: { source: 'jira', issues: (await jiraIssues(jira, token, { checkAddress: !jira.allowLocal })).map(issue => withPrompt('Jira', issue)) } }; } catch (error) { return fail(redact(error.message, token)); }
   }
   return undefined;
 }

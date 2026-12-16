@@ -213,7 +213,7 @@ export function Composer({ placeholder, busy, onSend, onStop, children, autofocu
   const resize = () => { const el = ref.current; if (!el) return; el.style.height = 'auto'; el.style.height = Math.min(el.scrollHeight, 260) + 'px'; };
   useEffect(resize, [text]);
   useEffect(() => { if (autofocus) ref.current?.focus(); }, []);
-  useEffect(() => { if (fill) { setText(fill.text); ref.current?.focus(); } }, [fill]);   // text chosen elsewhere (an issue): the person reads and edits it before sending
+  useEffect(() => { if (fill) { setText(old => fill.append && old.trim() ? old.trimEnd() + '\n\n' + fill.text : fill.text); ref.current?.focus(); } }, [fill]);   // text chosen elsewhere (an issue): the person reads and edits it before sending
   const ready = (text.trim() || files.list.length) && !disabled && !files.busy;
   const submit = async () => {
     if (!ready) return;

@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { join } from 'node:path';
@@ -30,9 +31,11 @@ async function webhookRig(t, extra = {}, options = {}) {
   const made = await app.call('POST', 'automations', { name: 'Hook', prompt: 'Look at what changed.', projectId: project.id, provider: 'demo', mode: 'ask', isolate: false, trigger: { kind: 'webhook', ...extra.trigger }, ...extra.body });
   const post = (body = '{"a":1}', headers = {}, id = made.id) => fetch(app.base + '/hooks/' + id, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body });
   const signed = (body = '{"a":1}', header = 'x-hub-signature-256') => post(body, { [header]: sign(made.webhookSecret, body) });
+  // The AgentSutra form: HMAC of "<seconds>.<body>" and the seconds in X-AgentSutra-Timestamp.
+  const stamped = (body = '{"a":1}', seconds = Math.floor(Date.now() / 1000), secret = made.webhookSecret) => post(body, { 'x-agentsutra-timestamp': String(seconds), 'x-agentsutra-signature': sign(secret, seconds + '.' + body) });
   const sessions = async () => (await app.call('GET', 'state')).sessions.filter(meta => meta.automationId === made.id);
   const automation = async () => (await app.call('GET', 'state')).automations.find(entry => entry.id === made.id);
-  return { ...app, project, made, post, signed, sessions, automation, secret: made.webhookSecret };
+  return { ...app, project, made, post, signed, stamped, sessions, automation, secret: made.webhookSecret };
 }
 
 test('a webhook automation gets an address and a secret that is shown once and kept only in secrets.json', async t => {
@@ -65,7 +68,7 @@ test('a webhook with a good signature in either header form starts a session; a 
   const r = await webhookRig(t, { body: { skipIfRunning: false } });
   assert.equal((await r.signed('{"a":1}', 'x-hub-signature-256')).status, 202);
   await until(async () => (await r.sessions()).length === 1, 'the first session');
-  assert.equal((await r.signed('{"b":2}', 'x-agentsutra-signature')).status, 202);
+  assert.equal((await r.stamped('{"b":2}')).status, 202);
   await until(async () => (await r.sessions()).length === 2, 'the second session');
   assert.deepEqual((await r.automation()).history.map(entry => entry.why), ['webhook', 'webhook']);
 
@@ -274,7 +277,8 @@ test('issue trigger: the first poll marks what is open as seen and runs nothing;
   r.gh.scenario({ issues: [issue(1), issue(2)] });
   await r.poll();
   assert.equal(r.sessions.length, 0, 'existing issues are not new');
-  assert.deepEqual(r.automation.triggerState.seen, [1, 2]);
+  assert.deepEqual([...r.automation.triggerState.seen].sort(), [1, 2]);
+  assert.equal(r.automation.triggerState.mark, 2, 'the newest open issue is the mark');
   r.gh.scenario({ issues: [issue(3), issue(2), issue(1), issue(4, { labels: [{ name: 'docs' }] })] });
   await r.poll();
   assert.equal(r.sessions.length, 1, 'only #3: #4 has no wanted label');
@@ -292,9 +296,10 @@ test('issue trigger: the first poll marks what is open as seen and runs nothing;
   assert.equal(r.sessions.length, 2, 'label names match without regard to case, and a label added later counts');
   // Read-only, no shell, one repository named in full, JSON output.
   for (const call of r.gh.calls()) {
-    assert.deepEqual(call.slice(0, 5), ['issue', 'list', '--repo', 'github.com/acme/widget', '--state']);
-    assert.ok(call.includes('--json') && call.includes('open'));
-    assert.ok(!call.some(arg => /^(-X|--method|comment|close|edit|create|merge)$/.test(arg)));
+    assert.equal(call[0], 'api');
+    assert.match(call[1], /^repos\/acme\/widget\/issues\?state=open&per_page=100&sort=created&direction=desc&page=\d+$/);
+    assert.deepEqual(call.slice(2), ['--hostname', 'github.com']);
+    assert.ok(!call.some(arg => /^(-X|--method|-f|-F|--field|--input|comment|close|edit|create|merge)$/.test(arg)));
   }
 });
 
@@ -339,7 +344,7 @@ test('issue trigger: a run held back by a guard is tried again, and the guards s
   r.clock.time += 24 * 60 * MIN;   // the next day
   await r.poll(0);
   assert.equal(r.sessions.length, 2);
-  assert.deepEqual(r.automation.triggerState.seen, [1, 2]);
+  assert.deepEqual([...r.automation.triggerState.seen].sort(), [1, 2]);
 });
 
 test('issue trigger: the handled list is bounded, and problems with gh are shown, not thrown', async t => {
@@ -420,4 +425,254 @@ test('manual runs, pausing and removing work for every kind, and the automation 
   assert.equal(r.automation.triggerState, undefined, 'resumed: what is open then is not new');
   r.scheduler.remove(r.automation.id);
   assert.equal(r.state.automations.length, 0);
+});
+
+// ---- replays, oversized and slow bodies, the default daily cap, and loops ------------------------------------------
+
+test('a GitHub delivery id that was seen is answered and ignored; a new one runs', async t => {
+  const r = await webhookRig(t, { body: { skipIfRunning: false } });
+  const delivery = id => ({ 'x-github-delivery': id, 'x-hub-signature-256': sign(r.secret, '{"a":1}') });
+  assert.equal((await r.post('{"a":1}', delivery('d-1'))).status, 202);
+  await until(async () => (await r.sessions()).length === 1, 'the first session');
+  assert.equal((await r.post('{"a":1}', delivery('d-1'))).status, 202, 'a repeat is acknowledged');
+  assert.equal((await r.post('{"a":1}', delivery('d-2'))).status, 202);
+  await until(async () => (await r.sessions()).length === 2, 'the second session');
+  await sleep(150);
+  assert.equal((await r.sessions()).length, 2, 'the repeat started nothing');
+  // A wrong signature never reaches the memory, so it cannot use up an id.
+  assert.equal((await r.post('{"a":1}', { 'x-github-delivery': 'd-3', 'x-hub-signature-256': sign('wrong', '{"a":1}') })).status, 401);
+  assert.equal((await r.post('{"a":1}', delivery('d-3'))).status, 202);
+  await until(async () => (await r.sessions()).length === 3, 'a session for d-3');
+});
+
+test('the AgentSutra signature covers a timestamp: old, missing, altered and repeated calls do not run', async t => {
+  const r = await webhookRig(t, { body: { skipIfRunning: false } });
+  const now = Math.floor(Date.now() / 1000);
+  assert.equal((await r.stamped('{"a":1}', now)).status, 202);
+  await until(async () => (await r.sessions()).length === 1, 'a session');
+  assert.equal((await r.stamped('{"a":1}', now)).status, 202, 'the same call again is acknowledged');
+  assert.equal((await r.stamped('{"a":1}', now - 10 * 60)).status, 401, 'ten minutes old');
+  assert.equal((await r.stamped('{"a":1}', now + 10 * 60)).status, 401, 'ten minutes ahead');
+  assert.equal((await r.post('{"a":1}', { 'x-agentsutra-signature': sign(r.secret, '{"a":1}') })).status, 401, 'the old form, of the body alone');
+  assert.equal((await r.post('{"a":1}', { 'x-agentsutra-timestamp': String(now), 'x-agentsutra-signature': sign(r.secret, '{"a":1}') })).status, 401, 'a timestamp that is not signed');
+  assert.equal((await r.post('{"a":1}', { 'x-agentsutra-timestamp': String(now + 1), 'x-agentsutra-signature': sign(r.secret, now + '.{"a":1}') })).status, 401, 'a timestamp changed after signing');
+  assert.equal((await r.stamped('{"a":1}', now + 1)).status, 202, 'a new timestamp is a new call');
+  await until(async () => (await r.sessions()).length === 2, 'a second session');
+  await sleep(150);
+  assert.equal((await r.sessions()).length, 2);
+});
+
+test('what was seen survives a restart of the hooks, and an automation that is gone is forgotten', async t => {
+  const root = tempDir(t, 'sutra-replay-');
+  const alive = new Set(['a1']), starts = [];
+  const scheduler = { hookTarget: id => alive.has(id) ? { tunnel: false } : null, hookTunnelOpen: () => false, receive: async id => { starts.push(id); } };
+  const { createHooks } = await import('../core/hooks.mjs');
+  const { createSecrets } = await import('../core/secrets.mjs');
+  createSecrets(root).set('hook-a1', 'whsec_x');
+  const serve = async () => {
+    const hooks = createHooks({ scheduler, root });
+    const server = (await import('node:http')).createServer((request, response) => hooks.handle(request, response, 'a1', { remote: false }));
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    cleanup(t, () => new Promise(resolve => { server.closeAllConnections?.(); server.close(resolve); }));
+    return 'http://127.0.0.1:' + server.address().port;
+  };
+  const send = (base, id) => fetch(base, { method: 'POST', headers: { 'content-type': 'application/json', 'x-github-delivery': id, 'x-hub-signature-256': sign('whsec_x', '{}') }, body: '{}' });
+  let base = await serve();
+  assert.equal((await send(base, 'one')).status, 202);
+  base = await serve();   // a new instance reads the same folder
+  assert.equal((await send(base, 'one')).status, 202);
+  assert.equal((await send(base, 'two')).status, 202);
+  await until(() => starts.length >= 2, 'two starts');
+  await sleep(100);
+  assert.equal(starts.length, 2, 'the id seen before the restart started nothing');
+  const file = JSON.parse(readFileSync(join(root, 'hook-replays.json'), 'utf8'));
+  assert.deepEqual(file.a1.d, ['one', 'two']);
+  assert.ok(!JSON.stringify(file).includes('whsec_x'), 'no secret in the file');
+  alive.clear();
+  base = await serve();
+  assert.equal((await send(base, 'three')).status, 401);   // gone: nothing is remembered for it any more (it is dropped at the next write)
+});
+
+test('the daily cap: 24 for a new webhook, issue or checks automation that leaves it empty; a schedule and saved automations keep what they have', async t => {
+  const r = await webhookRig(t);
+  assert.equal(r.made.maxPerDay, 24);
+  const base = { name: 'X', prompt: 'x', projectId: r.project.id, provider: 'demo' };
+  assert.equal((await r.call('POST', 'automations', { ...base, trigger: { kind: 'webhook' }, maxPerDay: '' })).maxPerDay, 24, 'empty at creation');
+  assert.equal((await r.call('POST', 'automations', { ...base, trigger: { kind: 'webhook' }, maxPerDay: 5 })).maxPerDay, 5, 'a number the person chose stays');
+  assert.equal((await r.call('POST', 'automations', { ...base, trigger: { kind: 'github-issue', labels: ['agent'] } })).maxPerDay, 24);
+  assert.equal((await r.call('POST', 'automations', { ...base, trigger: { kind: 'github-checks' } })).maxPerDay, 24);
+  assert.equal((await r.call('POST', 'automations', { ...base, schedule: { type: 'interval', minutes: 30 } })).maxPerDay, null, 'a schedule has no default');
+  // An automation saved without a cap keeps none, and emptying the field when editing means no limit.
+  const old = r.app.store.state.automations.find(entry => entry.id === r.made.id);
+  old.maxPerDay = null;
+  assert.equal((await r.call('PATCH', 'automations/' + r.made.id, { name: 'Renamed' })).maxPerDay, null);
+  assert.equal((await r.call('PATCH', 'automations/' + r.made.id, { maxPerDay: 7 })).maxPerDay, 7);
+});
+
+// A raw client, to see how much of a body the server takes before it answers.
+function rawPost(port, path, { headers = {}, host = '127.0.0.1:' + port, chunks = 0, chunkBytes = 65536, declare, gapMs = 0 } = {}) {
+  return new Promise((resolve, reject) => {
+    const started = Date.now();
+    const req = request({ host: '127.0.0.1', port, path, method: 'POST', headers: { host, 'content-type': 'application/json', ...(declare !== undefined ? { 'content-length': declare } : { 'transfer-encoding': 'chunked' }), ...headers } });
+    let sent = 0, status = null, closed = false;
+    req.on('response', response => { status = response.statusCode; response.resume(); });
+    const done = () => { if (!closed) { closed = true; resolve({ status, sent, ms: Date.now() - started }); } };
+    req.on('error', done); req.on('close', done);
+    req.on('socket', socket => socket.on('close', done));
+    req.flushHeaders();
+    const chunk = Buffer.alloc(chunkBytes, 120);
+    let n = 0;
+    const next = () => {
+      if (closed || req.destroyed) return;
+      if (chunks && n >= chunks) return;   // a stall: stop sending, leave the request open
+      if (declare !== undefined && !chunks) return;
+      n++;
+      const ok = req.write(chunk, () => { sent += chunkBytes; });
+      if (gapMs) setTimeout(next, gapMs); else if (ok) setImmediate(next); else req.once('drain', next);
+    };
+    next();
+    setTimeout(() => { if (!closed) { req.destroy(); done(); } }, 8000).unref();
+    void reject;
+  });
+}
+
+test('a body past the limit is answered 413 and not read on: a chunked upload and a declared length', async t => {
+  const r = await webhookRig(t);
+  const port = new URL(r.base).port;
+  const chunked = await rawPost(port, '/hooks/' + r.made.id, { chunks: 100000 });   // would be 6 GB
+  assert.equal(chunked.status, 413);
+  assert.ok(chunked.sent < 8 * 1024 * 1024, 'the server stopped taking the body (' + chunked.sent + ' bytes went out)');
+  assert.ok(chunked.ms < 5000);
+  const declared = await rawPost(port, '/hooks/' + r.made.id, { declare: 500 * 1024 * 1024 });   // announced, never sent
+  assert.equal(declared.status, 413);
+  assert.ok(declared.ms < 2000, 'answered from the header alone');
+  // The app still answers afterwards.
+  assert.equal((await r.signed('{"ok":1}')).status, 202);
+});
+
+test('a body that arrives too slowly is cut off', async t => {
+  const root = tempDir(t, 'sutra-slow-');
+  const { createHooks } = await import('../core/hooks.mjs');
+  const scheduler = { hookTarget: () => ({ tunnel: false }), hookTunnelOpen: () => false, receive: async () => {} };
+  const hooks = createHooks({ scheduler, root, readMs: 300 });
+  const server = (await import('node:http')).createServer((request, response) => hooks.handle(request, response, 'a1', { remote: false }));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  cleanup(t, () => new Promise(resolve => { server.closeAllConnections?.(); server.close(resolve); }));
+  const slow = await rawPost(server.address().port, '/hooks/a1', { chunks: 1, chunkBytes: 10 });   // ten bytes, then nothing
+  assert.equal(slow.status, 408);
+  assert.ok(slow.ms < 3000);
+});
+
+test('through the tunnel, nothing is read and the answer is 401 when no webhook allows the tunnel, and for an automation that does not', async t => {
+  const PUBLIC = 'sutra.example.ts.net';
+  const app = await startServer({ port: 0, home: tempDir(t, 'sutra-home-'), demo: true, remote: { publicHost: PUBLIC } });
+  cleanup(t, () => app.close());
+  const owner = { host: '127.0.0.1:' + app.port, cookie: 'agentsutra_session=' + app.token };
+  const post = (path, body) => new Promise((resolve, reject) => {
+    const req = request({ host: '127.0.0.1', port: app.port, path, method: 'POST', headers: { host: owner.host, cookie: owner.cookie, origin: 'http://' + owner.host, 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } },
+      response => { const chunks = []; response.on('data', c => chunks.push(c)); response.on('end', () => resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')))); });
+    req.on('error', reject); req.end(body);
+  });
+  const project = await post('/api/projects', JSON.stringify({ path: tempRepo(t) }));
+  const made = await post('/api/automations', JSON.stringify({ name: 'Hook', prompt: 'x', projectId: project.id, provider: 'demo', trigger: { kind: 'webhook' } }));
+  const viaTunnel = id => rawPost(app.tunnelPort, '/hooks/' + id, { host: PUBLIC, declare: 200 * 1024 * 1024, headers: { 'x-hub-signature-256': sign(made.webhookSecret, '{}') } });
+  const none = await viaTunnel(made.id);
+  assert.equal(none.status, 401, 'no automation allows the tunnel');
+  assert.ok(none.ms < 2000, 'answered without waiting for the 200 MB that were announced');
+  const unknown = await viaTunnel('a_000000000000');
+  assert.equal(unknown.status, 401);
+  assert.equal((await rawPost(app.tunnelPort, '/hooks/' + made.id, { host: PUBLIC, chunks: 100000 })).status, 401, 'a chunked upload is not read either');
+  // With one automation on the tunnel, another that is not is still refused before its body is read.
+  const open = await post('/api/automations', JSON.stringify({ name: 'Open', prompt: 'x', projectId: project.id, provider: 'demo', trigger: { kind: 'webhook', tunnel: true } }));
+  const closed = await viaTunnel(made.id);
+  assert.equal(closed.status, 401);
+  assert.ok(closed.ms < 2000);
+  const allowed = await rawPost(app.tunnelPort, '/hooks/' + open.id, { host: PUBLIC, chunks: 100000 });
+  assert.equal(allowed.status, 413, 'an automation that allows the tunnel reads, up to the limit');
+});
+
+test('issue trigger: only issues newer than the newest one open at the start can run, and a long list is read page by page', async t => {
+  const r = await pollRig(t, { kind: 'github-issue', labels: ['agent'] });
+  const range = (from, to, extra = () => ({})) => Array.from({ length: to - from + 1 }, (_, i) => issue(from + i, { labels: [], ...extra(from + i) }));
+  const old = issue(3);   // labelled, and older than most of what is open when the automation is made
+  const withOld = list => list.map(entry => entry.number === 3 ? old : entry);
+  r.gh.scenario({ issues: withOld(range(1, 120)) });
+  await r.poll();
+  assert.equal(r.automation.triggerState.mark, 120, 'the highest number open at the start');
+  assert.equal(r.sessions.length, 0);
+  // The newer issues are closed. The old labelled one is now in view, and it is not new.
+  r.gh.scenario({ issues: withOld(range(1, 60)) });
+  await r.poll();
+  assert.equal(r.sessions.length, 0, 'an older issue never starts a run');
+  // 240 new issues, none labelled but the oldest of them: it is 3 pages down, and found.
+  r.gh.scenario({ issues: [...withOld(range(1, 120)), ...range(121, 360, n => n === 121 ? { labels: [{ name: 'agent' }] } : {})] });
+  const before = r.gh.calls().length;
+  await r.poll();
+  assert.equal(r.sessions.length, 1);
+  assert.equal(r.automation.history[0].label, '#121');
+  const asked = r.gh.calls().slice(before).map(call => call[1].match(/&page=(\d+)/)[1]);
+  assert.deepEqual(asked, ['1', '2', '3'], 'it stops at the page that reaches what was seen');
+});
+
+test('issue trigger: the number of pages is capped, and the cap is reported', async t => {
+  const r = await pollRig(t, { kind: 'github-issue', labels: ['agent'] });
+  const warnings = [];
+  const warn = console.warn; console.warn = message => warnings.push(String(message)); cleanup(t, () => { console.warn = warn; });
+  r.gh.scenario({ issues: [issue(1, { labels: [] })] });
+  await r.poll();
+  r.gh.scenario({ issues: Array.from({ length: 800 }, (_, i) => issue(i + 2, { labels: [] })) });
+  const before = r.gh.calls().length;
+  await r.poll();
+  assert.equal(r.gh.calls().length - before, 5, 'five pages and no more');
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /5 pages/);
+});
+
+test('issue trigger: the issue list is read through the REST list, and pull requests in it are not issues', async t => {
+  const r = await pollRig(t, { kind: 'github-issue', labels: ['agent'] });
+  r.gh.scenario({ issues: [] });
+  await r.poll();
+  r.gh.scenario({ issues: [issue(5), issue(6, { pullRequest: true })] });
+  await r.poll();
+  assert.equal(r.sessions.length, 1);
+  assert.equal(r.automation.history[0].label, '#5');
+  assert.equal(r.automation.triggerState.error, undefined);
+  // The stand-in refuses a field that real gh does not have, as real gh does.
+  const { gh } = await import('../core/pull.mjs');
+  const refused = await gh(['issue', 'list', '--json', 'number,authorAssociation'], r.repo);
+  assert.notEqual(refused.code, 0);
+  assert.match(refused.stderr, /Unknown JSON field/);
+});
+
+test('checks trigger: a commit that this automation\'s own session produced does not start another run', async t => {
+  const r = await pollRig(t, { kind: 'github-checks', branch: 'main' });
+  const sha = () => execFileSync('git', ['rev-parse', 'HEAD'], { cwd: r.repo, encoding: 'utf8' }).trim();
+  const D = 'd'.repeat(40), E = 'e'.repeat(40);
+  r.gh.scenario({ checks: [run('build', 'success', A)] });
+  await r.poll();
+  r.gh.scenario({ checks: [run('build', 'failure', B)] });
+  await r.poll();
+  assert.equal(r.sessions.length, 1, 'the first failure starts a run');
+  // While it works it pushes, and the push fails: the run has not finished, so nothing starts and nothing is marked handled.
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '--allow-empty', '-m', 'fix'], { cwd: r.repo });
+  const pushed = sha();
+  r.gh.scenario({ checks: [run('build', 'failure', pushed)] });
+  await r.poll();
+  assert.equal(r.sessions.length, 1, 'the previous run has not finished');
+  assert.ok(!r.automation.triggerState.seen.includes(pushed));
+  // It finishes. Its head is the commit that failed, so that commit is not news.
+  r.sessions[0].status = 'idle';
+  await r.poll();
+  assert.equal(r.sessions.length, 1, 'a commit that the run itself produced');
+  assert.ok(r.automation.triggerState.seen.includes(pushed));
+  // Somebody else's failing commit still starts a run.
+  r.gh.scenario({ checks: [run('build', 'failure', E)] });
+  await r.poll();
+  assert.equal(r.sessions.length, 2);
+  void D;
+});
+
+test('checks trigger: the daily cap applies by default', async t => {
+  const r = await pollRig(t, { kind: 'github-checks', branch: 'main' });
+  assert.equal(r.automation.maxPerDay, 24);
 });
