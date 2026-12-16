@@ -1,4 +1,4 @@
-import { forCodex } from '../mcp.mjs';
+import { forCodex, serverEnv } from '../mcp.mjs';
 import { agentEnv, spawnJsonLines } from '../proc.mjs';
 import { redact } from '../secrets.mjs';
 import { openCodexAppServer } from './codex-app.mjs';
@@ -103,7 +103,7 @@ export function openCodexExec(ctx, definition) {
       return new Promise((resolve, reject) => {
         let failure = null, completed = false;
         proc = spawnJsonLines(definition.command, args, {
-          cwd: ctx.cwd, env: launch ? launch.env : agentEnv(),
+          cwd: ctx.cwd, env: launch ? launch.env : agentEnv(serverEnv(ctx.mcpServers)),
           onMessage(event) {
             if (event.type === 'thread.started') emit.providerSession(event.thread_id);
             else if (event.type?.startsWith('item.')) item('t' + turn + ':', event);

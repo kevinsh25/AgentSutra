@@ -27,6 +27,8 @@ import { issueRoutes } from './routes/issues.mjs';
 import { createRemote, deviceDecision, eventForDevice } from './remote.mjs';
 import { sessionRoutes } from './routes/sessions.mjs';
 import { reviewRoutes } from './routes/review.mjs';
+import { teamRoutes } from './routes/teams.mjs';
+import { createTeams } from './team.mjs';
 import { createScheduler } from './scheduler.mjs';
 import { EXIT_IN_USE, removeInstance, takeLock, writeInstance } from './service.mjs';
 import { createStore } from './store.mjs';
@@ -59,6 +61,7 @@ async function run({ port = 4517, host = '127.0.0.1', demo = false, token = rand
   hub.terminals.addSecret(token);   // the launch token is never given to a terminal's shell
   const scheduler = createScheduler({ store, hub });
   const hooks = createHooks({ scheduler, root: store.root });
+  const teams = createTeams({ store, hub, providers, address: () => 'http://' + (host === '::1' ? '[::1]' : '127.0.0.1') + ':' + server.address().port });
   const streams = new Set();
   const deviceStreams = new Set();   // these get only what core/remote.mjs lets a device see
 
@@ -198,8 +201,8 @@ async function run({ port = 4517, host = '127.0.0.1', demo = false, token = rand
     const shown = reply => !device || !record(reply) ? reply : reply.worktree ? remote.sessionForDevice(reply) : record(reply.session) ? { ...reply, session: remote.sessionForDevice(reply.session) } : reply;
 
     // Feature areas keep their routes in their own modules.
-    for (const handle of [automationRoutes, issueRoutes, dashboardRoutes, modelRoutes, keysRoutes, compareRoutes, commandsRoutes, checkpointRoutes, filesRoutes, terminalRoutes, sessionRoutes, reviewRoutes, remoteRoutes]) {
-      const answer = await handle({ route, method, parts, id, sub, body, url, store, hub, providers, scheduler, remote, device, request, response });
+    for (const handle of [automationRoutes, issueRoutes, dashboardRoutes, modelRoutes, keysRoutes, compareRoutes, commandsRoutes, checkpointRoutes, filesRoutes, terminalRoutes, sessionRoutes, reviewRoutes, remoteRoutes, teamRoutes]) {
+      const answer = await handle({ route, method, parts, id, sub, body, url, store, hub, providers, scheduler, remote, device, request, response, teams });
       if (answer?.stream) return;   // the route wrote the reply itself
       if (answer?.bytes) {   // a file download
         response.writeHead(answer.status || 200, { ...answer.headers, 'cache-control': 'no-store', 'content-length': answer.bytes.length });
@@ -288,6 +291,8 @@ async function run({ port = 4517, host = '127.0.0.1', demo = false, token = rand
       } else if (!localHost(request, actualPort)) throw new HttpError(403, 'Open AgentSutra with the address it printed at startup.');
       // The one route without the token cookie and the Origin check. The Host check above has run; the signature check is in hooks.mjs.
       if (hook) return await hooks.handle(request, response, /^\/hooks\/([^/]{1,64})\/?$/.exec(url.pathname)?.[1] ?? '', { remote: !owner });
+      // A team lead's tools carry their own capability and reach only these routes; see core/team.mjs.
+      if (url.pathname.startsWith('/api/team-mcp/')) return await teams.serve(request, response, url, { owner: owner && !device, port: actualPort, readBody });
 
       // The launch link carries the token once; it becomes a cookie and leaves the address bar.
       if (url.pathname === '/' && url.searchParams.has('token')) {

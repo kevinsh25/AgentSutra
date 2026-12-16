@@ -33,6 +33,7 @@ const COMMAND_WAIT = 'Wait for the command to finish, or stop it first.';
 export function createHub({ store, providers, commandLimitMs, followMs, checkpointLimits }) {
   const listeners = new Set();
   const sessions = new Map();   // id -> runtime
+  let teamServer = () => null;  // the team tools for a team's lead, see core/team.mjs
   const creating = new Set();   // worktree folders being made right now, before their session exists
   const broadcast = event => { for (const listener of listeners) { try { listener(event); } catch { /* a closed tab */ } } };
 
@@ -194,6 +195,9 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
   // ---- turns --------------------------------------------------------------
   function context(session) {
     const meta = session.meta;
+    const mcpServers = store.state.settings.shareMcp ? enabledServers(store.manifestPath) : new Map();
+    const team = teamServer(meta);
+    if (team) mcpServers.set(team.name, team);
     return {
       session: meta,
       cwd: meta.cwd,
@@ -202,7 +206,7 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
       settings: store.state.settings,
       dataDir: store.sessionDir(meta.id),
       home: store.root,
-      mcpServers: store.state.settings.shareMcp ? enabledServers(store.manifestPath) : new Map(),
+      mcpServers,
       emit: emitter(session),
       requestPermission: (request, tag) => requestPermission(session, request, tag),
       cancelPermission(toolId, tag) {
@@ -595,43 +599,58 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     if (prompt !== undefined && typeof prompt !== 'string') throw new HttpError(400, 'The prompt must be text.');
     const message = PREAMBLE + '\n\n' + (prompt && prompt.trim() ? prompt.trim() : REVIEW);
     if (message.length > 400000) throw new HttpError(413, 'That message is too long.');
-    const target = project(meta.projectId);
-    if (!isDirectory(target.path)) throw new HttpError(409, 'The project folder is missing.');
+    if (!isDirectory(project(meta.projectId).path)) throw new HttpError(409, 'The project folder is missing.');
     const { bytes } = await snapshotPatch(tree.path, tree.base);
     if (!bytes.length) throw new HttpError(409, 'This session has no changes to hand over yet.');
     publishing(source);
     if (source.busy) throw new HttpError(409, 'Wait for the agent to finish, or stop it first.');
 
-    const newSessionId = newId('s_');
-    const path = join(store.worktreesDir, meta.projectId, newSessionId);
-    const branch = 'sutra/' + slug(meta.title) + '-' + newSessionId.slice(-5);
-    mkdirSync(join(store.worktreesDir, meta.projectId), { recursive: true });
+    const groupId = meta.groupId || newId('g_');
+    let created;
+    try {
+      created = await branchSession({ projectId: meta.projectId, tree, title: meta.title, provider, model, mode: mode || meta.mode, patches: [bytes], extra: { groupId, parentId: meta.id } });
+    } catch (error) {
+      throw error instanceof HttpError ? error : new HttpError(409, 'The changes could not be applied to a fresh copy, so nothing was created: ' + error.message);
+    }
+    if (!meta.groupId) touch(source, { groupId });
+    send(created.id, message);
+    return created;
+  }
+
+  // A new session in a fresh worktree of `tree.repo` at `tree.base`, with `patches` applied in order as uncommitted work.
+  // Used by hand-offs and by team workers (core/team.mjs). If a patch does not apply, nothing is left behind and the
+  // error carries `patchIndex`, the position of the patch that failed.
+  async function branchSession({ projectId, tree, title, provider, model, mode, patches = [], extra = {} }) {
+    const target = project(projectId);
+    if (!isDirectory(target.path)) throw new HttpError(409, 'The project folder is missing.');
+    const id = newId('s_');
+    const path = join(store.worktreesDir, projectId, id);
+    const branch = 'sutra/' + slug(title) + '-' + id.slice(-5);
+    mkdirSync(join(store.worktreesDir, projectId), { recursive: true });
     creating.add(path);   // so a cleanup does not take the half-built folder for a leftover
     try {
       await git.addWorktree(tree.repo, path, branch, tree.base);
-      await applyPatch(path, bytes);
+      for (const [index, bytes] of patches.entries()) {
+        try { await applyPatch(path, bytes); } catch (error) { throw Object.assign(error, { patchIndex: index }); }
+      }
     } catch (error) {
       // Leave nothing half-made: no folder, no branch, and the folder is no longer "being created".
       await git.removeWorktree(tree.repo, path, branch).catch(() => {});
       creating.delete(path);
-      throw error instanceof HttpError ? error : new HttpError(409, 'The changes could not be applied to a fresh copy, so nothing was created: ' + error.message);
+      throw error;
     }
-
-    const groupId = meta.groupId || newId('g_');
     const created = {
-      id: newSessionId, projectId: meta.projectId, title: meta.title, titled: true, provider, model: (model || '').trim().slice(0, 120),
-      mode: mode || meta.mode, status: 'idle', cwd: join(path, within(tree.repo, target.path)), groupId, parentId: meta.id,
+      id, projectId, title, titled: true, provider, model: (model || '').trim().slice(0, 120),
+      mode, status: 'idle', cwd: join(path, within(tree.repo, target.path)), ...extra,
       createdAt: now(), updatedAt: now(), usage: { inputTokens: 0, outputTokens: 0, costUsd: 0, turns: 0 },
       worktree: { path, branch, base: tree.base, baseBranch: tree.baseBranch, repo: tree.repo }
     };
     const session = runtime(created);
     session.items = [];
-    sessions.set(newSessionId, session);
+    sessions.set(id, session);
     creating.delete(path);
     store.saveMeta(created);
-    if (!meta.groupId) touch(source, { groupId });
     broadcast({ type: 'session', session: created });
-    send(newSessionId, message);
     return created;
   }
 
@@ -663,7 +682,8 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     send, interrupt,
     answer(id, permissionId, decision) { settlePermission(get(id), permissionId, decision); },
     diff: sessionDiff, gitAction,
-    pick, handoff, patch, brief,
+    pick, handoff, patch, brief, branchSession,
+    setTeamServer(fn) { teamServer = fn; },
     startCheck, stopCheck, checkOutput: id => { const session = get(id); return { check: session.meta.check || null, output: checks.output(session) }; },
     // Settles once every agent has gone.
     shutdown() {

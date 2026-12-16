@@ -1,4 +1,4 @@
-import { forClaude } from '../mcp.mjs';
+import { forClaude, serverEnv } from '../mcp.mjs';
 import { agentEnv, spawnJsonLines } from '../proc.mjs';
 import { clip, newId, shortPath } from '../util.mjs';
 import { redact } from '../secrets.mjs';
@@ -62,7 +62,7 @@ export function openClaude(ctx, definition) {
     if (ctx.session.providerSessionId) args.push('--resume', ctx.session.providerSessionId);
     if (ctx.mcpServers.size) args.push('--mcp-config', JSON.stringify(forClaude(ctx.mcpServers)));
     proc = spawnJsonLines(definition.command, args, {
-      cwd, env: launch ? launch.env : agentEnv(), keyPipe: launch?.keyPipe, onMessage: receive,
+      cwd, env: launch ? launch.env : agentEnv(serverEnv(ctx.mcpServers)), keyPipe: launch?.keyPipe, onMessage: receive,
       onClose({ code, error, stderr }) {
         proc = null;
         const pending = turn;

@@ -4,6 +4,7 @@ import { Composer } from '/transcript.mjs';
 import { CheckSettings } from '/views/candidate.mjs';
 import { IssuePicker } from '/views/issues.mjs';
 import { Button, FolderPicker, Icon, ModeSelect, ProviderMark } from '/ui.mjs';
+import { TeamSetup } from '/views/team.mjs';
 
 const remembered = key => { try { return JSON.parse(localStorage.getItem('sutra.' + key)); } catch { return null; } };
 const remember = (key, value) => { try { localStorage.setItem('sutra.' + key, JSON.stringify(value)); } catch { /* private mode */ } };
@@ -23,6 +24,7 @@ export function NewSession() {
   const [checking, setChecking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [fill, setFill] = useState(null);
+  const [team, setTeam] = useState(() => remembered('team') === true);   // a lead agent that starts and directs workers, see views/team.mjs
 
   const project = projects.find(entry => entry.id === projectId) || projects[0];
   const agents = picked.filter(id => available.some(provider => provider.id === id));
@@ -67,6 +69,10 @@ export function NewSession() {
     <div class="new-inner">
       <h1>What should we build?</h1>
       <p class="lede">Give one agent a task, or pick several and compare their work side by side. Each agent can run in its own Git worktree, so nothing touches your checkout until you merge.</p>
+      <div class="mode-switch" role="group" aria-label="Kind of run">
+        <button aria-pressed=${!team} onClick=${() => { setTeam(false); remember('team', false); }}><${Icon} name="columns" size=${14} /> Single or compare</button>
+        <button aria-pressed=${team} onClick=${() => { setTeam(true); remember('team', true); }}><${Icon} name="branch" size=${14} /> Team</button>
+      </div>
 
       <div class="field-row">
         <span class="field-label">Project</span>
@@ -78,7 +84,7 @@ export function NewSession() {
         ${project && html`<${Button} icon="shield" onClick=${() => setChecking(true)} title="Set a program that runs in each session's folder to check its work">${project.check ? 'Check…' : 'Set a check…'}<//>`}
       </div>
 
-      <div class="field-row top">
+      ${team ? html`<${TeamSetup} project=${project} onNeedProject=${() => setPicker(true)} />` : html`<div class="field-row top">
         <span class="field-label">Agents</span>
         <div class="agents">
           ${providers.map(provider => html`<button key=${provider.id} class=${'agent-chip' + (chosen.includes(provider.id) ? ' on' : '')}
@@ -107,7 +113,7 @@ export function NewSession() {
       <//>
       ${dirty > 0 && (several || (isolate && canIsolate)) && html`<p class="hint">${project.name} has ${dirty} uncommitted ${dirty === 1 ? 'change' : 'changes'}. A worktree starts from the last commit, so the agent will not see ${dirty === 1 ? 'it' : 'them'}. Commit first${several ? '' : ', or turn Worktree off to work in the folder directly'}.</p>`}
       ${single?.id === 'codex' && html`<p class="hint">Codex runs in its own sandbox here and cannot ask for approval, so “Ask first” and “Auto-edit” both mean it may write inside the workspace only.</p>`}
-      ${mode === 'full' && html`<p class="hint warn"><${Icon} name="alert" size=${13} /> Full access lets the agent edit files and run any command without asking.</p>`}
+      ${mode === 'full' && html`<p class="hint warn"><${Icon} name="alert" size=${13} /> Full access lets the agent edit files and run any command without asking.</p>`}`}
     </div>
     ${checking && project && html`<${CheckSettings} project=${project} onClose=${() => setChecking(false)} />`}
     ${picker && html`<${FolderPicker} start=${project?.path || home} onPick=${addProject} onClose=${() => setPicker(false)} />`}

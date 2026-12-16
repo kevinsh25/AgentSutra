@@ -6,8 +6,10 @@ import { VERSION } from './util.mjs';
 export async function connectMcp(server, { timeout = 15000 } = {}) {
   let nextId = 0, closed = false;
   const waiting = new Map();
+  const opened = options(server);
+  if (server.env) Object.assign(opened.env, server.env);   // the app's own servers, see serverEnv in core/mcp.mjs
   const proc = spawnJsonLines(server.command, server.args, {
-    ...options(server),
+    ...opened,
     onMessage(message) {
       if (message.method !== undefined) {
         if (message.id !== undefined) proc.write({ jsonrpc: '2.0', id: message.id, error: { code: -32601, message: 'No client handlers' } });
