@@ -23,6 +23,7 @@ const NEW_FOLDER_GRACE = 120000;   // a folder this young may still be filling u
 export function bucketOf(meta, work) {
   if (meta.status === 'running') return 'working';
   if (meta.status === 'waiting') return 'needs-you';
+  if (setupUnsettled(meta) && !meta.closed) return 'needs-you';   // setup still needs the person's answer, also after Stop or a restart
   const tree = liveTree(meta);
   if (tree && work && (work.dirty > 0 || work.ahead > 0)) return 'review';   // merged ones too: work done after the merge is still unsaved
   if (meta.status === 'error') return 'failed';
@@ -137,7 +138,7 @@ export function createDashboard({ store, hub }) {
 
   function pendingRequest(meta) {
     // A setup that did not finish waits for the person before anything is sent to the agent.
-    if (setupUnsettled(meta)) return { id: 'setup', title: 'Setup did not finish. Run it again or continue without it.', kind: 'setup' };
+    if (setupUnsettled(meta)) return { id: 'setup', title: meta.setup.status === 'held' ? 'Setup did not run: this worktree contains changes made by another agent. Run it or continue without it.' : 'Setup did not finish. Run it again or continue without it.', kind: 'setup' };
     try {
       const { items } = hub.session(meta.id);
       const item = [...items].reverse().find(entry => entry.type === 'permission' && entry.status === 'pending');

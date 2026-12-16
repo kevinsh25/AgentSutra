@@ -4,7 +4,9 @@ import { createActions, parseActions } from './actions.mjs';
 import { resolveAttachments } from './attachments.mjs';
 import { createCheckpoints } from './checkpoints.mjs';
 import { createChecks, parseCheck } from './checks.mjs';
-import { createCommands } from './commands.mjs';
+import { createCommands, plain } from './commands.mjs';
+import { savedKeys } from './export.mjs';
+import { cleanEnv } from './proc.mjs';
 import { createSandbox, parseSandbox } from './sandbox.mjs';
 import { createComments } from './comments.mjs';
 import { createFiles } from './files.mjs';
@@ -34,6 +36,7 @@ function within(root, path) {
 
 const COMMAND_WAIT = 'Wait for the command to finish, or stop it first.';
 const ACTION_WAIT = 'Wait for the action to finish, or stop it first.';
+const HELD = 'this worktree contains changes made by another agent; setup would run them.';
 
 export function createHub({ store, providers, commandLimitMs, followMs, checkpointLimits }) {
   const listeners = new Set();
@@ -57,7 +60,13 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
       store.saveMeta(meta);
     }
     if (actionsStopped(meta)) store.saveMeta(meta);   // and its actions: they are not started again by themselves
-    sessions.set(meta.id, runtime(meta));
+    const session = runtime(meta);
+    sessions.set(meta.id, session);
+    // A message held for a setup that still needs the person's answer is kept across a restart, with the session waiting as before.
+    if (setupUnsettled(meta) && !meta.closed) {
+      load(session);
+      if (session.queue.length) { session.busy = session.preparing = true; meta.status = 'waiting'; meta.pending = 1; meta.note = undefined; store.saveMeta(meta); }
+    }
   }
   git.adoptAll(store.state.projects, [...sessions.values()].map(s => s.meta), () => store.save());   // which repository each folder belongs to; see core/git.mjs
 
@@ -82,7 +91,12 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
       session.index = new Map(session.items.map(item => [item.id, item]));
       session.seq = session.items.reduce((max, item) => Math.max(max, item.seq ?? 0), 0);
       // A message still marked as waiting was never sent: the queue it waited in went away with the app.
-      for (const item of session.items) if (item.queued) { item.queued = false; item.dropped = true; }
+      // One held for a setup that still needs the person's answer stays where it is; see the start of createHub.
+      for (const item of session.items) {
+        if (!item.queued) continue;
+        if (item.heldFor === 'setup' && item.type === 'user' && setupUnsettled(session.meta) && !session.meta.closed) session.queue.push({ id: item.id, text: item.text, files: item.attachments || [], typed: !!item.typed });
+        else { item.queued = false; item.dropped = true; }
+      }
     }
     return session.items;
   }
@@ -92,18 +106,22 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     store.saveMeta(session.meta);
     broadcast({ type: 'session', session: session.meta });
   }
+  // What a program the person asked the app to run (a check, setup, an action, a command) is given as its environment: their own, without
+  // the app's own secrets. The terminal's shell is given the same, see cleanEnv in core/proc.mjs.
+  const launchSecrets = new Set();
+  const programEnv = extra => cleanEnv(extra, [...savedKeys(store), ...launchSecrets]);
   const sandbox = createSandbox({ store });   // the optional container for commands, set by the person per project; see core/sandbox.mjs
   sandbox.cleanup().catch(() => {});          // containers an earlier run left behind
-  const checks = createChecks({ store, touch, sandbox });
-  const actions = createActions({ store, touch, sandbox });   // the project's one-click programs; see core/actions.mjs
-  const setups = createSetups({ store, touch, sandbox });   // a project's setup command: the same runner, in the same container when there is one
-  const commands = createCommands({ store, get, leaving, broadcast, sandbox, limitMs: commandLimitMs });   // typed by a person in the commands panel; see core/commands.mjs
+  const checks = createChecks({ store, touch, sandbox, env: programEnv });
+  const actions = createActions({ store, touch, sandbox, env: programEnv });   // the project's one-click programs; see core/actions.mjs
+  const setups = createSetups({ store, touch, sandbox, env: programEnv });   // a project's setup command: the same runner, in the same container when there is one
+  const commands = createCommands({ store, get, leaving, broadcast, sandbox, env: programEnv, limitMs: commandLimitMs });   // typed by a person in the commands panel; see core/commands.mjs
   const terminals = createTerminals({ store, get, leaving });   // typed by a person in the terminal panel; see core/terminal.mjs
   const files = createFiles({ store, get });                   // the read-only file view; see core/files.mjs
   // Files are put back to an earlier checkpoint only while nothing is writing to the folder; see core/checkpoints.mjs.
   const checkpoints = createCheckpoints({
     store, get, leaving, publishing, upsert, touch, limits: checkpointLimits, items: load,
-    blocked: session => session.preparing ? settingUp(session)
+    blocked: session => session.preparing || setupUnsettled(session.meta) ? settingUp(session)
       : session.permissions.size || session.meta.status === 'waiting' ? 'The agent is waiting for an answer. Answer or decline it first.'
       : session.busy || session.meta.status === 'running' ? 'Wait for the agent to finish, or stop it first.'
       : commands.running(session) ? COMMAND_WAIT : checks.running(session) ? 'Wait for the check to finish, or stop it first.'
@@ -371,6 +389,14 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
       touch(session, { status: 'waiting', pending: 1 });   // failed, timed out or stopped: the person chooses
     }).catch(() => {});
   }
+  // The worktree holds changes another agent made and no person started this step: setup does not run. The session waits in the same
+  // state as one whose setup did not finish, and only the person can run it or continue without it.
+  function holdSetup(session, program) {
+    touch(session, { setup: { command: program.command, args: program.args, status: 'held', reason: 'Setup did not run: ' + HELD } });
+    session.busy = session.preparing = true;
+    session.stopping = false;
+    touch(session, { status: 'waiting', pending: 1, note: 'Setup did not run: ' + HELD, lastError: undefined });
+  }
   // A message arrived for a session whose setup still needs an answer: hold it and ask.
   function awaitSetup(session) {
     session.busy = session.preparing = true;
@@ -398,12 +424,14 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     return setups.stop(session);   // a running one ends the phase itself, as soon as its program has gone
   }
   // Refuses work that needs the session at rest, and says what it is busy with.
+  // Setup that still needs the person's answer counts in every state, not only while the setup phase is on: after Stop, or after a restart, too.
   function resting(session) {
-    if (!session.busy) return;
-    throw new HttpError(409, session.preparing ? settingUp(session) : 'Wait for the agent to finish, or stop it first.');
+    if (session.busy) throw new HttpError(409, session.preparing ? settingUp(session) : 'Wait for the agent to finish, or stop it first.');
+    if (setupUnsettled(session.meta)) throw new HttpError(409, settingUp(session));
   }
   // What a session says while its setup is running, or waiting for the person's answer.
-  const settingUp = session => setups.running(session) ? 'Wait for setup to finish, or stop it first.' : 'Setup did not finish. Run it again or continue without it first.';
+  const settingUp = session => setups.running(session) ? 'Wait for setup to finish, or stop it first.'
+    : session.meta.setup?.status === 'held' ? 'Setup has not run: ' + HELD + ' Run it, or continue without it, first.' : 'Setup did not finish. Run it again or continue without it first.';
 
   // The person's answer to a setup that did not finish: run it again, or let the agent start without it.
   function setupAction(id, { action } = {}) {
@@ -412,7 +440,7 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     leaving(session);
     if (action !== 'retry' && action !== 'continue') throw new HttpError(400, 'Send action as "retry" or "continue".');
     if (setups.running(session)) throw new HttpError(409, action === 'retry' ? 'Setup is already running.' : 'Setup is still running. Stop it first.');
-    if (!session.preparing) resting(session);
+    if (!session.preparing && session.busy) throw new HttpError(409, 'Wait for the agent to finish, or stop it first.');   // an agent turn is going on; setup is only ever answered between turns
     if (action === 'continue') {
       if (!setupUnsettled(meta)) throw new HttpError(409, 'This session has no unfinished setup to continue without.');
       touch(session, { setup: { ...meta.setup, continued: true } });
@@ -447,7 +475,7 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
   async function startAction(id, actionId) {
     const session = actionSession(id);
     publishing(session);
-    if (session.preparing) throw new HttpError(409, settingUp(session));
+    if (session.preparing || setupUnsettled(session.meta)) throw new HttpError(409, settingUp(session));
     return actions.start(session, actionId);
   }
   const stopAction = (id, actionId) => actions.stop(get(id), actionId);
@@ -576,7 +604,7 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
 
   // Only the person can set a check, a setup command, a sandbox or the project's actions, and they are all a project patch may
   // change. This is the one place any of them is written. Nothing in a repository, a session request or an agent's output is read for them.
-  function updateProject(id, patch) {
+  async function updateProject(id, patch) {
     const target = project(id);
     const keys = ['check', 'setup', 'sandbox', 'actions'];
     if (!record(patch) || !keys.some(key => key in patch)) throw new HttpError(400, 'Nothing to change.');
@@ -588,6 +616,9 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     for (const [key, value] of Object.entries(next)) if (value) target[key] = value; else delete target[key];
     store.save();
     broadcast({ type: 'projects', projects: store.state.projects });
+    // A program that is running for an action that was removed, or whose program, arguments or kind changed, is not the project's
+    // action any more: it is ended, in every session of the project, and waited for.
+    if ('actions' in next) await actions.stopStale([...sessions.values()].filter(session => session.meta.projectId === id));
     return target;
   }
 
@@ -723,7 +754,7 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     const meta = session.meta;
     leaving(session);
     publishing(session);
-    if (!(action === 'discard' && session.preparing)) resting(session);   // a worktree can be discarded while it is still being set up
+    if (action !== 'discard' || (session.busy && !session.preparing)) resting(session);   // a worktree can be discarded while it is still being set up, or while setup waits for an answer
     // A check may be writing files at this moment; committing or merging now would take them along.
     if (action !== 'discard' && checks.running(session)) throw new HttpError(409, 'Wait for the check to finish, or stop it first.');
     if (action !== 'discard' && commands.running(session)) throw new HttpError(409, COMMAND_WAIT);
@@ -845,7 +876,7 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     const groupId = meta.teamId ? undefined : meta.groupId || newId('g_');
     let created;
     try {
-      created = await branchSession({ projectId: meta.projectId, tree, title: meta.title, provider, model, mode: mode || meta.mode, patches: [bytes], extra: { groupId, parentId: meta.id } });
+      created = await branchSession({ projectId: meta.projectId, tree, title: meta.title, provider, model, mode: mode || meta.mode, patches: [bytes], extra: { groupId, parentId: meta.id }, person: true });   // the person clicked Hand off
     } catch (error) {
       throw error instanceof HttpError ? error : new HttpError(409, 'The changes could not be applied to a fresh copy, so nothing was created: ' + error.message);
     }
@@ -857,7 +888,10 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
   // A new session in a fresh worktree of `tree.repo` at `tree.base`, with `patches` applied in order as uncommitted work.
   // Used by hand-offs and by team workers (core/team.mjs). If a patch does not apply, nothing is left behind and the
   // error carries `patchIndex`, the position of the patch that failed.
-  async function branchSession({ projectId, tree, title, provider, model, mode, patches = [], extra = {} }) {
+  // Setup starts by itself only in a worktree that holds nothing but the project's own commit, or the changes of a candidate the person
+  // chose to hand over (`person`). With changes an agent made applied and no person starting it in this step (a team's worker started
+  // after another), the session waits for the person's answer instead: setup would run what the other agent wrote.
+  async function branchSession({ projectId, tree, title, provider, model, mode, patches = [], extra = {}, person = false }) {
     const target = project(projectId);
     if (!isDirectory(target.path)) throw new HttpError(409, 'The project folder is missing.');
     const id = newId('s_');
@@ -888,7 +922,8 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     creating.delete(path);
     store.saveMeta(created);
     broadcast({ type: 'session', session: created });
-    if (target.setup) beginSetup(session, target.setup);   // on the files as handed over (and for a team worker); its first message waits for it
+    if (target.setup && patches.length && !person) holdSetup(session, target.setup);
+    else if (target.setup) beginSetup(session, target.setup);   // on the files as handed over; its first message waits for it
     return created;
   }
 
@@ -918,6 +953,7 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     sessions: () => [...sessions.values()].map(s => s.meta),
     pendingWorktrees: () => [...creating],
     session(id) { const s = get(id); return { session: s.meta, items: load(s) }; },
+    addSecret: value => { if (typeof value === 'string' && value.length >= 4) launchSecrets.add(value); terminals.addSecret(value); },
     addProject, removeProject, updateProject, createSessions, importSession, updateSession, deleteSession,
     send, interrupt, steer,
     answer(id, permissionId, decision) { settlePermission(get(id), permissionId, decision); },
@@ -927,7 +963,7 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     startCheck, stopCheck, checkOutput: id => { const session = get(id); return { check: session.meta.check || null, output: checks.output(session) }; },
     actions: { list: id => actions.list(get(id)), one: (id, actionId) => actions.one(get(id), actionId), start: startAction, stop: stopAction },
     actionRunning: id => { const found = sessions.get(id); return !!found && actions.anyRunning(found); },
-    setupAction, stopSetup, setupOutput: id => { const session = get(id); return { setup: session.meta.setup || null, output: setups.output(session) }; },
+    setupAction, stopSetup, setupOutput: id => { const session = get(id); return { setup: session.meta.setup || null, output: plain(setups.output(session)) }; },
     // Settles once every agent has gone.
     shutdown() {
       const closing = [];

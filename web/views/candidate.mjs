@@ -93,6 +93,7 @@ async function downloadPatch(session) {
 }
 
 function HandoffDialog({ session, onClose }) {
+  const hasSetup = !!useStore(s => s.projects.find(project => project.id === session.projectId)?.setup);
   const providers = useStore(s => s.providers).filter(provider => provider.available);
   const [provider, setProvider] = useState(providers.some(entry => entry.id === session.provider) ? session.provider : providers[0]?.id || '');
   const [model, setModel] = useState('');
@@ -110,6 +111,7 @@ function HandoffDialog({ session, onClose }) {
     <form onSubmit=${submit}>
       <div class="modal-body form">
         <p class="muted">This starts a new session in a new worktree, at the same starting point as this one, with this candidate's changes applied but not committed. The new agent is told to review and build on them. The conversation is not copied, and this session is not changed.</p>
+        ${hasSetup && html`<p class="notice notice-info">This project has a setup command. It will run in the new worktree with this candidate's changes applied, so it runs whatever those changes added to the repository's install scripts.</p>`}
         <div class="field"><span>Agent</span><label class="select"><${Icon} name="bot" size=${14} /><select value=${provider} onChange=${event => setProvider(event.target.value)} aria-label="Agent">
           ${providers.map(entry => html`<option value=${entry.id}>${entry.label}</option>`)}</select></label></div>
         <label>Model<input class="input mono" value=${model} onInput=${event => setModel(event.target.value)} placeholder="Default" /></label>
@@ -188,7 +190,7 @@ const SETTINGS = {
   },
   setup: {
     title: 'Setup for ', saved: 'Saved the setup command for ', removed: 'Removed the setup command from ', remove: 'Remove the setup command', args: 'ci',
-    warn: 'The setup command runs a program on this computer, in each new worktree, with your user\'s permissions, unless the project has a sandbox turned on (Sandbox… on the dashboard); then it runs in the container. It runs before the agent is sent anything. Only you can set it, and only here. An agent cannot change it.',
+    warn: 'The setup command runs a program on this computer, in each new worktree, with your user\'s permissions, unless the project has a sandbox turned on (Sandbox… on the dashboard); then it runs in the container. It runs before the agent is sent anything. Only you can set it, and only here. An agent cannot change it. It runs whatever the repository\'s install scripts say, so it is as trusted as the repository\'s content at that moment.',
     limit: 'Setup is stopped after this long, and you are asked whether to run it again or continue without it. Between 1 and 7200.'
   }
 };

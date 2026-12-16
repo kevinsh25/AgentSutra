@@ -55,6 +55,7 @@ function Action({ session, action, open, onToggle }) {
       <span class=${'chip ' + (KIND[action.status] || '')}>${running && html`<span class="spinner" />`}${stateText(action)}</span>
       ${action.longRunning && !running && html`<span class="muted small">keeps running</span>`}
       <${PortLink} action=${action} />
+      ${action.portHeld && !running && html`<span class="muted small">Port ${Number(action.port)} is still in use. Stop ends the program and what it started in its process group, not a program that detached itself (for example docker compose up -d).</span>`}
       <button type="button" class="btn btn-sm" aria-expanded=${open} onClick=${() => onToggle(!open)}>${open ? 'Hide output' : 'Output'}</button>
     </div>
     ${open && html`<pre class="action-out mono" ref=${pre} tabindex="0" aria-label=${'Output of ' + action.name}>${output || (running ? 'Nothing printed yet.' : action.status === 'idle' ? 'Not run in this session yet.' : 'It printed nothing.')}</pre>`}

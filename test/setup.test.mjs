@@ -255,7 +255,7 @@ test('a setup that runs out of time or cannot start says so and waits for an ans
   const missing = await begin();
   const lost = await until(missing.id, waiting);
   assert.deepEqual([lost.session.setup.status, lost.session.setup.timedOut], ['error', undefined]);
-  assert.match(await output(missing.id), /no program with that name/);
+  assert.match(await output(missing.id), /not found on your PATH/);
 
   // Running it again uses the command as the project has it now, so a mistake can be corrected in the settings.
   await call('PATCH', 'projects/' + project.id, { setup: null });
@@ -358,13 +358,15 @@ test('a setup cut short by a restart reads as stopped, and still asks before any
   const again = await startServer({ port: 0, home, demo: true });
   cleanup(t, () => again.close());
   const restored = again.hub.session(session.id);
-  assert.deepEqual([restored.session.status, restored.session.setup.status], ['idle', 'stopped']);
-  const lost = restored.items.find(item => item.id === 'u_waiting');
-  assert.deepEqual([lost.queued, lost.dropped], [false, true], 'a message that was waiting is shown as not sent');
-  assert.equal(again.hub.send(session.id, 'carry on').status, 'waiting');
+  assert.deepEqual([restored.session.status, restored.session.setup.status], ['waiting', 'stopped']);
+  const kept = restored.items.find(item => item.id === 'u_waiting');
+  assert.deepEqual([kept.queued, !!kept.dropped], [true, false], 'the message that was held for setup is kept across a restart');
+  await assert.rejects(() => again.hub.startCheck(session.id), /Setup did not finish/);
   assert.equal(again.hub.setupAction(session.id, { action: 'continue' }).setup.continued, true);
   for (let i = 0; i < 400 && again.hub.session(session.id).session.status !== 'idle'; i++) await pause(25);
-  assert.equal(again.hub.session(session.id).session.status, 'idle');
+  const sent = again.hub.session(session.id);
+  assert.equal(sent.session.status, 'idle');
+  assert.deepEqual([sent.items.find(item => item.id === 'u_waiting').queued, sent.items.some(item => item.type === 'assistant' && item.seq > 999)], [false, true], 'it went to the agent once the person continued');
 });
 
 test('the setup routes need the token and a local, same-origin request', async t => {

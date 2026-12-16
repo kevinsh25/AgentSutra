@@ -184,7 +184,7 @@ test('a check can be started by hand, watched and stopped', async t => {
   await call('PATCH', 'projects/' + project.id, { check: { command: 'sutra-no-such-program', args: [], auto: false, timeoutSeconds: 5 } });
   await call('POST', 'sessions/' + session.id + '/check', {});
   await finished(session.id, 'error');
-  assert.match((await call('GET', 'sessions/' + session.id + '/check')).output, /no program with that name/);
+  assert.match((await call('GET', 'sessions/' + session.id + '/check')).output, /not found on your PATH/);
 });
 
 test('a running check is stopped by a new message, by discard and by delete, and the folder can then be removed', async t => {

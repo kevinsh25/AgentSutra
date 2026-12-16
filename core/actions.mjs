@@ -1,4 +1,4 @@
-import { createServer } from 'node:net';
+import { connect, createServer } from 'node:net';
 import { createRunner, parseProgram } from './checks.mjs';
 import { plain } from './commands.mjs';
 import { HttpError, isDirectory, newId, record } from './util.mjs';
@@ -37,7 +37,8 @@ export function parseActions(value) {
   return out.length ? out : null;
 }
 
-// A free port on the loopback address, picked by the system.
+// A free port on the loopback address, picked by the system. It is released before the program starts, so another program can
+// take it first: the action then fails to bind and shows its own error.
 function freePort() {
   return new Promise((resolve, reject) => {
     const probe = createServer();
@@ -47,11 +48,22 @@ function freePort() {
   });
 }
 
+// Whether something accepts a connection on the loopback port right now.
+function listening(port, wait = 400) {
+  return new Promise(resolve => {
+    const probe = connect({ port, host: '127.0.0.1' });
+    const done = value => { probe.destroy(); resolve(value); };
+    probe.setTimeout(wait, () => done(false));
+    probe.once('connect', () => done(true));
+    probe.once('error', () => done(false));
+  });
+}
+
 // Runs a project's actions. The runner is the one the check and the setup use, keyed by session and action, so an action
 // is stopped as a process tree, its output is capped and its saved keys are hidden the same way. The result of each action
 // is kept in the session's meta under `actions`, and its output in `action-<id>.log` in the session's data folder.
-export function createActions({ store, touch, sandbox }) {
-  const runner = createRunner({ store, touch, sandbox, key: 'action', noun: 'action' });
+export function createActions({ store, touch, sandbox, env, pickPort = freePort }) {   // pickPort: for tests
+  const runner = createRunner({ store, touch, sandbox, env, key: 'action', noun: 'action' });
   const projectOf = meta => store.state.projects.find(entry => entry.id === meta.projectId);
   const defined = meta => projectOf(meta)?.actions || [];
   const starting = new Set();     // session id + action id, between the request and the program
@@ -63,8 +75,14 @@ export function createActions({ store, touch, sandbox }) {
     return action;
   };
   const key = (session, actionId) => session.meta.id + ':' + actionId;
+  // What identifies the program an action runs: when one of these changes, a run that is going on is no longer the project's action.
+  const signature = action => JSON.stringify([action.command, action.args, action.longRunning]);
+  // What is running, whatever the project says now. The run keeps its own name and kind, so a removed action can still be listed and stopped.
+  const running = session => runner.slots(session);
+  const runningOf = (session, actionId) => running(session).find(entry => entry.slot === actionId);
 
   // What a link to a running action's port can do. A program in a container is reached only through a port the app published.
+  // It is recorded when the action starts: the project's sandbox setting can change while the program runs.
   function reach(meta) {
     const config = sandbox?.configFor(meta);
     return !config ? 'local' : config.network === 'on' ? 'published' : 'none';
@@ -77,19 +95,37 @@ export function createActions({ store, touch, sandbox }) {
       status: state?.status || 'idle', exitCode: state?.exitCode ?? null, startedAt: state?.startedAt ?? null, finishedAt: state?.finishedAt ?? null,
       ...(state?.timedOut ? { timedOut: true } : {}),
       ...(action.longRunning && state?.port ? { port: state.port } : {}),
-      ...(action.longRunning && running ? { reach: reach(meta) } : {}),
+      ...(action.longRunning && running && state.reach ? { reach: state.reach } : {}),
+      ...(state?.portHeld ? { portHeld: true } : {}),
       ...(state?.image ? { image: state.image } : {})
     };
   };
+  // An action that is running but no longer in the project (it was removed or changed while it ran). Shown so it can be stopped.
+  const orphan = (meta, entry) => ({ ...view(meta, { id: entry.slot, name: entry.info?.name || entry.slot, longRunning: !!entry.info?.longRunning }), removed: true });
 
   return {
     // The project's actions with the session's state for each. The command lines are not part of it.
-    list: session => ({ actions: defined(session.meta).map(action => view(session.meta, action)) }),
-    one: (session, actionId) => ({ action: view(session.meta, find(session.meta, actionId)), output: plain(runner.output(session, actionId)) }),
+    list: session => {
+      const known = defined(session.meta);
+      return { actions: [...known.map(action => view(session.meta, action)), ...running(session).filter(entry => !known.some(action => action.id === entry.slot)).map(entry => orphan(session.meta, entry))] };
+    },
+    one: (session, actionId) => {
+      const action = defined(session.meta).find(entry => entry.id === actionId), live = runningOf(session, actionId);
+      if (!action && !live) find(session.meta, actionId);   // 404
+      return { action: action ? view(session.meta, action) : orphan(session.meta, live), output: plain(runner.output(session, actionId)) };
+    },
     running: (session, actionId) => runner.running(session, actionId),
     anyRunning: session => runner.anyRunning(session),
     // An action that is not a server and may be writing files: a commit, a merge or a hand-off waits for it, as for a check.
-    writing: session => defined(session.meta).some(action => !action.longRunning && runner.running(session, action.id)),
+    // Looked at from what runs, so an action removed from the project meanwhile still counts until it has ended.
+    writing: session => running(session).some(entry => !entry.info?.longRunning),
+    // Ends, in every given session, the runs whose action was removed from the project or whose program, arguments or kind changed.
+    // Settles once they have gone.
+    stopStale: sessions => Promise.all(sessions.flatMap(session => {
+      const known = defined(session.meta);
+      return running(session).filter(entry => { const action = known.find(item => item.id === entry.slot); return !action || signature(action) !== entry.info?.signature; })
+        .map(entry => runner.stop(session, entry.slot));
+    })),
 
     async start(session, actionId) {
       const { meta } = session;
@@ -100,7 +136,7 @@ export function createActions({ store, touch, sandbox }) {
       try {
         let port = null;
         if (action.longRunning) {
-          for (let tries = 0; tries < 10 && !port; tries++) { const found = await freePort(); if (!ports.has(found)) port = found; }
+          for (let tries = 0; tries < 10 && !port; tries++) { const found = await pickPort(); if (!ports.has(found)) port = found; }
           if (!port) throw new HttpError(409, 'No free port was found on this computer. Try again.');
           ports.add(port);
         }
@@ -109,13 +145,24 @@ export function createActions({ store, touch, sandbox }) {
         const env = port ? { PORT: String(port), AGENTSUTRA_PORT: String(port) } : {};
         const keep = result => touch(session, { actions: { ...meta.actions, [action.id]: result } });
         const program = { command: action.command, args: action.args, timeoutSeconds: action.timeoutSeconds };
-        const done = runner.start(session, program, port ? { port } : {}, { slot: action.id, env, port, keep });
+        const done = runner.start(session, program, port ? { port, reach: reach(meta) } : {}, { slot: action.id, env, port, keep, info: { name: action.name, longRunning: action.longRunning, signature: signature(action) } });
         done.finally(() => { if (port) ports.delete(port); }).catch(() => {});
         return { action: view(meta, action) };
       } finally { starting.delete(key(session, action.id)); }
     },
     // Settles once the program and what it started have gone.
-    stop: async (session, actionId) => { const action = find(session.meta, actionId); await runner.stop(session, action.id); return { action: view(session.meta, action) }; },
+    // For a program that keeps running and had a port, the port is then looked at: a program that detached itself (docker compose up -d,
+    // a daemon that calls setsid) is not in the process group Stop ends, and may still hold it. The person is told.
+    stop: async (session, actionId) => {
+      const action = defined(session.meta).find(entry => entry.id === actionId), live = runningOf(session, actionId);
+      if (!action && !live) find(session.meta, actionId);   // 404
+      const port = session.meta.actions?.[actionId]?.port;
+      await runner.stop(session, actionId);
+      if (port && (action?.longRunning || live?.info?.longRunning) && !session.gone && await listening(port)) {
+        touch(session, { actions: { ...session.meta.actions, [actionId]: { ...session.meta.actions?.[actionId], portHeld: true } } });
+      }
+      return { action: action ? view(session.meta, action) : orphan(session.meta, live) };
+    },
     stopSession: session => runner.stopSession(session),
     stopAll: () => runner.stopAll()
   };

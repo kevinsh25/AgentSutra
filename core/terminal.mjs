@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { shellFor } from './commands.mjs';
 import { savedKeys } from './export.mjs';
 import { safePath } from './service.mjs';
-import { agentEnv, killGroup, run } from './proc.mjs';
+import { cleanEnv, killGroup, run } from './proc.mjs';
 import { HttpError, isDirectory, newId, now, which } from './util.mjs';
 
 // Interactive terminals for the person, one per panel they open in a session. A terminal is a pseudo-terminal that
@@ -28,14 +28,9 @@ const clampSize = (value, max, fallback) => Number.isInteger(value) && value >= 
 // What the shell is given: the person's own environment, with what AgentSutra uses for itself taken out. That is
 // anything named for AgentSutra's model key, the launch token if it is ever in the environment, and any variable
 // that holds a key saved in the app. TERM says what the browser's terminal understands.
-const OWN = /^(AGENTSUTRA_(MODEL_KEY|TOKEN|LAUNCH\w*|KEY\w*)|SUTRA_(KEY|TOKEN)\w*)$/;
 export function terminalEnv(secrets = []) {
-  const env = agentEnv({ TERM: 'xterm-256color', COLORTERM: 'truecolor' });
+  const env = cleanEnv({ TERM: 'xterm-256color', COLORTERM: 'truecolor' }, secrets);
   for (const key of ['LINES', 'COLUMNS', 'NO_COLOR']) delete env[key];
-  const hide = secrets.filter(value => typeof value === 'string' && value.length >= 4);
-  for (const [key, value] of Object.entries(env)) {
-    if (OWN.test(key) || hide.some(secret => String(value).includes(secret))) delete env[key];
-  }
   return env;
 }
 
