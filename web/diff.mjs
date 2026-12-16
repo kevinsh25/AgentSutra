@@ -79,7 +79,7 @@ function patchRows(patch) {
 let wanted = null;
 export const showDiff = path => { wanted = path; dispatchEvent(new Event('sutra-show-diff')); };
 
-function FileDiff({ file, open, onToggle, review }) {
+export function FileDiff({ file, open, onToggle, review }) {
   const label = { added: 'A', deleted: 'D', renamed: 'R', modified: 'M' }[file.status] || 'M';
   return html`<section class="file" data-path=${file.path}>
     <button class="file-head" onClick=${onToggle} aria-expanded=${open}>

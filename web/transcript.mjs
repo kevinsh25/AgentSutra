@@ -5,6 +5,7 @@ import { Attachments, AttachChips, ACCEPT, useAttachments } from '/attachments.m
 import { api, attempt, set, toast, useStore } from '/store.mjs';
 import { Dictation } from '/dictation.mjs';
 import { Button, Icon } from '/ui.mjs';
+import { RestoreNotice, TurnActions } from '/views/checkpoints.mjs';
 
 const KIND_ICON = { bash: 'terminal', read: 'file', edit: 'edit', search: 'search', web: 'globe', mcp: 'plug', task: 'bot', other: 'dots' };
 const KIND_VERB = { bash: 'Run', read: 'Read', edit: 'Edit', search: 'Search', web: 'Web', mcp: 'MCP', task: 'Subagent', other: '' };
@@ -153,14 +154,15 @@ class Item extends Component {
         ${item.text && html`<div class="bubble">${item.text}</div>`}
         ${item.attachments?.length > 0 && html`<${Attachments} sessionId=${sessionId} files=${item.attachments} />`}
         ${item.queued && html`<span class="muted small">Queued, sends when the agent finishes</span>`}
-        ${item.dropped && html`<span class="muted small">Not sent: the turn was stopped</span>`}</div>`;
+        ${item.dropped && html`<span class="muted small">Not sent: the turn was stopped</span>`}
+        ${(item.checkpoint || item.checkpointNote) && html`<${TurnActions} item=${item} sessionId=${sessionId} />`}</div>`;
       case 'assistant': return item.text ? html`<div class=${'msg assistant' + (item.parentId ? ' nested' : '')}><${Markdown} text=${item.text} />${item.streaming && html`<span class="caret" />`}</div>` : null;
       case 'thinking': return html`<${Thinking} item=${item} />`;
       case 'tool': return html`<${Tool} item=${item} />`;
       case 'permission': return html`<${Permission} item=${item} sessionId=${sessionId} />`;
       case 'plan': return html`<${Plan} item=${item} />`;
       case 'error': return html`<div class="notice notice-error" role="alert"><${Icon} name="alert" size=${15} /><span>${item.text}</span></div>`;
-      case 'info': return html`<div class="notice notice-info">${item.text}</div>`;
+      case 'info': return item.restored ? html`<${RestoreNotice} item=${item} sessionId=${sessionId} />` : html`<div class="notice notice-info">${item.text}</div>`;
       default: return null;
     }
   }

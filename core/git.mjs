@@ -65,7 +65,7 @@ export async function removeWorktree(repo, path, branch) {
 
 const MAX_PATCH = 400 * 1024;
 
-function parseNumstat(text) {
+export function parseNumstat(text) {
   const stats = new Map();
   for (const line of text.split('\n')) {
     const match = /^(\d+|-)\t(\d+|-)\t(.+)$/.exec(line);
@@ -81,7 +81,7 @@ function renameTarget(text) {
   return text.split(' => ')[1];
 }
 
-function splitPatch(text) {
+export function splitPatch(text) {
   const files = [];
   const parts = text.split(/^(?=diff --git )/m);
   for (const part of parts) {

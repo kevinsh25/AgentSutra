@@ -11,6 +11,7 @@ import { branches, repoInfo } from './git.mjs';
 import { createHub } from './hub.mjs';
 import { enabledServers, probeAll, readManifest, writeManifest } from './mcp.mjs';
 import { createProviders } from './providers/index.mjs';
+import { checkpointRoutes } from './routes/checkpoints.mjs';
 import { commandsRoutes } from './routes/commands.mjs';
 import { filesRoutes } from './routes/files.mjs';
 import { terminalRoutes } from './routes/terminal.mjs';
@@ -45,14 +46,14 @@ export async function startServer(options = {}) {
   try { return await run(options, store, lock); } catch (error) { lock.release(); throw error; }
 }
 
-async function run({ port = 4517, host = '127.0.0.1', demo = false, token = randomBytes(24).toString('base64url'), remote: remoteSettings, recheckMs, tunnelPort, commandLimitMs, followMs, allowSharedHome = false }, store, lock) {
+async function run({ port = 4517, host = '127.0.0.1', demo = false, token = randomBytes(24).toString('base64url'), remote: remoteSettings, recheckMs, tunnelPort, commandLimitMs, followMs, checkpointLimits, allowSharedHome = false }, store, lock) {
   await openKeys(store.root);   // keys kept in the system keychain are read once here, so the rest of the app stays synchronous
   // Off unless asked for (see core/remote.mjs). With it off, none of the code below behaves differently.
   const remote = remoteSettings ? createRemote({ root: store.root, recheckMs, ...remoteSettings }) : null;
   if (remote?.publicHost && !['127.0.0.1', 'localhost', '::1'].includes(host)) throw new Error('With a public host the app listens on this computer only.');
   const providers = createProviders({ store, demo });
   await providers.detect();
-  const hub = createHub({ store, providers, commandLimitMs, followMs });
+  const hub = createHub({ store, providers, commandLimitMs, followMs, checkpointLimits });
   hub.terminals.addSecret(token);   // the launch token is never given to a terminal's shell
   const scheduler = createScheduler({ store, hub });
   const streams = new Set();
@@ -194,7 +195,7 @@ async function run({ port = 4517, host = '127.0.0.1', demo = false, token = rand
     const shown = reply => !device || !record(reply) ? reply : reply.worktree ? remote.sessionForDevice(reply) : record(reply.session) ? { ...reply, session: remote.sessionForDevice(reply.session) } : reply;
 
     // Feature areas keep their routes in their own modules.
-    for (const handle of [automationRoutes, dashboardRoutes, modelRoutes, keysRoutes, compareRoutes, commandsRoutes, filesRoutes, terminalRoutes, sessionRoutes, reviewRoutes, remoteRoutes]) {
+    for (const handle of [automationRoutes, dashboardRoutes, modelRoutes, keysRoutes, compareRoutes, commandsRoutes, checkpointRoutes, filesRoutes, terminalRoutes, sessionRoutes, reviewRoutes, remoteRoutes]) {
       const answer = await handle({ route, method, parts, id, sub, body, url, store, hub, providers, scheduler, remote, device, request, response });
       if (answer?.stream) return;   // the route wrote the reply itself
       if (answer?.bytes) {   // a file download

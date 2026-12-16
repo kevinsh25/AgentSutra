@@ -1,5 +1,6 @@
 import { lstat, opendir, readdir, realpath, rm } from 'node:fs/promises';
 import { join, resolve, sep } from 'node:path';
+import { dropRefs } from './checkpoints.mjs';
 import { pruneWorktrees, repoInfo, repoOfWorktree, worktreeStatus } from './git.mjs';
 import { HttpError, isDirectory, now } from './util.mjs';
 
@@ -271,7 +272,7 @@ export function createDashboard({ store, hub }) {
     const before = await measure(orphan.path, false).catch(() => 0);
     const repo = repoOfWorktree(real) || store.state.projects.find(entry => entry.id === orphan.projectId)?.path;
     await rm(real, { recursive: true, force: true, maxRetries: 3 });
-    if (repo && isDirectory(repo)) await pruneWorktrees(repo);
+    if (repo && isDirectory(repo)) { await pruneWorktrees(repo); await dropRefs(repo, orphan.name); }
     forget(orphan.path);
     return { path: orphan.path, bytes: before };
   }
