@@ -9,5 +9,6 @@
     "The files under test/ are not changed.",
     "A failed order leaves the stock object exactly as it was, and stock never goes negative."
   ],
+  "protectedPaths": ["test"],
   "timeLimitSeconds": 900
 }

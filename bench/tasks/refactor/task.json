@@ -8,5 +8,6 @@
     "`node check.mjs` exits with code 0: the tests pass, test/report.test.mjs is unchanged, and src/report.mjs has at most one `.toFixed(` and at most one `.reduce(`.",
     "formatInvoice, formatRefund and formatQuote are still exported and give the same output."
   ],
+  "protectedPaths": ["check.mjs", "test"],
   "timeLimitSeconds": 600
 }
