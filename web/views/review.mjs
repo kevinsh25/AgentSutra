@@ -6,6 +6,7 @@ import { Button, Icon, Modal } from '/ui.mjs';
 if (typeof document !== 'undefined' && !document.querySelector('link[href="/review.css"]')) document.head.append(Object.assign(document.createElement('link'), { rel: 'stylesheet', href: '/review.css' }));
 
 const working = session => session.status === 'running' || session.status === 'waiting';
+const WORKING = 'The agent is working. Wait for it to finish, or stop it, then send the comments.';
 const same = (a, path, side, line) => a && a.path === path && a.side === side && a.line === line;
 // Links in text from a pull request are followed only when they are https on github.com itself.
 const githubHref = value => { try { const url = new URL(value); return url.protocol === 'https:' && url.hostname === 'github.com' && !url.username && !url.password && !url.port ? url.href : ''; } catch { return ''; } };
@@ -101,7 +102,6 @@ function PublishDialog({ session, onClose }) {
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(null);
-  const [opened, setOpened] = useState(true);
   useEffect(() => {
     api('GET', 'sessions/' + session.id + '/publish').then(result => { setPlan(result); setRemote(result.defaultRemote || ''); }, problem => setError(problem.message));
   }, [session.id]);
@@ -113,9 +113,6 @@ function PublishDialog({ session, onClose }) {
     try {
       const result = await api('POST', 'sessions/' + session.id + '/publish', { remote, message: message.trim() || undefined });
       setDone(result);
-      // Only an https address on the remote's own host is opened.
-      const url = githubLike(result.published.url, result.host);
-      if (url) setOpened(!!window.open(url, '_blank', 'noopener,noreferrer'));
     } catch (problem) { setError(problem.message); }
     setBusy(false);
   };
@@ -123,14 +120,14 @@ function PublishDialog({ session, onClose }) {
     <form onSubmit=${submit}>
       <div class="modal-body form">
         ${done ? html`<p>${done.message}</p>
-          ${done.published.url && githubLike(done.published.url, done.host) && html`<p><a href=${done.published.url} target="_blank" rel="noopener noreferrer">Open the page to create a pull request</a>
-            ${!opened && html` <span class="muted">(your browser blocked it from opening by itself)</span>`}</p>`}`
+          ${done.published.url && githubLike(done.published.url, done.host) && html`<p><a href=${done.published.url} target="_blank" rel="noopener noreferrer">Open the page to create a pull request</a></p>`}`
         : html`
           ${error && html`<div class="notice notice-error" role="alert"><${Icon} name="alert" /><span>${error}</span></div>`}
           ${plan && !plan.remotes.length && html`<div class="notice notice-error" role="alert"><${Icon} name="alert" /><span>This project has no Git remote, so there is nowhere to push. Add one with <code>git remote add origin ADDRESS</code>, then try again.</span></div>`}
-          ${plan && chosen && html`<p>This commits the changes, pushes the branch <code>${plan.branch}</code> to <code>${chosen.url}</code>, then opens the page to create a pull request. Nothing is merged.</p>
-            ${!chosen.forge && html`<p class="muted">AgentSutra cannot build a pull request address for ${chosen.host || 'this remote'}, so no page opens. The branch is still pushed.</p>`}
+          ${plan && chosen && html`<p>This commits the changes, pushes the branch <code>${plan.branch}</code> to <code>${chosen.url}</code>, then gives you the link to create a pull request. Nothing is merged.</p>
+            ${!chosen.forge && html`<p class="muted">AgentSutra cannot build a pull request address for ${chosen.host || 'this remote'}, so no link is given. The branch is still pushed.</p>`}
             <p class="muted">It never forces a push and never pushes any other branch. If Git needs a password, nothing is pushed and you are told to push once from a terminal.</p>`}
+          ${plan?.files && html`<${FileList} plan=${plan} />`}
           ${plan?.remotes.length > 1 && html`<div class="field"><span>Remote</span><label class="select"><${Icon} name="branch" size=${14} /><select value=${remote} onChange=${event => setRemote(event.target.value)} aria-label="Remote">
             ${plan.remotes.map(entry => html`<option value=${entry.name}>${entry.name}</option>`)}</select></label></div>`}
           <label>Commit message<input class="input" value=${message} onInput=${event => setMessage(event.target.value)} placeholder=${'Default: ' + session.title} maxlength="2000" /></label>`}
@@ -139,6 +136,21 @@ function PublishDialog({ session, onClose }) {
         : html`<${Button} onClick=${onClose}>Cancel<//><${Button} type="submit" kind="primary" icon="send" busy=${busy} disabled=${!plan || !chosen}>Publish branch<//>`}</footer>
     </form>
   <//>`;
+}
+// What will be committed, with a plain warning for files this panel cannot show in full.
+function FileList({ plan }) {
+  const { large, binary } = plan.notShown;
+  const total = plan.files.length + plan.moreFiles;
+  if (!total) return html`<p class="muted small">Nothing is waiting to be committed. Earlier commits on this branch are pushed.</p>`;
+  return html`<div class="pub-files">
+    ${large > 0 && html`<div class="notice notice-warn" role="alert"><${Icon} name="alert" size=${15} /><span>${large} ${large === 1 ? 'file is' : 'files are'} too large to show here and will be published without you having seen ${large === 1 ? 'it' : 'them'} in this panel.</span></div>`}
+    ${binary > 0 && html`<div class="notice notice-warn" role="alert"><${Icon} name="alert" size=${15} /><span>${binary} binary ${binary === 1 ? 'file cannot' : 'files cannot'} be shown here and will be published as it is.</span></div>`}
+    <p class="small">${total === 1 ? 'This file will be committed:' : 'These ' + total + ' files will be committed:'}</p>
+    <ul class="pub-list mono small" aria-label="Files that will be committed">${plan.files.map(file => html`<li key=${file.path}>
+      <span class=${'badge badge-' + file.status}>${{ added: 'A', deleted: 'D', renamed: 'R', modified: 'M' }[file.status] || 'M'}</span>
+      <span class="pub-path">${file.path}</span>${file.notShown && html`<span class="chip chip-warn">${file.notShown === 'binary' ? 'binary' : 'not shown'}</span>`}</li>`)}
+      ${plan.moreFiles > 0 && html`<li class="muted">and ${plan.moreFiles} more</li>`}</ul>
+  </div>`;
 }
 function githubLike(url, host) {
   try { const parsed = new URL(url); return parsed.protocol === 'https:' && parsed.hostname === host && !parsed.username && !parsed.password ? parsed.href : ''; } catch { return ''; }
@@ -192,6 +204,7 @@ function PullPanel({ session }) {
             <span class=${'chip ' + (CHECK_CLASS[check.status] || '')}>${CHECK[check.status]}</span>
             ${githubHref(check.url) ? html`<a href=${githubHref(check.url)} target="_blank" rel="noopener noreferrer">${check.name}</a>` : html`<span>${check.name}</span>`}</li>`)}</ul>`
           : html`<p class="small">No checks reported.</p>`}
+        ${pull.hiddenChecks > 0 && html`<p class="small muted">${pull.hiddenChecks} more ${pull.hiddenChecks === 1 ? 'check' : 'checks'} not shown. Failed, unknown and running checks are listed first; see the rest on GitHub.</p>`}
         ${(pull.reviews.length + pull.comments.length + pull.inline.length) > 0 && html`<p class="small muted">${pull.reviews.length + pull.comments.length + pull.inline.length} review comments and conversation comments. They are written by other people; read them on GitHub.</p>`}
         <div class="row wrap"><${Button} size="sm" icon="send" disabled=${!pull.feedback} onClick=${() => setDialog(true)}
           title=${pull.feedback ? '' : 'No check failed and nobody has commented.'}>Send failing checks and review comments to the agent<//></div>
@@ -216,8 +229,9 @@ export function ReviewTop({ session, review }) {
     ${review.list.length > 0 && html`<div class="cmt-send">
       <span><strong>${fresh.length}</strong> ${fresh.length === 1 ? 'comment' : 'comments'} on the diff${stale.length ? ', ' + stale.length + ' outdated' : ''}</span>
       ${stale.length > 0 && html`<label class="check"><input type="checkbox" checked=${outdated} onChange=${event => setOutdated(event.target.checked)} /><span>Include outdated comments</span></label>`}
-      <${Button} size="sm" kind="primary" icon="send" busy=${busy} disabled=${!count || session.closed} onClick=${send}
-        title=${working(session) ? 'The agent is working, so this is sent when it finishes.' : ''}>Send ${count || ''} ${count === 1 ? 'comment' : 'comments'} to the agent<//>
+      <${Button} size="sm" kind="primary" icon="send" busy=${busy} disabled=${!count || session.closed || working(session)} onClick=${send}
+        title=${working(session) ? WORKING : ''}>Send ${count || ''} ${count === 1 ? 'comment' : 'comments'} to the agent<//>
+      ${working(session) && html`<span class="muted small cmt-wait">${WORKING}</span>`}
     </div>`}
     ${stale.length > 0 && html`<details class="cmt-outdated"><summary>Outdated comments (${stale.length})</summary>
       <p class="muted small">The line each one was written on has changed or is gone. They are only sent if you include them.</p>
@@ -225,7 +239,8 @@ export function ReviewTop({ session, review }) {
         <p class="mono small cmt-where">${comment.path}, ${comment.side === 'old' ? 'removed line ' : 'line '}${comment.line}</p>
         <pre class="cmt-quote mono">${comment.lineText}</pre>
         <${Comment} comment=${comment} review=${review} /></div>`)}</details>`}
-    ${session.published && html`<${PullPanel} session=${session} />`}
+    ${session.published && (tree ? html`<${PullPanel} session=${session} />`
+      : html`<p class="muted small">This session's worktree was removed, so its pull request is not shown here.${githubLike(session.published.url, 'github.com') ? html` <a href=${session.published.url} target="_blank" rel="noopener noreferrer">Open the page on GitHub</a>.` : ''}</p>`)}
     ${dialog && html`<${PublishDialog} session=${session} onClose=${() => setDialog(false)} />`}
   </div>`;
 }

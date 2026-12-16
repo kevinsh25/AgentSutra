@@ -15,15 +15,24 @@ export function validBranch(name) {
     !name.includes('..') && !name.includes('//') && !name.includes('/.') && !/[./]$/.test(name) && !name.endsWith('.lock') && !name.includes('.lock/');
 }
 
+// One address from text: userinfo is dropped up to the LAST @ before the host (a password can hold @, # or ?),
+// and everything from the first ? or # after that, where Git and forges put tokens.
+function cleanAddress(address) {
+  const start = address.indexOf('://') + 3, slash = address.indexOf('/', start);
+  const authority = address.slice(start, slash < 0 ? undefined : slash);
+  const clean = address.slice(0, start) + authority.slice(authority.lastIndexOf('@') + 1) + (slash < 0 ? '' : address.slice(slash));
+  return clean.replace(/[?#].*$/s, '');
+}
+const ADDRESS = /[a-z][a-z0-9+.-]*:\/\/[^\s'"<>]+/gi;
+
 // Removes `user:password@` and anything after ? or # from text that may hold a remote's address.
 export function stripCredentials(text, max = 300) {
   let clean = String(text ?? '').trim();
-  clean = clean.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#]*@/i, '$1').replace(/^[^/\\\s]*@/, '');
-  clean = clean.replace(/[?#].*$/s, '');
+  clean = /^[a-z][a-z0-9+.-]*:\/\//i.test(clean) ? cleanAddress(clean) : clean.replace(/^[^/\\\s]*@/, '').replace(/[?#].*$/s, '');
   return clean.length > max ? clean.slice(0, max - 1) + '…' : clean;
 }
 // Git's messages repeat the remote's address, so credentials are removed from them as well.
-export const hideCredentials = text => String(text ?? '').replace(/([a-z][a-z0-9+.-]*:\/\/)[^/\s@]*@/gi, '$1');
+export const hideCredentials = text => String(text ?? '').replace(ADDRESS, cleanAddress);
 
 function repoPath(path, forge) {
   const parts = path.replace(/^\/+/, '').replace(/\/+$/, '').replace(/\.git$/, '').split('/');
