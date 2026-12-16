@@ -15,7 +15,7 @@ test('without a session the palette lists new session and every page', () => {
   assert.equal(list[0].label, 'New session');
   // Every page the app routes to is in the list.
   const app = readFileSync(new URL('../web/app.mjs', import.meta.url), 'utf8');
-  const routed = [...app.matchAll(/\b(\w+): html`<\$\{\w+\}/g)].map(match => match[1]).filter(view => !['s', 'g'].includes(view));
+  const routed = [...app.matchAll(/\b(\w+): html`<\$\{\w+\}/g)].map(match => match[1]).filter(view => !['s', 'g', 't'].includes(view)); // a session, a comparison and a team run open by id, not from the list
   assert.ok(routed.length >= 7, 'found the pages routed in app.mjs: ' + routed);
   for (const view of routed) assert.ok(PAGES.some(page => page.path === view), 'a page in app.mjs is missing from the palette: ' + view);
   for (const action of list) assert.ok(action.run && action.run.type === 'go');
