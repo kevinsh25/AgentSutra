@@ -1,0 +1,43 @@
+/* Comments on diff lines, publishing, and the pull request panel. Colours come from the tokens in styles.css, so both themes work. */
+.review-top { display: grid; gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--line); min-width: 0; }
+.review-top:empty { display: none; }
+.review-top > * { min-width: 0; }
+.review-top .row { align-items: center; gap: 8px; }
+.link-btn { background: none; border: 0; padding: 2px 0; color: var(--accent); cursor: pointer; font: inherit; font-size: 12px; text-decoration: underline; text-underline-offset: 2px; }
+.link-btn:hover { color: var(--accent-strong); }
+
+.diff-wrap { container-type: inline-size; }
+table.diff-review td.ln { position: relative; }
+table.diff-review td.ln + td.ln { padding-left: 20px; }
+.cmt-add { position: absolute; left: 2px; top: 1px; width: 16px; height: 16px; padding: 0; display: grid; place-items: center; border: 1px solid var(--accent); border-radius: 4px;
+  background: var(--accent); color: var(--accent-ink); font: 700 12px/1 var(--mono); cursor: pointer; opacity: 0; }
+tr:hover > td > .cmt-add, .cmt-add:focus-visible { opacity: 1; }
+@media (hover: none) { .cmt-add { opacity: .55; width: 20px; height: 20px; } table.diff-review td.ln + td.ln { padding-left: 24px; } }
+table.diff tr.cmt-row td { white-space: normal; padding: 0; background: var(--panel); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.cmt-stack { position: sticky; left: 0; width: min(100cqw, 640px); box-sizing: border-box; display: grid; gap: 8px; padding: 8px 10px; font-family: var(--sans); font-size: 13px; }
+.cmt { padding: 8px 10px; border: 1px solid var(--line-strong); border-left: 3px solid var(--accent); border-radius: 6px; background: var(--bg); min-width: 0; }
+.cmt-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cmt-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; margin-top: 6px; }
+.cmt-foot .hint { margin: 0; }
+.cmt-edit { display: grid; gap: 6px; }
+.cmt-edit textarea { height: auto; min-height: 64px; padding: 6px 8px; resize: vertical; line-height: 1.45; }
+.cmt-send { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 13px; }
+.cmt-send .btn { margin-left: auto; }
+.cmt-outdated summary { cursor: pointer; font-size: 13px; color: var(--warn); }
+.cmt-outdated .cmt-old-item { margin-top: 8px; display: grid; gap: 4px; }
+.cmt-where { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
+.cmt-quote { margin: 0; padding: 4px 8px; background: var(--del-bg); border-radius: 4px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
+.cmt-old { border-left-color: var(--warn); }
+
+.pr { display: grid; gap: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--raised); }
+.pr header { display: flex; align-items: center; justify-content: space-between; }
+.pr h3 { font-size: 13px; font-weight: 600; }
+.pr p { margin: 0; overflow-wrap: anywhere; }
+.pr-title { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.pr-checks { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; font-size: 13px; }
+.pr-checks li { display: flex; align-items: center; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
+.pr-checks .chip { flex: none; }
+.notice-warn { color: var(--warn); background: var(--warn-soft); border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent); overflow-wrap: anywhere; }
+.notice-warn .icon { flex: none; margin-top: 2px; }
+.changes .row.wrap { flex-wrap: wrap; }
+.review-top .btn { white-space: normal; text-align: left; height: auto; min-height: 28px; max-width: 100%; padding-top: 4px; padding-bottom: 4px; }
