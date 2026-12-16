@@ -6,6 +6,7 @@ import { register } from 'node:module';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import * as gitOps from '../core/git.mjs';
+import { spawnJsonLines } from '../core/proc.mjs';
 import { enabledServers, forAcp, forClaude, forCodex, readManifest } from '../core/mcp.mjs';
 import { nextRun } from '../core/scheduler.mjs';
 import { TOOLS, createToolbox, validateInput } from '../core/sutra/tools.mjs';
@@ -180,6 +181,51 @@ test('worktree diffs include new, changed and deleted files, and merges refuse a
   await gitOps.removeWorktree(repo, tree, 'sutra/test');
   assert.equal(git(repo, 'branch', '--list', 'sutra/test'), '');
   assert.equal((await gitOps.repoInfo(tempDir(t))).git, false);
+});
+
+test('removing a worktree never deletes a folder that is not one', async t => {
+  const repo = tempRepo(t);
+  const other = join(tempDir(t), 'notes');
+  mkdirSync(other);
+  writeFileSync(join(other, 'keep.txt'), 'mine\n');
+  await gitOps.removeWorktree(repo, other, null);
+  assert.equal(readFileSync(join(other, 'keep.txt'), 'utf8'), 'mine\n');
+
+  // A worktree of some other repository is not this repository's to remove either.
+  const elsewhere = tempRepo(t);
+  const tree = join(tempDir(t), 'wt');
+  await gitOps.addWorktree(elsewhere, tree, 'sutra/else', (await gitOps.repoInfo(elsewhere)).head);
+  await gitOps.removeWorktree(repo, tree, null);
+  assert.ok(readFileSync(join(tree, 'README.md'), 'utf8'));
+  await gitOps.removeWorktree(elsewhere, tree, 'sutra/else');
+  assert.throws(() => readFileSync(join(tree, 'README.md')));
+});
+
+test('stopping a child process settles once it and what it started have gone', async t => {
+  const dir = tempDir(t);
+  // The child starts a second process, then both wait. Each prints its process id.
+  const script = join(dir, 'parent.mjs');
+  writeFileSync(script, [
+    "import { spawn } from 'node:child_process';",
+    "const inner = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });",
+    "console.log(JSON.stringify({ pid: process.pid, inner: inner.pid }));",
+    "setInterval(() => {}, 1000);"
+  ].join('\n'));
+  let closed = false;
+  const pids = await new Promise((resolve, reject) => {
+    const proc = spawnJsonLines(process.execPath, [script], { cwd: dir, onMessage: message => resolve({ ...message, proc }), onClose: () => { closed = true; reject(new Error('the child left early')); } });
+  });
+  const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  assert.ok(alive(pids.pid));
+  await pids.proc.stop();
+  assert.equal(closed, true, 'the promise waits for the process to close');
+  assert.equal(alive(pids.pid), false);
+  // Only Windows ends the tree in one call; elsewhere an agent is expected to stop its own children.
+  if (process.platform === 'win32') {
+    for (let tries = 0; tries < 40 && alive(pids.inner); tries++) await new Promise(done => setTimeout(done, 50));
+    assert.equal(alive(pids.inner), false, 'what the child started has gone too');
+  } else if (alive(pids.inner)) process.kill(pids.inner, 'SIGKILL');
+  assert.equal(await pids.proc.stop(), undefined, 'stopping again is harmless');
 });
 
 test('every agent gets the MCP servers through the launcher, without secret values in its settings', t => {

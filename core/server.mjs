@@ -283,11 +283,13 @@ export async function startServer({ port = 4517, host = '127.0.0.1', home, demo 
     async close() {
       clearInterval(beat);
       scheduler.stop();
-      hub.shutdown();
+      const agentsGone = hub.shutdown();
       store.flush();
       for (const stream of streams) stream.end();
       server.closeAllConnections?.();
       await new Promise(done => server.close(done));
+      await agentsGone;
+      store.flush();
     }
   };
 }

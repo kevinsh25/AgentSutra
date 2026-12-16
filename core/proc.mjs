@@ -18,6 +18,17 @@ function forChild(file, env) {
   return { ...(env || process.env), ELECTRON_RUN_AS_NODE: '1' };
 }
 
+// Windows has no signals: ending a process leaves whatever it started, and an agent
+// installed through npm is a .cmd file that starts the real program. taskkill ends the whole tree.
+export function killTree(child, signal = 'SIGTERM') {
+  if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return;
+  const plain = () => { try { child.kill(signal); } catch { /* already gone */ } };
+  if (process.platform !== 'win32') return plain();
+  try {
+    spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).once('error', plain);
+  } catch { plain(); }
+}
+
 // Start a child that speaks newline-delimited JSON on stdio. `onMessage`
 // receives each parsed line, `onClose` fires exactly once.
 export function spawnJsonLines(command, args, { cwd, env, onMessage, onClose, onStderr, maxLine = 32 * 1024 * 1024 }) {
@@ -27,12 +38,13 @@ export function spawnJsonLines(command, args, { cwd, env, onMessage, onClose, on
   const child = windowsShim
     ? spawn('"' + file + '"', args.map(quoteForCmd), { cwd, env, shell: true, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
     : spawn(file, args, { cwd, env, shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
-  let pending = '', stderr = '', closed = false, exited = null;
+  let pending = '', stderr = '', closed = false, exited = null, release;
+  const gone = new Promise(resolve => { release = resolve; });
   const finish = (code, signal, error) => {
     if (closed) return;
     closed = true;
     if (pending.trim()) deliver(pending);
-    onClose?.({ code, signal, error, stderr: stderr.trim() });
+    try { onClose?.({ code, signal, error, stderr: stderr.trim() }); } finally { release(); }
   };
   const deliver = line => {
     let message;
@@ -65,13 +77,17 @@ export function spawnJsonLines(command, args, { cwd, env, onMessage, onClose, on
       return true;
     },
     end() { if (!child.stdin.destroyed) child.stdin.end(); },
-    // Ask politely, then insist. Used on interrupt and shutdown.
+    // Ask politely, then insist. Used on interrupt and shutdown. The promise settles once the
+    // process has gone: until then Windows will not let its working folder be removed.
     stop(grace = 1500) {
-      if (closed) return;
+      if (closed) return gone;
       try { child.stdin.end(); } catch { /* already closed */ }
-      child.kill('SIGTERM');
-      const timer = setTimeout(() => { if (!closed) child.kill('SIGKILL'); }, grace);
-      timer.unref?.();
+      killTree(child);
+      if (process.platform !== 'win32') {
+        const timer = setTimeout(() => { if (!closed) child.kill('SIGKILL'); }, grace);
+        timer.unref?.();
+      }
+      return gone;
     }
   };
 }
