@@ -72,3 +72,26 @@ Files are stored in the session's own folder (`sessions/<id>/attachments/`, mode
 The model gets images in the format's own way (Anthropic image blocks, OpenAI `image_url` parts with a data URL). Text files are inlined between `-----BEGIN ATTACHED FILE-----` and `-----END ATTACHED FILE-----` lines with the file's name, ahead of your message. Images stay in the conversation and are sent again with each request until the message holding them is summarised, so a conversation with many large images reaches its limits sooner.
 
 If the model service refuses a request that carries an image (a model without vision, an animated GIF on an OpenAI-format service), the image is replaced in the saved conversation by a short note and the transcript says so, so the next message can go through. Text files stay. Only a refusal of that kind (HTTP 400, 413, 415 or 422 that is not about a full context) does this, not a network error or an overloaded service.
+
+## Command palette
+
+`Ctrl+K` (`Cmd+K` on a Mac) or `/` puts the cursor in the search box in the sidebar. With the box empty, or with words that match, it lists actions above the search results:
+
+- **New session**, and **Go to** each page: Dashboard, Models, Agents, MCP servers, Automations, Settings.
+- With a session open, **This session** actions that are also buttons there: stop the agent (while it works), change the permission mode, commit changes, open Changes, export as Markdown, open Commands. Commit is not offered while the agent works, as with its button.
+
+Type `>` first to see actions only. Typing words searches sessions as before and also narrows the actions. Use the arrow keys and Enter to choose, and Escape to close. Each action calls the same code as the button it matches; there is no separate route behind the palette.
+
+On a paired phone or tablet only the actions the device may use are listed: the approvals page, and stopping a running session. Devices cannot search.
+
+The box is a combobox: its list is announced as a list box, and the highlighted action is exposed with `aria-activedescendant`.
+
+## Dictation
+
+A microphone button in the message box fills it with what you say. It is off until you turn on **Dictation** under Settings.
+
+- It uses the browser's own speech recognition (`SpeechRecognition`, or `webkitSpeechRecognition` in Chrome, Edge and Safari). **In most browsers the speech is sent to the browser maker's service to be recognised.** AgentSutra sends nothing, records nothing and stores nothing; it only receives the words the browser hands back, into the box.
+- It only fills the box. You still press Send.
+- The desktop app does not have it, and a browser without speech recognition shows no button; Settings says why.
+- The page asks the browser for the microphone only when you press the button. AgentSutra sets no `Permissions-Policy` header, so the browser's default applies, which allows the microphone for the app's own address and not for embedded pages. The app also cannot be embedded in another page.
+

@@ -13,6 +13,7 @@ const defaults = () => ({
     defaultMode: 'ask',
     isolateByDefault: true,
     shareMcp: true,
+    dictation: false,   // a microphone button in the message box, see web/dictation.mjs
     limits: { dailyUsd: null, monthlyUsd: null },   // automations stop starting sessions at these reported costs, see core/usage.mjs
     agents: {},        // per provider overrides: { command, args, enabled, model }
     customAgents: [],  // extra ACP agents: { id, label, command, args }

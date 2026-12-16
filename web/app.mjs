@@ -29,7 +29,7 @@ function Sidebar({ route }) {
   const sessions = useStore(s => s.sessions);
   const providers = useStore(s => s.providers);
   const [showArchived, setShowArchived] = useState(false);
-  const searching = useStore(s => !!(s.searchQuery || '').trim());
+  const searching = useStore(s => !!(s.searchQuery || '').trim() || !!s.searchOpen);   // the palette's list replaces the session list while it is open
   const [, tick] = useState(0);
   useEffect(() => { const timer = setInterval(() => tick(n => n + 1), 60000); return () => clearInterval(timer); }, []);
 
@@ -57,7 +57,7 @@ function Sidebar({ route }) {
   return html`<nav class="sidebar" aria-label="Sessions">
     <a class="brand" href="#/new"><img src="/icon.svg" width="24" height="24" alt="" /><span>AgentSutra</span></a>
     ${!device && html`<a class="btn btn-primary new-btn" href="#/new"><${Icon} name="plus" /> New session</a>`}
-    ${!device && html`<${SearchBox} />`}
+    <${SearchBox} />
     <div class=${'nav-scroll' + (searching ? ' hidden' : '')}>
       ${waiting > 0 && html`<div class="nav-alert"><${Icon} name="shield" size=${14} /> ${waiting} ${waiting === 1 ? 'session needs' : 'sessions need'} your approval</div>`}
       ${groups.map(({ project, rows }) => html`<section key=${project.id}>

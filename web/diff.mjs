@@ -90,6 +90,9 @@ function FileDiff({ file, open, onToggle, review }) {
   </section>`;
 }
 
+// Commit, merge or discard. The Changes panel's buttons and the command palette both call this.
+export const gitAction = (sessionId, action, message = '', success) => attempt(() => api('POST', 'sessions/' + sessionId + '/git', { action, message }), success);
+
 export function ChangesPanel({ session, edits, onClose }) {
   const turn = useStore(s => s.turns[session.id] || 0);
   const [data, setData] = useState(null);
@@ -109,7 +112,7 @@ export function ChangesPanel({ session, edits, onClose }) {
 
   const act = async (action, success) => {
     setBusy(action);
-    await attempt(() => api('POST', 'sessions/' + session.id + '/git', { action, message }), success);
+    await gitAction(session.id, action, message, success);
     setBusy('');
     setMessage('');
     load();

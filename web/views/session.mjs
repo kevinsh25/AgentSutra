@@ -17,6 +17,9 @@ export function sendMessage(id, text, attachments = []) {
   return attempt(() => api('POST', 'sessions/' + id + '/messages', { text, ...(attachments.length ? { attachments } : {}) }));
 }
 
+export const interruptSession = id => attempt(() => api('POST', 'sessions/' + id + '/interrupt', {}));
+export const setSessionMode = (id, mode) => attempt(() => api('PATCH', 'sessions/' + id, { mode }));
+
 export function SessionMenu({ session }) {
   const [open, setOpen] = useState(false);
   const [dialog, setDialog] = useState(null);
@@ -60,6 +63,13 @@ export function SessionView({ id }) {
     if (session?.unread && document.visibilityState === 'visible') api('PATCH', 'sessions/' + id, { unread: false }).catch(() => {});
   }, [session?.unread, id]);
 
+  // The command palette opens the same two panels the buttons below open.
+  useEffect(() => {
+    const open = event => { if (event.detail === 'changes') setChanges(true); else if (event.detail === 'commands') setCommands(true); };
+    addEventListener('sutra-panel', open);
+    return () => removeEventListener('sutra-panel', open);
+  }, []);
+
   if (!session) return html`<main class="page"><${Empty} icon="search" title="Session not found">It may have been deleted. <a href="#/new">Start a new one</a>.<//></main>`;
   const working = session.status === 'running' || session.status === 'waiting';
   const usage = session.usage || {};
@@ -94,8 +104,8 @@ export function SessionView({ id }) {
         ${session.closed ? html`<div class="notice notice-info">This session is closed because its worktree was removed. The transcript is kept for reference.</div>`
           : html`<${Composer} autofocus busy=${working} placeholder=${working ? 'Add a follow-up; it is sent when the agent finishes…' : 'Reply to ' + provider.label + '…'}
               attach=${provider.kind === 'sutra' ? { sessionId: id } : { unsupported: provider.label }}
-              onSend=${(text, attachments) => sendMessage(id, text, attachments)} onStop=${() => attempt(() => api('POST', 'sessions/' + id + '/interrupt', {}))}>
-            <${ModeSelect} value=${session.mode} onChange=${mode => update({ mode })} />
+              onSend=${(text, attachments) => sendMessage(id, text, attachments)} onStop=${() => interruptSession(id)}>
+            <${ModeSelect} value=${session.mode} onChange=${mode => setSessionMode(id, mode)} />
             <input class="input input-sm mono" list=${'models-' + id} placeholder="Model (default)" defaultValue=${session.model} key=${session.model}
               onChange=${event => update({ model: event.target.value.trim() })} aria-label="Model" disabled=${working} />
             <datalist id=${'models-' + id}>${models.map(model => html`<option value=${model.id}>${model.name}</option>`)}</datalist>
