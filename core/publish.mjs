@@ -15,7 +15,7 @@ function quietEnv() {
 }
 // ssh must not ask a question either, unless the person chose how ssh runs: the environment or `core.sshCommand`
 // (repository or global) then decides, and the time limit still ends a prompt.
-async function pushEnv(cwd) {
+export async function pushEnv(cwd) {
   const env = quietEnv();
   if (env.GIT_SSH_COMMAND || env.GIT_SSH || (await git(cwd, ['config', '--get', 'core.sshCommand'])).stdout.trim()) return env;
   return { ...env, GIT_SSH_COMMAND: 'ssh -o BatchMode=yes' };
