@@ -84,7 +84,7 @@ const alive = pid => { try { process.kill(pid, 0); return true; } catch (error) 
 // the browser: nothing in this module reads a command from a transcript, a diff or anything an agent wrote.
 // That includes the history file, which an agent with a shell can write: what it holds is only ever shown.
 // The lines offered for recall are kept in memory, per session, for lines run through `start` in this process.
-export function createCommands({ store, get, leaving, broadcast, limitMs = COMMAND_LIMIT_MS }) {
+export function createCommands({ store, get, leaving, broadcast, sandbox, limitMs = COMMAND_LIMIT_MS }) {
   const runs = new Map();    // session id -> the running command
   const typed = new Map();   // session id -> lines run in this process, oldest first (never read from disk)
 
@@ -106,7 +106,8 @@ export function createCommands({ store, get, leaving, broadcast, limitMs = COMMA
         exitCode: number(entry.exitCode), signal: typeof entry.signal === 'string' ? text(entry.signal, 20) : null,
         startedAt: number(entry.startedAt), finishedAt: number(entry.finishedAt),
         output: typeof entry.output === 'string' ? text(entry.output, STORED_TAIL).slice(-STORED_TAIL) : '', cut: entry.cut === true,
-        ...(typeof entry.note === 'string' ? { note: text(entry.note, 300) } : {})
+        ...(typeof entry.note === 'string' ? { note: text(entry.note, 300) } : {}),
+        ...(typeof entry.image === 'string' ? { image: text(entry.image, 200) } : {})
       }));
     } catch { return []; }
   }
@@ -161,7 +162,8 @@ export function createCommands({ store, get, leaving, broadcast, limitMs = COMMA
     if (runs.has(id)) throw new HttpError(409, 'A command is already running in this session. Wait for it to finish, or stop it.');
     if (runs.size >= MAX_RUNNING) throw new HttpError(409, MAX_RUNNING + ' commands are already running. Wait for one to finish, or stop one.');
 
-    const run = { id: newId('c_'), line, status: 'running', exitCode: null, signal: null, startedAt: now(), finishedAt: null };
+    const boxed = sandbox?.configFor(meta) || null;   // the project's sandbox: the command runs in a container, see core/sandbox.mjs
+    const run = { id: newId('c_'), line, status: 'running', exitCode: null, signal: null, startedAt: now(), finishedAt: null, ...(boxed ? { image: boxed.image } : {}) };
     let buffer = '', cut = false, timer = null, drain = null, killTimer = null, limitTimer = null, child = null;
     let finished = false, stopRequested = false, timedOut = false;
     let keys = savedKeys(store);   // read when the command starts and again when it ends, not on every update
@@ -187,6 +189,7 @@ export function createCommands({ store, get, leaving, broadcast, limitMs = COMMA
     function halt() {
       if (finished) return gone;
       stopRequested = true;
+      if (child?.stop) return child.stop().then(() => gone);   // a container is ended by name, not only its client
       killGroup(child);
       if (process.platform !== 'win32' && child && !killTimer) { killTimer = setTimeout(() => killGroup(child, 'SIGKILL'), 1500); killTimer.unref?.(); }
       return gone;
@@ -196,7 +199,7 @@ export function createCommands({ store, get, leaving, broadcast, limitMs = COMMA
       finished = true;
       for (const handle of [timer, drain, killTimer, limitTimer]) clearTimeout(handle);
       timer = null;
-      if (child && process.platform !== 'win32') killGroup(child, 'SIGKILL');   // nothing it started may stay in the folder
+      if (child && !child.stop && process.platform !== 'win32') killGroup(child, 'SIGKILL');   // nothing it started may stay in the folder
       try { rmSync(recordPath(id), { force: true }); } catch { /* the session folder was removed meanwhile */ }
       runs.delete(id);
       Object.assign(run, { status: stopRequested && status !== 'error' ? 'stopped' : status, exitCode, signal: signal || null, finishedAt: now(), ...(timedOut ? { note: 'stopped: time limit' } : {}) });
@@ -210,6 +213,24 @@ export function createCommands({ store, get, leaving, broadcast, limitMs = COMMA
     runs.set(id, { ...run, gone, stop: halt, snapshot });
     const shell = shellFor(line, process.env);
     const env = agentEnv({ NO_COLOR: '1', TERM: 'dumb', ...shell.env });
+    if (boxed) {
+      // Only the container runs it. If the sandbox cannot start, the command is refused and nothing runs here.
+      child = sandbox.launch(meta, { shell: line });
+      typed.set(id, [...(typed.get(id) || []).filter(entry => entry !== line), line].slice(-HISTORY));
+      limitTimer = setTimeout(() => { timedOut = true; halt(); }, limitMs);
+      limitTimer.unref?.();
+      child.stdout.setEncoding('utf8');
+      child.stderr.setEncoding('utf8');
+      child.stdout.on('data', add);
+      child.stderr.on('data', add);
+      child.once('error', error => { add(error.message + '\n'); finish('error', null); });
+      child.once('close', (code, signal) => {
+        if (code === 125 && !stopRequested) add('\n[docker and podman use exit code 125 when they could not start the container. Nothing ran on this computer.]\n');
+        finish(code === 0 ? 'exited' : 'failed', code, signal);
+      });
+      broadcast({ type: 'command', sessionId: id, run: snapshot() });
+      return snapshot();
+    }
     try {
       child = spawn(shell.file, shell.args, { cwd: meta.cwd, env, windowsHide: true, windowsVerbatimArguments: shell.verbatim, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
     } catch (error) {

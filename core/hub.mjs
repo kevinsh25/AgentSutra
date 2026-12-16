@@ -4,6 +4,7 @@ import { resolveAttachments } from './attachments.mjs';
 import { createCheckpoints } from './checkpoints.mjs';
 import { createChecks, parseCheck } from './checks.mjs';
 import { createCommands } from './commands.mjs';
+import { createSandbox, parseSandbox } from './sandbox.mjs';
 import { createComments } from './comments.mjs';
 import { createFiles } from './files.mjs';
 import * as git from './git.mjs';
@@ -73,8 +74,10 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     store.saveMeta(session.meta);
     broadcast({ type: 'session', session: session.meta });
   }
-  const checks = createChecks({ store, touch });
-  const commands = createCommands({ store, get, leaving, broadcast, limitMs: commandLimitMs });   // typed by a person in the commands panel; see core/commands.mjs
+  const sandbox = createSandbox({ store });   // the optional container for commands, set by the person per project; see core/sandbox.mjs
+  sandbox.cleanup().catch(() => {});          // containers an earlier run left behind
+  const checks = createChecks({ store, touch, sandbox });
+  const commands = createCommands({ store, get, leaving, broadcast, sandbox, limitMs: commandLimitMs });   // typed by a person in the commands panel; see core/commands.mjs
   const terminals = createTerminals({ store, get, leaving });   // typed by a person in the terminal panel; see core/terminal.mjs
   const files = createFiles({ store, get });                   // the read-only file view; see core/files.mjs
   // Files are put back to an earlier checkpoint only while nothing is writing to the folder; see core/checkpoints.mjs.
@@ -206,6 +209,7 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
       settings: store.state.settings,
       dataDir: store.sessionDir(meta.id),
       home: store.root,
+      sandbox: () => { const config = sandbox.configFor(meta); return config ? { image: config.image, launch: command => sandbox.launch(meta, { shell: command }) } : null; },
       mcpServers,
       emit: emitter(session),
       requestPermission: (request, tag) => requestPermission(session, request, tag),
@@ -377,12 +381,13 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     broadcast({ type: 'projects', projects: store.state.projects });
   }
 
-  // Only the person can set a check, and it is the one thing a project patch may change.
+  // Only the person can set a check or a sandbox, and they are the only things a project patch may change.
   function updateProject(id, patch) {
     const target = project(id);
-    if (!record(patch) || !('check' in patch)) throw new HttpError(400, 'Nothing to change.');
-    const check = parseCheck(patch.check);
-    if (check) target.check = check; else delete target.check;
+    if (!record(patch) || !('check' in patch || 'sandbox' in patch)) throw new HttpError(400, 'Nothing to change.');
+    const check = 'check' in patch ? parseCheck(patch.check) : undefined, boxed = 'sandbox' in patch ? parseSandbox(patch.sandbox) : undefined;
+    if ('check' in patch) { if (check) target.check = check; else delete target.check; }
+    if ('sandbox' in patch) { if (boxed) target.sandbox = boxed; else delete target.sandbox; }
     store.save();
     broadcast({ type: 'projects', projects: store.state.projects });
     return target;
@@ -670,6 +675,7 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
   review.followStart(() => sessions.values());
 
   return {
+    sandbox,
     commandRunning: id => { const found = sessions.get(id); return !!found && commands.running(found); },
     checkpoints: { overview: checkpoints.overview, diff: checkpoints.diff, restore: checkpoints.restore },
     review, terminals, files, commands: { start: (id, line) => { if (get(id).publishing) throw new HttpError(409, 'This session\'s branch is being published. Wait for it to finish.'); return commands.start(id, line); }, state: commands.state, stop: id => commands.stop(get(id)).then(() => commands.state(id)) },
@@ -689,6 +695,7 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     shutdown() {
       const closing = [];
       review.followStop();
+      closing.push(sandbox.stopAll());
       for (const session of sessions.values()) {
         session.stopping = true;
         if (session.busy) { session.meta.status = 'idle'; store.saveMeta(session.meta); }

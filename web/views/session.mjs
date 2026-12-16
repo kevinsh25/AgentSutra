@@ -61,6 +61,7 @@ export function SessionView({ id }) {
   const [commands, setCommands] = useState(false);
   const [files, setFiles] = useState(false);
   const [terminal, setTerminal] = useState(false);
+  const project = useStore(state => state.projects.find(entry => entry.id === session?.projectId));
   const [changes, setChanges] = useState(() => localStorage.getItem('sutra.changes') !== '0');
   useEffect(() => { try { localStorage.setItem('sutra.changes', changes ? '1' : '0'); } catch { /* private mode */ } }, [changes]);
   useEffect(() => {
@@ -98,6 +99,7 @@ export function SessionView({ id }) {
           <span class="chip"><${ProviderMark} id=${session.provider} label=${provider.label} size=${16} /> ${provider.label}${session.activeModel ? html` <span class="muted mono">${session.activeModel}</span>` : ''}</span>
           ${session.worktree && html`<span class="chip mono" title=${session.worktree.removed ? 'Worktree removed' : session.cwd}><${Icon} name="branch" size=${13} /> ${session.worktree.branch}${session.worktree.merged ? ' · merged' : ''}</span>`}
           ${usage.turns > 0 && (usage.inputTokens > 0 || usage.outputTokens > 0) && html`<span class="chip muted" title="Tokens read and written across this session, including cached context">${tokens(usage.inputTokens)} in · ${tokens(usage.outputTokens)} out${usage.costUsd ? ' · $' + usage.costUsd.toFixed(usage.costUsd < 1 ? 3 : 2) : ''}</span>`}
+          ${project?.sandbox && html`<span class="chip" title=${'Checks, the Commands panel and the built-in agent\'s shell tool run in ' + project.sandbox.image + '. External agents and the terminal do not.'}><${Icon} name="shield" size=${13} /> Sandboxed commands</span>`}
           ${session.groupId && html`<a class="chip link" href=${'#/g/' + session.groupId}><${Icon} name="columns" size=${13} /> Compare</a>`}
           <${CheckChip} session=${session} onClick=${() => setOutput(true)} />
           <${PickButton} session=${session} />

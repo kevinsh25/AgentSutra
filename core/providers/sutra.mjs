@@ -81,7 +81,7 @@ export function openSutra(ctx, definition) {
   const secrets = createSecrets(home);
   let secret = '';   // the key of the request being built, for hiding it in errors
   const historyPath = join(ctx.dataDir, 'sutra-history.json');
-  const toolbox = createToolbox({ cwd, home });
+  const toolbox = createToolbox({ cwd, home, sandbox: ctx.sandbox });
   const run = newId();
   const always = new Set();
   const servers = new Map();

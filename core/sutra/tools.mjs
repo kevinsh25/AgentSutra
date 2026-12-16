@@ -75,7 +75,9 @@ function* walk(root, limit = 20000) {
   }
 }
 
-export function createToolbox({ cwd, home }) {
+// `sandbox` is a function that returns { image, launch(command) } while the session's project has a sandbox, else null;
+// it is asked at every command, so the setting takes effect at once. See core/sandbox.mjs.
+export function createToolbox({ cwd, home, sandbox }) {
   const abs = path => isAbsolute(path) ? resolve(path) : resolve(cwd, path);
   const show = path => { const rel = relative(cwd, path); return rel && !rel.startsWith('..') && !isAbsolute(rel) ? rel.split(sep).join('/') : path; };
   // Resolve symlinks before deciding whether a path is in the working folder,
@@ -96,7 +98,7 @@ export function createToolbox({ cwd, home }) {
   const inside = path => { const rel = relative(root, real(abs(path))); return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel)); };
   const running = new Set();
   // A command runs in its own process group, or on Windows its own tree, so what it started ends with it.
-  const end = child => { try { process.platform === 'win32' ? killTree(child) : process.kill(-child.pid, 'SIGKILL'); } catch { /* already gone */ } };
+  const end = child => { if (child.stop) { child.stop(); return; } try { process.platform === 'win32' ? killTree(child) : process.kill(-child.pid, 'SIGKILL'); } catch { /* already gone */ } };
 
   const impl = {
     read_file({ path, offset, limit }) {
@@ -173,7 +175,8 @@ export function createToolbox({ cwd, home }) {
     bash({ command, timeout_seconds: seconds }, { signal }) {
       return new Promise(resolveRun => {
         const windows = process.platform === 'win32';
-        const child = windows
+        const boxed = sandbox?.() || null;
+        const child = boxed ? boxed.launch(command) : windows
           // With /s, cmd.exe removes the first and the last quote of what follows /c. The outer pair is there to be
           // removed, so a command that itself starts and ends with a quote arrives whole.
           ? spawn(commandShell(), ['/d', '/s', '/c', '"' + command + '"'], { cwd, windowsHide: true, windowsVerbatimArguments: true })
@@ -213,7 +216,7 @@ export function createToolbox({ cwd, home }) {
     // What the transcript and the approval prompt show for a call.
     describe(name, input) {
       const file = typeof input.path === 'string' ? show(abs(input.path)) : '';
-      if (name === 'bash') return { title: input.command || 'Shell command' };
+      if (name === 'bash') return { title: input.command || 'Shell command', ...(sandbox?.() ? { detail: 'ran in ' + sandbox().image } : {}) };
       if (name === 'write_file') {
         let before = '';
         try { before = readFileSync(abs(input.path), 'utf8'); } catch { /* new file */ }
