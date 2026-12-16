@@ -155,6 +155,8 @@ function ConnectionForm({ preset, connection, dataDir, tested, onClose, onSaved 
           <label class="check"><input type="checkbox" checked=${agentTool} onChange=${event => setAgentTool(event.target.checked)} aria-describedby="mdl-tool-hint" />
             <span>Also offer ${toolName} on ${label.trim() || 'this connection'}</span></label>
           <p class="hint" id="mdl-tool-hint">Off by default. Turning it on gives this connection's key to the ${toolName} program on this computer each time such a session starts, and that program, not AgentSutra, then decides where requests go.
+            ${toolName === 'Codex' ? 'Codex is told to keep the key out of the commands it runs.' : 'Claude Code reads the key once when it starts, not from its environment, so the commands it runs do not inherit it. On Windows it can only be given the key as an environment variable, which its commands can read.'}
+            A command that runs with full access can still read another program's environment on this computer, and ${toolName} keeps its own history files, which AgentSutra cannot clean.
             It appears in the agent list as "${toolName} on ${label.trim() || 'Name'}".${apiFormat === 'openai' ? ' Codex speaks only the OpenAI Responses API to a custom service, so the service must offer /responses, not just /chat/completions.' : ''}
             ${toolName} must be installed on this computer.</p>
         </div>
