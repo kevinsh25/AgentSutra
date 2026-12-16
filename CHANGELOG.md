@@ -49,6 +49,8 @@ AgentSutra becomes an app for running coding agents, not only a manager for thei
 - An optional container sandbox per project ([guide](docs/sandbox.md)): the project's check, the Commands panel and the built-in agent's shell tool run in a container made with your own `docker` or `podman`, from an image already on your computer, with the network off by default. If the container cannot start, the command is refused and never run on the computer.
 - **Import a session** for Claude Code and Codex ([guide](docs/sessions.md)): the list reads the agent's own saved files, and an imported conversation continues through the agent's own resume when the program is installed and the folder is inside the project. Otherwise it is history only. The old transcript is never pasted into a prompt.
 - **Send now** and **Stop and send** on a queued message, and Ctrl or Cmd+Enter in the message box while the agent works. The built-in agent and Claude Code read the message at their next step; other agents are stopped and sent the message as the next turn.
+- A setup command per project ([guide](docs/setup.md)): one program that runs in every new worktree, hand-off and team worker before the agent's first message, with its output at the top of the session and a choice to run it again or continue when it does not finish.
+- Project actions ([guide](docs/actions.md)): up to 12 named programs run in a session's folder with one click. An action that keeps running gets a free loopback `PORT` and a link in the session.
 
 ### Changed
 
@@ -59,6 +61,7 @@ AgentSutra becomes an app for running coding agents, not only a manager for thei
 
 ### Fixed
 
+- The check settings dialog did not open, because of a bare `<` in its help text. A message that was still queued when the app closed is shown as not sent after a restart.
 - On Windows, deleting or discarding a session whose agent had just been stopped could leave its worktree folder behind, because the agent's process was still using it. Stopping an agent now ends everything it started, and the app waits for it to go before removing the folder. The app's tests pass on Windows and are required in CI.
 - The desktop package left out `login-path.mjs`, which `main.mjs` imports, so a packaged app could not start.
 - An agent that speaks the Agent Client Protocol and lists its "always allow" option first no longer turns a plain **Allow** into a permission that lasts. Options are chosen by kind, and an agent that offers no one-time option is answered only by an explicit **Always allow**.
