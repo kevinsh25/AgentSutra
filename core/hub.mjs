@@ -7,7 +7,7 @@ import { createComments } from './comments.mjs';
 import * as git from './git.mjs';
 import { enabledServers } from './mcp.mjs';
 import { applyPatch, patchName, sha256, snapshotPatch } from './patch.mjs';
-import { createPublish } from './publish.mjs';
+import { createPublish, PUBLISHING } from './publish.mjs';
 import { createPull } from './pull.mjs';
 import { HttpError, clip, isDirectory, newId, now, record, slug, titleFrom } from './util.mjs';
 
@@ -238,6 +238,11 @@ export function createHub({ store, providers }) {
     if (session.removing || session.gone) throw new HttpError(409, 'This session is being removed.');
   }
 
+  // While a branch is being published nothing else may touch it: Git is committing and pushing it.
+  function publishing(session) {
+    if (session.publishing) throw new HttpError(409, PUBLISHING);
+  }
+
   // After a clean turn, run the project's check if it is set to run by itself and there is a folder to run it in.
   function autoCheck(session) {
     const check = store.state.projects.find(entry => entry.id === session.meta.projectId)?.check;
@@ -251,7 +256,7 @@ export function createHub({ store, providers }) {
     if (tree && !tree.removed && isDirectory(tree.path)) {
       try { digest = sha256((await snapshotPatch(tree.path, tree.base)).bytes); } catch { /* unknown: a brief will then call the result outdated */ }
     }
-    if (session.busy || session.removing || session.gone || session.meta.closed || checks.running(session) || !isDirectory(session.meta.cwd)) return false;
+    if (session.busy || session.publishing || session.removing || session.gone || session.meta.closed || checks.running(session) || !isDirectory(session.meta.cwd)) return false;
     checks.start(session, check, digest);
     return true;
   }
@@ -259,6 +264,7 @@ export function createHub({ store, providers }) {
     const session = get(id);
     const check = project(session.meta.projectId).check;
     leaving(session);
+    publishing(session);
     if (session.busy) throw new HttpError(409, 'Wait for the agent to finish, or stop it first.');
     if (!check) throw new HttpError(409, 'This project has no check yet. Set one from the project\'s card on the dashboard.');
     if (session.meta.closed || !isDirectory(session.meta.cwd)) throw new HttpError(409, 'This session\'s folder no longer exists, so there is nothing to check.');
@@ -281,6 +287,7 @@ export function createHub({ store, providers }) {
     if (text.length > 400000) throw new HttpError(413, 'That message is too long.');
     if (session.meta.closed) throw new HttpError(409, 'This session is closed because its worktree was removed.');
     leaving(session);
+    publishing(session);
     const itemId = newId('u_');
     const extra = files.length ? { attachments: files } : {};
     if (session.busy) {
@@ -419,6 +426,7 @@ export function createHub({ store, providers }) {
 
   async function deleteSession(id) {
     const session = get(id);
+    publishing(session);
     session.removing = true;
     session.stopping = true;
     session.queue.length = 0;
@@ -448,6 +456,7 @@ export function createHub({ store, providers }) {
     const session = get(id);
     const meta = session.meta;
     leaving(session);
+    publishing(session);
     if (session.busy) throw new HttpError(409, 'Wait for the agent to finish, or stop it first.');
     // A check may be writing files at this moment; committing or merging now would take them along.
     if (action !== 'discard' && checks.running(session)) throw new HttpError(409, 'Wait for the check to finish, or stop it first.');
@@ -544,6 +553,7 @@ export function createHub({ store, providers }) {
   async function handoff(id, { provider, model, mode, prompt } = {}) {
     const source = get(id);
     const meta = source.meta;
+    publishing(source);
     if (source.busy) throw new HttpError(409, 'Wait for the agent to finish, or stop it first.');
     const tree = changesOf(source);
     const agent = providers.get(provider);
@@ -558,6 +568,7 @@ export function createHub({ store, providers }) {
     if (!isDirectory(target.path)) throw new HttpError(409, 'The project folder is missing.');
     const { bytes } = await snapshotPatch(tree.path, tree.base);
     if (!bytes.length) throw new HttpError(409, 'This session has no changes to hand over yet.');
+    publishing(source);
     if (source.busy) throw new HttpError(409, 'Wait for the agent to finish, or stop it first.');
 
     const newSessionId = newId('s_');
@@ -596,7 +607,7 @@ export function createHub({ store, providers }) {
   // Comments on diff lines, publishing a branch, and the pull request's status; see core/comments.mjs, publish.mjs, pull.mjs.
   const review = {
     ...createComments({ store, get, leaving, diff: sessionDiff, send }),
-    ...createPublish({ get, leaving, checks, touch, note: (session, text) => emitter(session).info(text) }),
+    ...createPublish({ get, leaving, checks, touch, diff: sessionDiff, note: (session, text) => emitter(session).info(text) }),
     ...createPull({ get })
   };
   const publish = review.publish;   // publish.mjs only knows about checks

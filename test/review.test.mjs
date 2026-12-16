@@ -3,10 +3,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { createServer as createTcpServer } from 'node:net';
 import { createServer, request as httpRequest } from 'node:http';
 import { join } from 'node:path';
-import { describeRemote, githubLink, plain, pullRequestUrl, stripCredentials, validBranch } from '../core/forge.mjs';
-import { cleanup, git, idle, startApp, tempDir, tempRepo } from './helpers.mjs';
+import { describeRemote, githubLink, hideCredentials, plain, pullRequestUrl, stripCredentials, validBranch } from '../core/forge.mjs';
+import { createPublish } from '../core/publish.mjs';
+import { normalizePull } from '../core/pull.mjs';
+import { cleanup, git, idle, startApp, tempDir, tempRepo, waiting } from './helpers.mjs';
 
 // A project with a bare repository as its remote, and one idle session in its own worktree.
 async function setup(t, { remote = true, isolate = true } = {}) {
@@ -25,6 +29,25 @@ async function setup(t, { remote = true, isolate = true } = {}) {
   return { ...kit, repo, bare, project, session, work, comments, base: 'sessions/' + session.id };
 }
 const refs = bare => git(bare, 'for-each-ref', '--format=%(refname)').split('\n').filter(Boolean);
+// Stands in for ssh: the remote command's git program runs against a local bare repository, so an ssh address can be pushed to
+// without a network. It is installed as `core.sshCommand`, as a person would, and notes that it was used.
+function sshStandIn(t, repo, bare) {
+  const dir = tempDir(t, 'sutra-ssh-');
+  const script = join(dir, 'ssh.cjs'), used = join(dir, 'used.txt');
+  writeFileSync(script, `const { spawnSync } = require('child_process');
+require('fs').appendFileSync(${JSON.stringify(used)}, 'x');
+const wanted = /^git-(receive|upload)-pack/.exec(process.argv.at(-1));
+if (!wanted) process.exit(255);
+process.exit(spawnSync('git', [wanted[1] + '-pack', ${JSON.stringify(bare)}], { stdio: 'inherit' }).status ?? 255);
+`);
+  const quoted = path => '"' + path.replace(/\\/g, '/') + '"';
+  git(repo, 'config', 'core.sshCommand', quoted(process.execPath) + ' ' + quoted(script));
+  return { used: () => existsSync(used) };
+}
+const waitFor = async (condition, ms = 15000) => {
+  const started = Date.now();
+  while (!condition()) { if (Date.now() - started > ms) assert.fail('timed out'); await new Promise(resolve => setTimeout(resolve, 25)); }
+};
 const fails = (promise, status, pattern) => assert.rejects(promise, error => error.status === status && (!pattern || pattern.test(error.data.error)), 'expected ' + status + ' ' + (pattern || ''));
 
 // ---- comments -----------------------------------------------------------------------------------------
@@ -85,14 +108,14 @@ test('a comment becomes outdated when its line changes, and is not pointed at an
 
 test('sending comments makes one message per request, quotes each line, and clears what was sent', async t => {
   const { call, comments, work, until, session, base } = await setup(t);
-  work('a.txt', 'alpha\nbeta\ngamma\n');
+  work('a.txt', 'alpha\nbeta\ngamma\ndelta\nepsilon\n');
   work('README.md', '# changed\n');
   const post = (path, side, line, text) => call('POST', base + '/comments', { path, side, line, text });
-  await post('a.txt', 'new', 3, 'Third line\nsecond paragraph');
+  await post('a.txt', 'new', 5, 'Fifth line\nsecond paragraph');
   await post('a.txt', 'new', 1, 'First line');
   await post('README.md', 'old', 1, 'Do not drop the old title');
-  const stale = await post('a.txt', 'new', 2, 'About beta');
-  work('a.txt', 'alpha\nBETA\ngamma\n');
+  const stale = await post('a.txt', 'new', 3, 'About gamma');
+  work('a.txt', 'alpha\nbeta\nGAMMA\ndelta\nepsilon\n');
 
   const sent = await call('POST', base + '/comments/send', {});
   assert.equal(sent.sent, 3);
@@ -102,17 +125,17 @@ test('sending comments makes one message per request, quotes each line, and clea
   assert.equal(users.length, 1, 'all comments travel in one message');
   const text = users[0].text;
   assert.match(text, /File: README\.md\nRemoved line \(line 1 before your change\):\n> # test\nComment: Do not drop the old title/);
-  assert.match(text, /File: a\.txt\nLine 1:\n> alpha\nComment: First line\n\nLine 3:\n> gamma\nComment: Third line\n {2}second paragraph/);
+  assert.match(text, /File: a\.txt\nLine 1:\n> alpha\nComment: First line\n\nLine 5:\n> epsilon\nComment: Fifth line\n {2}second paragraph/);
   assert.ok(text.indexOf('File: README.md') < text.indexOf('File: a.txt'), 'one section per file');
   assert.equal((text.match(/File: /g) || []).length, 2);
-  assert.doesNotMatch(text, /About beta/);
+  assert.doesNotMatch(text, /About gamma/);
 
   assert.deepEqual((await comments()).map(comment => comment.id), [stale.id], 'sent comments are cleared, the outdated one stays');
   await fails(call('POST', base + '/comments/send', {}), 409, /outdated/);
   const all = await call('POST', base + '/comments/send', { includeOutdated: true });
   assert.equal(all.sent, 1);
   const last = (await until(session.id, v => idle(v) && v.items.filter(item => item.type === 'user').length === 2)).items.filter(item => item.type === 'user').at(-1);
-  assert.match(last.text, /Line 2 \(this line has changed since I wrote the comment\):\n> beta\nComment: About beta/);
+  assert.match(last.text, /Line 3 \(this line has changed since I wrote the comment\):\n> gamma\nComment: About gamma/);
   assert.deepEqual(await comments(), []);
   await fails(call('POST', base + '/comments/send', {}), 409, /no comments/);
 });
@@ -263,18 +286,45 @@ test('publishing commits the changes and pushes only the session branch to the r
 
 test('publishing for a GitHub remote returns the page where the pull request can be opened', async t => {
   const { call, work, bare, repo, session, base } = await setup(t);
-  git(repo, 'remote', 'set-url', 'origin', 'https://ghp_SECRETTOKEN@github.com/acme/widget.git');
-  git(repo, 'remote', 'set-url', '--push', 'origin', bare);   // the push goes to the local repository
+  const ssh = sshStandIn(t, repo, bare);
+  git(repo, 'remote', 'set-url', 'origin', 'https://ghp_FETCHSECRET@github.com/other/upstream.git');
+  git(repo, 'remote', 'set-url', '--push', 'origin', 'ssh://ghp_SECRETTOKEN@github.com/acme/widget.git');   // the push goes to a local repository through the stand-in
   work('a.txt', 'alpha\n');
   const plan = await call('GET', base + '/publish');
-  assert.equal(plan.remotes[0].url, describeRemote(bare).display, 'the push destination is shown, without credentials');
+  assert.equal(plan.remotes[0].url, 'ssh://github.com/acme/widget.git', 'the push destination is shown, without credentials');
   assert.equal(plan.remotes[0].forge, 'github');
   assert.equal(plan.remotes[0].host, 'github.com');
   assert.equal(plan.defaultRemote, 'origin');
   const result = await call('POST', base + '/publish', {});
-  assert.equal(result.published.url, 'https://github.com/acme/widget/pull/new/' + session.worktree.branch);
+  assert.equal(result.published.url, 'https://github.com/acme/widget/pull/new/' + session.worktree.branch, 'the page is for the repository pushed to, not the one fetched from (a fork)');
   assert.equal(result.host, 'github.com');
-  assert.doesNotMatch(JSON.stringify([plan, result]), /SECRETTOKEN/);
+  assert.equal(ssh.used(), true);
+  assert.deepEqual(refs(bare), ['refs/heads/' + session.worktree.branch]);
+  assert.doesNotMatch(JSON.stringify([plan, result]), /SECRETTOKEN|FETCHSECRET/);
+});
+
+test('publishing uses the ssh command the person configured instead of overriding it', async t => {
+  const { call, work, bare, repo, session, base } = await setup(t);
+  const ssh = sshStandIn(t, repo, bare);   // core.sshCommand names a program that is not ssh
+  git(repo, 'remote', 'set-url', 'origin', 'ssh://git@git.example.com/acme/widget.git');
+  work('a.txt', 'alpha\n');
+  await call('POST', base + '/publish', {});
+  assert.equal(ssh.used(), true, 'git ran the configured command, not "ssh -o BatchMode=yes"');
+  assert.deepEqual(refs(bare), ['refs/heads/' + session.worktree.branch]);
+});
+
+test('publishing never pushes tags or submodules that configuration would add', async t => {
+  const { call, work, bare, repo, session, base } = await setup(t);
+  git(repo, 'config', 'push.followTags', 'true');
+  git(repo, 'config', 'push.recurseSubmodules', 'on-demand');
+  work('a.txt', 'alpha\n');
+  git(session.cwd, 'add', '.');
+  git(session.cwd, 'commit', '-qm', 'tagged work');
+  git(session.cwd, 'tag', '-a', 'v1', '-m', 'release');   // an annotated tag on a commit the push carries
+  work('b.txt', 'beta\n');
+  await call('POST', base + '/publish', {});
+  assert.deepEqual(refs(bare), ['refs/heads/' + session.worktree.branch], 'the tag did not arrive');
+  assert.equal(git(repo, 'tag', '-l'), 'v1', 'the tag exists, so it was Git that was held back');
 });
 
 test('publishing refuses plainly when it cannot do its job, and never pushes anything else', async t => {
@@ -434,11 +484,12 @@ if (args[0] === 'pr') {
   };
 }
 
-// A published session whose remote reads as GitHub but whose pushes go to a local repository.
+// A published session whose remote reads as GitHub but whose pushes go to a local repository (through the ssh stand-in).
 async function published(t) {
   const kit = await setup(t);
+  sshStandIn(t, kit.repo, kit.bare);
   git(kit.repo, 'remote', 'set-url', 'origin', 'https://github.com/acme/widget.git');
-  git(kit.repo, 'remote', 'set-url', '--push', 'origin', kit.bare);
+  git(kit.repo, 'remote', 'set-url', '--push', 'origin', 'ssh://tester@github.com/acme/widget.git');
   kit.work('a.txt', 'alpha\n');
   const result = await kit.call('POST', kit.base + '/publish', {});
   return { ...kit, head: result.published.head, pull: () => kit.call('GET', kit.base + '/pull') };
@@ -466,9 +517,9 @@ test('pull request status: passing checks, shown per check and for the commit th
   assert.equal(result.feedback, null, 'nothing failed and nobody commented, so there is nothing to send');
   // What was asked of gh: one pull request by branch name in the right repository, and a read of its line comments. Nothing else.
   const calls = gh.calls();
-  assert.deepEqual(calls[0].slice(0, 4), ['pr', 'view', '--repo', 'acme/widget']);
+  assert.deepEqual(calls[0].slice(0, 4), ['pr', 'view', '--repo', 'github.com/acme/widget'], 'the host is named, so GH_HOST cannot send the lookup elsewhere');
   assert.equal(calls[0].at(-1), session.worktree.branch);
-  assert.deepEqual(calls[1].slice(0, 2), ['api', 'repos/acme/widget/pulls/12/comments?per_page=50']);
+  assert.deepEqual(calls[1], ['api', 'repos/acme/widget/pulls/12/comments?per_page=50&sort=created&direction=desc', '--hostname', 'github.com'], 'the newest comments are asked for');
   for (const call of calls) assert.ok(!call.some(arg => /^(-X|--method|-f|-F|--field|--raw-field|--input|comment|review|merge|close|reopen|edit|create)$/i.test(arg)), 'only reads: ' + call.join(' '));
 });
 
@@ -483,7 +534,7 @@ test('pull request status: failing and running checks, and a message for the age
     inline: [{ user: { login: 'dave' }, path: 'src/a.js', line: 7, body: 'This leaks.' }]
   });
   const { pull: result } = await read();
-  assert.deepEqual(result.checks.map(check => check.status), ['failed', 'running', 'failed', 'unknown', 'running']);
+  assert.deepEqual(result.checks.map(check => check.status), ['failed', 'failed', 'unknown', 'running', 'running'], 'failed first, then unknown, then running');
   assert.equal(result.reviewDecision, 'changes requested');
   assert.deepEqual(result.reviews.map(review => review.author), ['alice'], 'an empty comment-only review is left out');
   assert.equal(result.inline[0].path, 'src/a.js');
@@ -607,7 +658,8 @@ test('pull request status treats everything gh returns as untrusted text', async
   assert.equal(result.isDraft, false);
   assert.ok(result.title.length <= 300);
   assert.match(result.title, /^<img src=x onerror=alert\(1\)>\[31m title/, 'markup stays as text and control characters are gone');
-  assert.ok(result.checks.length <= 100);
+  assert.equal(result.checks.length, 100);
+  assert.equal(result.hiddenChecks, 203, 'the rest are counted, not silently dropped');
   assert.ok(result.checks[0].name.length <= 200);
   assert.equal(result.checks[0].url, '');
   assert.equal(result.checks[1].url, '');
@@ -617,4 +669,274 @@ test('pull request status treats everything gh returns as untrusted text', async
   assert.doesNotMatch(JSON.stringify(result), /[\u202e\u0007\u001b]/);
   assert.ok(result.feedback.length <= 30000);
   assert.doesNotMatch(result.feedback, /[\u202e\u0007\u001b]/);
+});
+
+
+// ---- findings from the review ---------------------------------------------------------------------------------
+
+test('comments are not sent while the agent is working, so a dropped queue cannot lose them', async t => {
+  const { call, start, project, until } = await setup(t);
+  const [busy] = await start(project.id, 'Please write a note', { mode: 'ask' });
+  await until(busy.id, waiting);   // the agent waits for an approval
+  writeFileSync(join(busy.cwd, 'a.txt'), 'alpha\n');
+  const base = 'sessions/' + busy.id;
+  await call('POST', base + '/comments', { path: 'a.txt', side: 'new', line: 1, text: 'keep me' });
+  await fails(call('POST', base + '/comments/send', {}), 409, /The agent is working\. Wait for it to finish, or stop it, then send the comments\./);
+  assert.equal((await call('GET', base + '/comments')).comments.length, 1, 'nothing was deleted');
+  assert.equal((await call('GET', base)).items.filter(item => item.queued).length, 0, 'and nothing was queued');
+  await call('POST', base + '/interrupt', {});
+  await until(busy.id, idle);
+  assert.equal((await call('GET', base + '/comments')).comments.length, 1, 'stopping the agent did not lose it');
+  assert.equal((await call('POST', base + '/comments/send', {})).sent, 1);
+  assert.equal((await call('GET', base + '/comments')).comments.length, 0);
+});
+
+test('comments are sent once at a time, and a comment edited during the send is kept unsent', async t => {
+  const { app, call, work, session, base, comments, until } = await setup(t);
+  work('a.txt', 'alpha\nbeta\ngamma\n');
+  const post = (line, text) => call('POST', base + '/comments', { path: 'a.txt', side: 'new', line, text });
+  await post(1, 'one');
+  await post(3, 'three');
+  const { review } = app.hub;
+  const winner = review.send(session.id, {});
+  const loser = review.send(session.id, {});   // the same moment
+  await assert.rejects(loser, error => error.status === 409 && /These comments are already being sent\./.test(error.message));
+  assert.equal((await winner).sent, 2);
+  await until(session.id, view => idle(view) && view.items.some(item => item.type === 'user'));
+  assert.equal((await call('GET', 'sessions/' + session.id)).items.filter(item => item.type === 'user').length, 1, 'delivered once');
+  assert.deepEqual(await comments(), []);
+
+  // An edit that lands while the message is being made is not part of it, and is not deleted.
+  const again = [await post(1, 'one more'), await post(3, 'three more')];
+  const sending = review.send(session.id, {});
+  review.edit(session.id, again[0].id, { text: 'one, reworded' });
+  assert.equal((await sending).sent, 2);
+  const left = await comments();
+  assert.deepEqual(left.map(comment => [comment.id, comment.text]), [[again[0].id, 'one, reworded']]);
+  const users = (await until(session.id, view => idle(view) && view.items.filter(item => item.type === 'user').length === 2)).items.filter(item => item.type === 'user');
+  assert.match(users[1].text, /one more/);
+  assert.doesNotMatch(users[1].text, /reworded/);
+});
+
+test('a comment is outdated unless the line and its neighbours are still there; saved comments without neighbours keep the old rule', async t => {
+  const { call, comments, work, session, base, home } = await setup(t);
+  work('a.txt', 'one\n}\ntwo\n}\n');
+  const closing = await call('POST', base + '/comments', { path: 'a.txt', side: 'new', line: 4, text: 'this brace' });
+  assert.equal(closing.before, 'two');
+  assert.equal(closing.after, '', 'empty at the edge of the diff');
+  const first = await call('POST', base + '/comments', { path: 'a.txt', side: 'new', line: 1, text: 'first' });
+  assert.equal(first.before, '');
+  assert.equal(first.after, '}');
+  // A comment from before neighbours were kept.
+  const legacy = await call('POST', base + '/comments', { path: 'a.txt', side: 'new', line: 4, text: 'old style' });
+  const file = join(home, 'sessions', session.id, 'comments.json');
+  const data = JSON.parse(readFileSync(file, 'utf8'));
+  for (const comment of data.comments) if (comment.id === legacy.id) { delete comment.before; delete comment.after; }
+  writeFileSync(file, JSON.stringify(data));
+
+  work('a.txt', 'one\n}\ntwo\n}\n');
+  assert.deepEqual((await comments()).map(comment => comment.outdated), [false, false, false]);
+  // Two lines inserted above: line 4 now holds a different "}".
+  work('a.txt', 'new1\nnew2\none\n}\ntwo\n}\n');
+  const list = await comments();
+  const byId = id => list.find(comment => comment.id === id);
+  assert.equal(byId(closing.id).outdated, true, 'an identical "}" moved under the comment is not the line it was written on');
+  assert.equal(byId(first.id).outdated, true);
+  assert.equal(byId(legacy.id).outdated, false, 'a comment without neighbours is judged by its line alone, as before');
+});
+
+test('a line of a CRLF file is stored and compared without its carriage return', async t => {
+  const { call, comments, work, base } = await setup(t);
+  work('crlf.txt', 'alpha\r\nbeta\r\ngamma\r\n');
+  const made = await call('POST', base + '/comments', { path: 'crlf.txt', side: 'new', line: 2, text: 'about beta' });
+  assert.equal(made.lineText, 'beta');
+  assert.equal(made.before, 'alpha');
+  assert.equal(made.after, 'gamma');
+  assert.equal((await comments())[0].outdated, false);
+  await call('POST', base + '/comments/send', {});
+});
+
+test('comments that make a message too long say how far over they are and what to do', async t => {
+  const { call, work, session, base, home, comments } = await setup(t);
+  work('a.txt', 'alpha\n');
+  const made = await call('POST', base + '/comments', { path: 'a.txt', side: 'new', line: 1, text: 'x'.repeat(4000) });
+  const file = join(home, 'sessions', session.id, 'comments.json');
+  const data = JSON.parse(readFileSync(file, 'utf8'));
+  data.comments = Array.from({ length: 101 }, (_, index) => ({ ...made, id: 'c_' + index }));
+  writeFileSync(file, JSON.stringify(data));
+  const error = await call('POST', base + '/comments/send', {}).then(() => assert.fail('too long'), problem => problem);
+  assert.equal(error.status, 413);
+  assert.match(error.data.error, /make a message of [\d,]+ characters, [\d,]+ over the limit of 400,000\. Delete or shorten some comments, then send again\./);
+  assert.equal((await comments()).length, 101, 'nothing was sent or deleted');
+});
+
+test('credentials are removed from error text whatever the address looks like', async t => {
+  const table = [
+    ["fatal: repository 'http://host/x.git?private_token=SECRET/' not found", "fatal: repository 'http://host/x.git' not found"],
+    ["fatal: unable to access 'https://alice:p@ss@host/x.git/': The requested URL returned error: 403", "fatal: unable to access 'https://host/x.git/': The requested URL returned error: 403"],
+    ['see https://user:to#ken@github.com/x/y and ssh://a:b@h:22/p#frag.', 'see https://github.com/x/y and ssh://h:22/p'],
+    ['http://host/x.git?a=1#frag', 'http://host/x.git'],
+    ['http://u:pw@host', 'http://host'],
+    ['nothing to hide here', 'nothing to hide here']
+  ];
+  for (const [input, expected] of table) {
+    assert.equal(hideCredentials(input), expected);
+    assert.doesNotMatch(hideCredentials(input), /SECRET|p@ss|ss@host|to#ken|frag\b|pw@/);
+  }
+  assert.equal(stripCredentials('https://user:to#ken@github.com/x/y'), 'https://github.com/x/y');
+  assert.equal(stripCredentials('http://host/x.git?private_token=SECRET'), 'http://host/x.git');
+  assert.equal(stripCredentials('https://alice:p@ss@host/x.git'), 'https://host/x.git');
+  assert.equal(stripCredentials('alice:p@ss@host.example:acme/x.git'), 'host.example:acme/x.git');
+
+  // Through the route: a server that answers "not found" to everything, with secrets in the address in two ways.
+  const server = createServer((request, response) => { response.writeHead(404); response.end('not found'); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  cleanup(t, () => new Promise(resolve => { server.closeAllConnections?.(); server.close(resolve); }));
+  const port = server.address().port;
+  const { call, work, repo, base, home } = await setup(t);
+  git(repo, 'remote', 'add', 'query', 'http://127.0.0.1:' + port + '/acme/x.git?private_token=QUERYSECRET');
+  git(repo, 'remote', 'add', 'at', 'http://alice:PASS@WORDSECRET@127.0.0.1:' + port + '/acme/x.git');
+  work('a.txt', 'alpha\n');
+  for (const remote of ['query', 'at']) {
+    const error = await call('POST', base + '/publish', { remote }).then(() => assert.fail('should be refused'), problem => problem);
+    assert.equal(error.status, 409);
+    if (remote === 'query') assert.match(error.data.error, /could not sign in to /, 'a missing repository is explained as one that needs credentials');   // Git reads the other address as another host
+    assert.doesNotMatch(JSON.stringify(error.data), /QUERYSECRET|WORDSECRET|PASS@/);
+  }
+  const plan = await call('GET', base + '/publish');
+  const state = await call('GET', 'state');
+  assert.doesNotMatch(JSON.stringify([plan, state, await call('GET', base)]), /QUERYSECRET|WORDSECRET|PASS@/);
+  assert.equal(state.sessions.find(entry => entry.id === base.split('/')[1]).published, undefined);
+  const stored = [];
+  const walk = dir => { for (const entry of readdirSync(dir, { withFileTypes: true })) { const path = join(dir, entry.name); if (entry.isDirectory()) { if (entry.name !== 'worktrees') walk(path); } else stored.push(readFileSync(path, 'utf8')); } };
+  walk(home);
+  assert.ok(stored.every(text => !/QUERYSECRET|WORDSECRET/.test(text)), 'nothing stored holds a secret');
+});
+
+test('a failing check after the first hundred is never hidden', async t => {
+  const passing = Array.from({ length: 100 }, (_, index) => run('ok' + index, 'SUCCESS'));
+  const result = normalizePull(pull(sha('a'), { statusCheckRollup: [...passing, run('the one that failed', 'FAILURE')] }));
+  assert.equal(result.checks.length, 100);
+  assert.equal(result.checks[0].name, 'the one that failed');
+  assert.equal(result.checks[0].status, 'failed');
+  assert.deepEqual(result.summary, { total: 101, passed: 100, failed: 1, running: 0, skipped: 0, unknown: 0 }, 'counts come from every check');
+  assert.equal(result.hiddenChecks, 1);
+
+  const mixed = normalizePull(pull(sha('a'), { statusCheckRollup: [...passing, run('slow', null, 'IN_PROGRESS'), run('odd', 'MYSTERY'), run('bad', 'FAILURE')] }));
+  assert.deepEqual(mixed.checks.slice(0, 3).map(check => check.name), ['bad', 'odd', 'slow']);
+  assert.equal(mixed.hiddenChecks, 3);
+  assert.equal(mixed.summary.total, 103);
+});
+
+test('the newest review comments on lines are read, oldest of those first', async t => {
+  const comments = Array.from({ length: 60 }, (_, index) => ({ user: { login: 'u' }, path: 'a.js', line: 1, body: 'comment ' + (60 - index) }));   // as the API sends them: newest first
+  const result = normalizePull(pull(sha('a')), comments);
+  assert.equal(result.inline.length, 50);
+  assert.equal(result.inline.at(-1).body, 'comment 60', 'the newest is there');
+  assert.equal(result.inline[0].body, 'comment 11', 'the 10 oldest are the ones cut');
+});
+
+test('the pull request is looked up in the repository pushed to', async t => {
+  const gh = standIn(t);
+  const { head, pull: read, repo } = await published(t);
+  git(repo, 'remote', 'set-url', 'origin', 'https://github.com/someone/upstream.git');   // the fetch address is another repository
+  gh.scenario({ pr: pull(head) });
+  await read();
+  assert.deepEqual(gh.calls()[0].slice(0, 4), ['pr', 'view', '--repo', 'github.com/acme/widget']);
+});
+
+test('the pull request panel says why when the worktree was removed', async t => {
+  const gh = standIn(t);
+  const { head, pull: read, call, base } = await published(t);
+  gh.scenario({ pr: pull(head) });
+  assert.equal((await read()).available, true);
+  await call('POST', base + '/git', { action: 'discard' });
+  const result = await read();
+  assert.equal(result.available, false);
+  assert.equal(result.reason, 'no-worktree');
+  assert.match(result.message, /worktree was removed/);
+});
+
+// A server that accepts connections and never answers, standing in for a remote that hangs.
+async function silentServer(t) {
+  const sockets = new Set();
+  const server = createTcpServer(socket => { sockets.add(socket); socket.on('close', () => sockets.delete(socket)); socket.on('error', () => {}); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  cleanup(t, () => new Promise(resolve => { for (const socket of sockets) socket.destroy(); server.close(resolve); }));
+  return server.address().port;
+}
+const processesMentioning = text => execFileSync('ps', ['-eo', 'pid=,args='], { encoding: 'utf8' }).split('\n').filter(line => line.includes(text));
+
+test('when the push runs out of time, the helpers Git started are ended too', async t => {
+  const port = await silentServer(t);
+  const repo = tempRepo(t);
+  const tree = join(tempDir(t, 'sutra-tree-'), 'work');
+  git(repo, 'worktree', 'add', '-q', '-b', 'sutra/hang', tree);
+  git(repo, 'remote', 'add', 'origin', 'http://127.0.0.1:' + port + '/x.git');
+  writeFileSync(join(tree, 'a.txt'), 'alpha\n');
+  const session = { meta: { id: 's_hang', title: 'Hang', worktree: { path: tree, branch: 'sutra/hang', base: git(repo, 'rev-parse', 'HEAD'), baseBranch: 'main' } }, busy: false };
+  const { publish } = createPublish({ get: () => session, leaving() {}, checks: { running: () => false }, touch() {}, note() {}, diff: async () => ({ files: [] }), pushSeconds: 1 });
+  await assert.rejects(publish('s_hang', {}), error => error.status === 409 && /did not finish within 1 seconds, so the push was stopped/.test(error.message));
+  if (process.platform === 'win32') {
+    t.diagnostic('Windows has no ps; the process tree is ended with taskkill, and this run only checks that the push was stopped.');
+    return;
+  }
+  await waitFor(() => processesMentioning('127.0.0.1:' + port).length === 0, 5000).catch(() => assert.fail('Git started these and they are still running:\n' + processesMentioning('127.0.0.1:' + port).join('\n')));
+  assert.equal(session.publishing, false, 'the lock is released');
+});
+
+test('while a branch is being published nothing else may change the session', async t => {
+  const { call, work, session, base, project, bare, until, app } = await setup(t);
+  const hooks = tempDir(t, 'sutra-hooks-');
+  const started = join(hooks, 'started'), go = join(hooks, 'go');
+  writeFileSync(join(hooks, 'pre-push'), `#!/usr/bin/env node
+const fs = require('fs');
+fs.writeFileSync(${JSON.stringify(started)}, 'x');
+const end = Date.now() + 30000;
+while (!fs.existsSync(${JSON.stringify(go)}) && Date.now() < end) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+`);
+  chmodSync(join(hooks, 'pre-push'), 0o755);
+  git(session.cwd, 'config', 'core.hooksPath', hooks);
+  await call('PATCH', 'projects/' + project.id, { check: { command: process.execPath, args: ['-e', '0'], auto: false, timeoutSeconds: 60 } });
+  work('a.txt', 'alpha\n');
+  const publishing = call('POST', base + '/publish', {});
+  publishing.catch(() => {});
+  await waitFor(() => existsSync(started));
+
+  const wait = /This session's branch is being published\. Wait for it to finish\./;
+  await fails(call('POST', base + '/git', { action: 'discard' }), 409, wait);
+  await fails(call('POST', base + '/git', { action: 'commit' }), 409, wait);
+  await fails(call('POST', base + '/git', { action: 'merge' }), 409, wait);
+  await fails(call('POST', base + '/messages', { text: 'hello' }), 409, wait);
+  await fails(call('POST', base + '/check', {}), 409, wait);
+  await fails(call('POST', base + '/publish', {}), 409, wait);
+  await fails(call('POST', base + '/handoff', { provider: 'demo' }), 409, wait);
+  await fails(call('DELETE', base), 409, wait);
+  await assert.rejects(app.hub.review.send(session.id, 'x'), error => error.status === 409 || error.status === 400);
+  assert.ok(existsSync(session.cwd), 'the worktree is still there');
+  assert.ok(git(app.hub.sessions().find(entry => entry.id === session.id).worktree.repo, 'branch', '--list', session.worktree.branch), 'and so is the branch');
+
+  writeFileSync(go, 'x');
+  const result = await publishing;
+  assert.equal(result.published.branch, session.worktree.branch);
+  assert.deepEqual(refs(bare), ['refs/heads/' + session.worktree.branch]);
+  await call('POST', base + '/messages', { text: 'hello again' });   // the lock is released
+  await until(session.id, view => idle(view) && view.items.some(item => item.type === 'user'));
+});
+
+test('the publish dialog is told which files will be committed, and which the panel cannot show in full', async t => {
+  const { call, work, base } = await setup(t);
+  work('small.txt', 'alpha\n');
+  work('huge.txt', 'x'.repeat(300 * 1024) + '\n');
+  work('image.bin', Buffer.from([0, 1, 2, 3]));
+  const plan = await call('GET', base + '/publish');
+  assert.deepEqual(plan.files.map(file => [file.path, file.status, file.notShown]).sort(),
+    [['huge.txt', 'added', 'large'], ['image.bin', 'added', 'binary'], ['small.txt', 'added', undefined]]);
+  assert.deepEqual(plan.notShown, { large: 1, binary: 1 });
+  assert.equal(plan.moreFiles, 0);
+  for (let index = 0; index < 210; index++) work('many' + String(index).padStart(3, '0') + '.txt', 'x\n');
+  const many = await call('GET', base + '/publish');
+  assert.equal(many.files.length, 200);
+  assert.equal(many.moreFiles, 13);
+  assert.equal(many.notShown.large, 1, 'counted over all the files, not only those listed');
 });
