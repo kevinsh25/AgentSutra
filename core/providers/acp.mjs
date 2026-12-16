@@ -1,5 +1,5 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, isAbsolute, resolve, sep } from 'node:path';
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { forAcp } from '../mcp.mjs';
 import { agentEnv, spawnJsonLines } from '../proc.mjs';
 import { VERSION, clip, newId, relativeIn, shortPath } from '../util.mjs';
@@ -20,7 +20,19 @@ export function openAcp(ctx, definition) {
   const waiting = new Map();
   const tools = new Map();
   const run = newId();              // keeps item ids unique when a session is reopened
-  const inside = path => relativeIn(cwd, path) !== null;
+  // Where a path really is, with links followed as far as the path exists, so a link inside the session
+  // folder cannot stand for a file outside it.
+  const real = path => {
+    const target = resolve(path);
+    try { return realpathSync.native(target); } catch { /* not there yet */ }
+    const parent = dirname(target);
+    return parent === target ? target : join(real(parent), basename(target));
+  };
+  const folder = real(ctx.session?.worktree?.path || cwd);
+  const inside = path => relativeIn(folder, real(path)) !== null || relativeIn(real(cwd), real(path)) !== null;
+  // The app's data folder holds the launch token, saved keys and every other session's transcript.
+  // An agent reads its own session folder, which may be a worktree inside the data folder, and nothing else there.
+  const ownData = path => !!ctx.home && relativeIn(real(ctx.home), real(path)) !== null && !inside(path);
 
   function call(method, params) {
     return new Promise((resolveCall, reject) => {
@@ -113,6 +125,7 @@ export function openAcp(ctx, definition) {
       if (method === 'session/request_permission') return reply(id, await permission(params));
       if (method === 'fs/read_text_file') {
         if (!isAbsolute(params.path)) return fail(id, -32602, 'Path must be absolute.');
+        if (ownData(params.path)) return fail(id, -32602, 'AgentSutra\'s own data folder is not readable by agents.');
         let content = readFileSync(params.path, 'utf8');
         if (params.line || params.limit) {
           const lines = content.split('\n'), from = Math.max(0, (params.line || 1) - 1);
