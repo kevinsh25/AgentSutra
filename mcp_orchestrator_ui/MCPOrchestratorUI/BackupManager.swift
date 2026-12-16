@@ -222,7 +222,7 @@ class BackupManager: ObservableObject {
             }
             
             // Create restoration point before proceeding
-            let restorationPoint = await createRestorePoint()
+            _ = await createRestorePoint()
             
             // Restore components based on options
             if options.restoreSettings {
