@@ -1,0 +1,18 @@
+/* The commands panel in the session view. Colours come from the tokens in styles.css, so both themes work. */
+.cmd-panel { display: flex; flex-direction: column; min-height: 0; max-height: 46vh; border-top: 1px solid var(--line); background: var(--panel); }
+.cmd-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; padding: 8px 12px 4px; }
+.cmd-bar h2 { margin: 0; font-size: 13px; }
+.cmd-help { flex: 1 1 260px; min-width: 0; line-height: 1.4; }
+.cmd-log { flex: 1 1 auto; min-height: 60px; overflow: auto; padding: 4px 12px 8px; }
+.cmd-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.cmd-entry { min-width: 0; }
+.cmd-head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
+.cmd-line { min-width: 0; flex: 1 1 200px; font-size: 12px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.cmd-line::before { content: "$ "; color: var(--faint); }
+.cmd-out { margin: 4px 0 0; padding: 8px 10px; max-height: 220px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
+  background: var(--bg); border: 1px solid var(--line); border-radius: 6px; font-size: 12px; line-height: 1.5; }
+.cmd-none { margin: 4px 0 0; }
+.cmd-form { display: flex; align-items: center; gap: 8px; padding: 8px 12px 10px; border-top: 1px solid var(--line); }
+.cmd-prompt { color: var(--faint); }
+.cmd-input { flex: 1; min-width: 0; }
+@media (max-width: 600px) { .cmd-label { display: none; } .cmd-panel { max-height: 52vh; } .cmd-help { flex-basis: 100%; } }
