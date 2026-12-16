@@ -1,5 +1,6 @@
 name: AgentSutra desktop
-# Builds unsigned installers and keeps them as workflow artifacts. It never publishes a release and needs no secrets.
+# Builds installers and keeps them as workflow artifacts. It never publishes a release. The builds are unsigned
+# unless the repository has the signing secrets listed in docs/desktop.md; a missing secret changes nothing.
 on:
   workflow_dispatch:
   push:
@@ -39,9 +40,31 @@ jobs:
           sudo apt-get install -y xvfb
           npm install --global playwright@1.63.0
           xvfb-run -a npm run smoke
-      - run: npm run dist
+      - name: Pick up signing secrets that exist
+        shell: bash
         env:
-          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+        run: |
+          # Only the secrets for this system, and only when set: an empty value must not reach electron-builder.
+          # Without a certificate, certificate discovery stays off so the build is unsigned as before.
+          export_if_set() {
+            [ -n "${!1}" ] || return 0
+            echo "$1<<EOF_SIGNING_VALUE" >> "$GITHUB_ENV"; printf '%s\n' "${!1}" >> "$GITHUB_ENV"; echo "EOF_SIGNING_VALUE" >> "$GITHUB_ENV"
+          }
+          case "$RUNNER_OS" in
+            macOS) names="CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID"; cert="$CSC_LINK" ;;
+            Windows) names="WIN_CSC_LINK WIN_CSC_KEY_PASSWORD"; cert="$WIN_CSC_LINK" ;;
+            *) names=""; cert="" ;;
+          esac
+          for name in $names; do export_if_set "$name"; done
+          [ -n "$cert" ] || echo "CSC_IDENTITY_AUTO_DISCOVERY=false" >> "$GITHUB_ENV"
+      - run: npm run dist
       - uses: actions/upload-artifact@v4
         with:
           name: agentsutra-desktop-${{ runner.os }}
