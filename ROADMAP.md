@@ -37,6 +37,8 @@ These were on this page and are now in the app. Each has limits, listed in its g
 - Starting a session from a GitHub, Linear or Jira issue ([guide](docs/issues.md)). Still open: linking the result back to the issue.
 - Packaging for npm, Homebrew and winget, signing in the build workflow and self-installing updates for signed builds ([guide](docs/install.md)). Still open: publishing and certificates, which need the owner's accounts.
 - Keys in the system keychain, a command palette and dictation ([guides](docs/keys.md)).
+- An optional container sandbox for the commands the app runs for a project ([guide](docs/sandbox.md)). Still open: running external agents in a container, the terminal, and remote sandboxes (SSH, Modal, Daytona), which are not planned.
+- Importing Claude Code and Codex conversations, and sending a queued message before the turn ends ([guide](docs/sessions.md)). Still open: checking both against a real Codex, and mid-turn input for Codex.
 
 ## What we still lack
 
