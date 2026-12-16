@@ -149,11 +149,14 @@ export function createHub({ store, providers, commandLimitMs }) {
   }
 
   // ---- permissions --------------------------------------------------------
-  function requestPermission(session, request) {
+  // `tag` names the request to the agent that made it, so that one request can be withdrawn without the others on the same tool.
+  function requestPermission(session, request, tag) {
     return new Promise(resolvePermission => {
       const id = newId('p_');
       const item = upsert(session, { id, type: 'permission', status: 'pending', ...request });
-      session.permissions.set(id, { item, resolve: resolvePermission });
+      session.permissions.set(id, { item, resolve: resolvePermission, tag });
+      // A request can arrive when no turn is running. The status it interrupted comes back once it is answered.
+      if (!session.busy && !session.resumeStatus) session.resumeStatus = session.meta.status;
       touch(session, { status: 'waiting', pending: session.permissions.size });
     });
   }
@@ -165,6 +168,8 @@ export function createHub({ store, providers, commandLimitMs }) {
     upsert(session, { id, status: decision.cancelled ? 'cancelled' : allow ? 'allowed' : 'denied',
       ...(decision.answers ? { answers: decision.answers } : {}), ...(decision.decision === 'always' ? { always: true } : {}) });
     if (session.busy) touch(session, { status: session.permissions.size ? 'waiting' : 'running', pending: session.permissions.size });
+    else if (!session.permissions.size) touch(session, { status: session.resumeStatus || 'idle', pending: 0 });
+    if (!session.permissions.size) session.resumeStatus = undefined;
     pending.resolve({ allow, always: decision.decision === 'always', answers: decision.answers, message: decision.message, cancelled: !!decision.cancelled });
   }
   function cancelPermissions(session) {
@@ -184,10 +189,10 @@ export function createHub({ store, providers, commandLimitMs }) {
       home: store.root,
       mcpServers: store.state.settings.shareMcp ? enabledServers(store.manifestPath) : new Map(),
       emit: emitter(session),
-      requestPermission: request => requestPermission(session, request),
-      cancelPermission(toolId) {
+      requestPermission: (request, tag) => requestPermission(session, request, tag),
+      cancelPermission(toolId, tag) {
         for (const [id, pending] of session.permissions) {
-          if (pending.item.toolId === toolId) settlePermission(session, id, { decision: 'deny', cancelled: true });
+          if (tag !== undefined ? pending.tag === tag : pending.item.toolId === toolId) settlePermission(session, id, { decision: 'deny', cancelled: true });
         }
       }
     };

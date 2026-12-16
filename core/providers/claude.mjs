@@ -62,7 +62,7 @@ export function openClaude(ctx, definition) {
     if (ctx.session.providerSessionId) args.push('--resume', ctx.session.providerSessionId);
     if (ctx.mcpServers.size) args.push('--mcp-config', JSON.stringify(forClaude(ctx.mcpServers)));
     proc = spawnJsonLines(definition.command, args, {
-      cwd, env: launch ? launch.env : agentEnv(), onMessage: receive,
+      cwd, env: launch ? launch.env : agentEnv(), keyPipe: launch?.keyPipe, onMessage: receive,
       onClose({ code, error, stderr }) {
         proc = null;
         const pending = turn;
@@ -198,7 +198,9 @@ export function openClaude(ctx, definition) {
 
   return {
     async send(text) {
-      const launch = launching();
+      let launch;
+      // The connection was removed, turned off or lost its key: the idle process still holds the old key, so it ends now.
+      try { launch = launching(); } catch (error) { if (proc && !turn) { await proc.stop(); proc = null; } throw error; }
       if (proc && launch && launch.fingerprint !== launched) { await proc.stop(); proc = null; }
       if (!proc) start(launch);
       return new Promise((resolve, reject) => {
