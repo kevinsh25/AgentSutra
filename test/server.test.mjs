@@ -213,6 +213,22 @@ test('sessions survive a restart with their transcript, and can be renamed, arch
   await assert.rejects(second.call('GET', 'sessions/' + session.id), /404/);
 });
 
+test('deleting a session that is still working stops its agent first, then removes the worktree', async t => {
+  const repo = tempRepo(t);
+  const { call, until, start } = await startApp(t);
+  const project = await call('POST', 'projects', { path: repo });
+  const [session] = await start(project.id, 'slow and steady', { mode: 'full' });
+  await until(session.id, view => view.session.status === 'running' && view.items.some(item => item.type === 'assistant'));
+  assert.ok(existsSync(session.worktree.path));
+
+  // The agent's process sits in the worktree. Windows will not remove a folder a live process is using.
+  await call('DELETE', 'sessions/' + session.id);
+  assert.ok(!existsSync(session.worktree.path), 'the worktree folder is gone when the request returns');
+  assert.equal(git(repo, 'branch', '--list', session.worktree.branch), '');
+  assert.doesNotMatch(git(repo, 'worktree', 'list'), /sutra\//);
+  await assert.rejects(call('GET', 'sessions/' + session.id), /404/);
+});
+
 test('a folder that is not a Git repository still works, without worktrees', async t => {
   const dir = tempDir(t);
   const { call, until, start } = await startApp(t);

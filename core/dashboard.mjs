@@ -9,7 +9,7 @@ const STATUS_TTL = 5000;       // coalesces bursts of requests, e.g. several tur
 const WAIT_BUDGET = 1200;      // how long one request waits for sizes before answering with nulls
 const DONE_LIMIT = 100;        // the Done column lists the newest sessions only; counts stay exact
 
-const busy = meta => meta.status === 'running' || meta.status === 'waiting';
+const busy = meta => meta.status === 'running' || meta.status === 'waiting' || meta.check?.status === 'running';
 const liveTree = meta => (meta.worktree && !meta.worktree.removed ? meta.worktree : null);
 // What a worktree's changes are counted against. After a merge only work done since then counts; an
 // older merge that did not record its commit has no way to tell, so only uncommitted files count.
@@ -214,6 +214,7 @@ export function createDashboard({ store, hub }) {
       buckets[bucket].push({
         id: meta.id, title: meta.title, projectId: meta.projectId, project: titleOf.get(meta.projectId) || null,
         provider: meta.provider, status: meta.status, bucket, groupId: meta.groupId || null, updatedAt: meta.updatedAt,
+        check: meta.check || null, picked: !!meta.picked,
         worktree: tree ? { branch: tree.branch, baseBranch: tree.baseBranch || null, merged: !!tree.merged,
           dirty: summary?.dirty ?? null, ahead: summary?.ahead ?? null, additions: summary?.additions ?? null, deletions: summary?.deletions ?? null } : null,
         pending: bucket === 'needs-you' ? pendingRequest(meta.id) : null
@@ -238,7 +239,7 @@ export function createDashboard({ store, hub }) {
       generatedAt: now(),
       projects: projects.map((project, index) => ({
         id: project.id, name: project.name, path: project.path, git: !!repos[index].git, missing: !!repos[index].missing,
-        branch: repos[index].branch || null, dirty: repos[index].dirty || 0,
+        branch: repos[index].branch || null, dirty: repos[index].dirty || 0, check: project.check || null,
         sessions: perProject.get(project.id)
       })),
       counts, buckets, worktrees, orphans: orphanRows,
@@ -289,7 +290,7 @@ export function createDashboard({ store, hub }) {
       for (const id of new Set(ids)) {
         const meta = metas.find(entry => entry.id === id);
         if (!meta) throw new HttpError(404, 'One of those sessions no longer exists.');
-        if (busy(meta)) throw new HttpError(409, '"' + meta.title + '" is still ' + (meta.status === 'running' ? 'working' : 'waiting for you') + '. Stop it first, then discard its worktree.');
+        if (busy(meta)) throw new HttpError(409, '"' + meta.title + '" is still ' + (meta.status === 'running' ? 'working' : meta.status === 'waiting' ? 'waiting for you' : 'running its check') + '. Stop it first, then discard its worktree.');
         chosen.push(meta);
       }
     } else if (target === 'merged') {

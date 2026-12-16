@@ -88,6 +88,6 @@ export function openCodex(ctx, definition) {
     interrupt() { proc?.stop(); },
     setMode() { /* read from the session at the start of each turn */ },
     setModel() { /* read from the session at the start of each turn */ },
-    close() { proc?.stop(); }
+    close() { return proc?.stop(); }
   };
 }

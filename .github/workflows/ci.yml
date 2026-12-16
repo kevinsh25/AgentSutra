@@ -53,12 +53,6 @@ jobs:
       - run: node --test test/cli.test.mjs test/studio.test.mjs
       - run: node agentsutra.mjs probe examples/demo.json
       - name: Test the app
-        if: runner.os != 'Windows'
-        run: node --test "test/*.test.mjs"
-      # The app has not been run on Windows yet. Its tests run here to show where it stands, without blocking a merge.
-      - name: Test the app on Windows (informational)
-        if: runner.os == 'Windows'
-        continue-on-error: true
         timeout-minutes: 8
         run: node --test "test/*.test.mjs"
       - name: Parse the Codex export
