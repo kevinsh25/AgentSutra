@@ -322,9 +322,12 @@ test('follow-up with Full access needs the person to confirm, and stops if the m
   assert.equal((await follow(kit, { confirmFullAccess: true })).fullAccessOk, true);
 
   const other = await published(t, { followMs: 40 });
-  standIn(t).scenario({ pr: pullOf(other.head, { statusCheckRollup: [run('build', 'FAILURE')] }) });
+  // The failing check appears only after the mode has changed, so no round can be sent in between.
+  const later = standIn(t);
+  later.scenario({ pr: pullOf(other.head, { statusCheckRollup: [run('build', 'SUCCESS')] }) });
   await follow(other);
   await other.call('PATCH', other.base, { mode: 'full' });
+  later.scenario({ pr: pullOf(other.head, { statusCheckRollup: [run('build', 'FAILURE')] }) });
   await waitFor(async () => !(await other.meta()).followUp.on);
   const meta = await other.meta();
   assert.match(meta.followUp.stopped, /Full access/);
@@ -565,6 +568,8 @@ test('the follow-up push goes to the remote the person published to, and never r
   const fixed = await afterRound(kit, gh, { push: true });
   await waitFor(() => { try { return git(kit.forkBare, 'rev-parse', branch) === fixed; } catch { return false; } });
   assert.equal(git(kit.bare, 'rev-parse', branch), (await published_origin_head(kit)), 'origin was not touched');
+  // The remote has the commit a moment before the app records the push.
+  await waitFor(async () => (await kit.meta()).published.head === fixed);
   const meta = await kit.meta();
   assert.equal(meta.published.remote, 'fork');
   assert.equal(meta.published.head, fixed);
