@@ -4,7 +4,7 @@
 //   node bench/run.mjs --agents demo,claude --tasks all --mode auto-edit --out DIR [--repeat N]
 //
 // See docs/benchmarks.md. Nothing here retries a run, hides a failure or skips an agent without a record.
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, platform, release, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -17,6 +17,10 @@ import { VERSION } from '../core/util.mjs';
 
 export const TASKS_DIR = join(dirname(fileURLToPath(import.meta.url)), 'tasks');
 export const STATUSES = ['finished', 'failed', 'timed_out', 'needs_approval', 'agent_unavailable', 'interrupted'];
+export const KIT_MARKER = 'agentsutra-bench';   // in run.json, so a later run can tell an earlier output folder of this kit from any other folder
+const KIT_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+export const STOP_WAIT_MS = 20000;   // how long an agent gets to end its turn after it was told to stop
+export const INTERRUPTED = 'INTERRUPTED';   // the code of the error an `ask` function throws when the person pressed Ctrl+C
 
 // ---- tasks ----------------------------------------------------------------
 export function loadTasks(dir = TASKS_DIR) {
@@ -32,6 +36,12 @@ export function loadTasks(dir = TASKS_DIR) {
     if (!Number.isInteger(task.timeLimitSeconds) || task.timeLimitSeconds < 1) throw bad('"timeLimitSeconds" must be a whole number of seconds.');
     const check = parseCheck({ ...task.check, auto: false, timeoutSeconds: task.check?.timeoutSeconds ?? 300 });
     if (!existsSync(join(dir, name, 'project'))) throw bad('there is no project/ folder.');
+    // The files that make up the check. The runner restores them from the starting commit before it runs the check.
+    if (!Array.isArray(task.protectedPaths) || !task.protectedPaths.length) throw bad('"protectedPaths" must list the files and folders the check depends on.');
+    for (const path of task.protectedPaths) {
+      if (typeof path !== 'string' || /^[A-Za-z]:|^\/|\\/.test(path) || path.split('/').some(part => !part || part === '.' || part === '..' || part.toLowerCase() === '.git')) throw bad('"protectedPaths" entries are paths inside the project with forward slashes, such as "test": ' + JSON.stringify(path) + '.');
+      if (!existsSync(join(dir, name, 'project', path))) throw bad('protected path "' + path + '" is not in project/.');
+    }
     tasks.push({ ...task, check, dir: join(dir, name), projectDir: join(dir, name, 'project'), solution: join(dir, name, 'solution.patch') });
   }
   return tasks;
@@ -49,12 +59,39 @@ const KEY_PATTERNS = [
 ];
 const ASSIGNED = /\b([A-Za-z0-9_]*(?:api[_-]?key|secret|token|password|passwd)[A-Za-z0-9_]*["']?\s*[:=]\s*["']?)([^\s"',;]{8,})/gi;
 
-// Saved keys, the values of environment variables whose names say they hold a secret, and anything shaped like a key.
-export function makeRedactor(home = process.env.AGENTSUTRA_HOME || join(homedir(), '.agentsutra'), env = process.env) {
+// Every way the same folder shows up in text: as it is, with either slash direction, JSON-escaped, and as a file:// URL.
+function pathForms(path) {
+  const forms = new Set();
+  const bases = new Set([path]);
+  try { bases.add(realpathSync(path)); } catch { /* it does not exist (any more) */ }
+  for (const base of bases) {
+    const plain = base.replace(/[\\/]+$/, '');
+    if (plain.length < 4) continue;   // a root folder such as / would blank out half of every record
+    const variants = new Set([plain, plain.replace(/\\/g, '/'), plain.replace(/\//g, '\\')]);
+    for (const variant of [...variants]) if (/^[A-Za-z]:/.test(variant)) variants.add((variant[0] === variant[0].toUpperCase() ? variant[0].toLowerCase() : variant[0].toUpperCase()) + variant.slice(1));
+    for (const variant of variants) {
+      forms.add(variant);
+      forms.add(JSON.stringify(variant).slice(1, -1));
+      const slashed = variant.replace(/\\/g, '/');
+      forms.add('file://' + (slashed.startsWith('/') ? '' : '/') + slashed);
+    }
+    try { forms.add(pathToFileURL(plain).href); } catch { /* not a path a URL can hold */ }
+  }
+  return [...forms];
+}
+
+// Saved keys, the values of environment variables whose names say they hold a secret, anything shaped like a key,
+// and folders: the OS temp folder, the home folder and this checkout always, and whatever `extra` lists as
+// [path, placeholder] pairs (the runner adds each run's temporary folders). A record then names no user and no machine layout.
+export function makeRedactor(home = process.env.AGENTSUTRA_HOME || join(homedir(), '.agentsutra'), env = process.env, extra = []) {
   const keys = [...createSecrets(home).all()];
   for (const [name, value] of Object.entries(env)) if (/key|token|secret|password/i.test(name) && typeof value === 'string' && value.length >= 8) keys.push(value);
+  const fixed = [[tmpdir(), '<tmp>'], [homedir(), '<home>'], [KIT_DIR, '<kit>']];
   const text = value => {
-    let out = redact(value, ...keys);
+    const places = [...fixed, ...extra].flatMap(([path, label]) => pathForms(path).map(form => [form, label])).sort((a, b) => b[0].length - a[0].length);
+    let out = String(value);
+    for (const [form, label] of places) out = out.split(form).join(label);
+    out = redact(out, ...keys);
     for (const pattern of KEY_PATTERNS) out = out.replace(pattern, '[key hidden]');
     return out.replace(ASSIGNED, (all, head) => head + '[key hidden]');
   };
@@ -83,14 +120,46 @@ export function makeRepo(task, dir) {
   return dir;
 }
 
+// ---- protecting the check ------------------------------------------------------------
+// Which of the protected paths differ from the base commit in the worktree: changed, deleted, replaced or added under.
+// Compared through a private index with every file added (ignored ones too), so neither the session's own index nor
+// flags such as assume-unchanged can hide a change.
+export function changedProtected(tree, base, paths, scratch) {
+  mkdirSync(scratch, { recursive: true });
+  const env = { ...process.env, GIT_INDEX_FILE: join(scratch, 'index') };
+  const run = (...args) => execFileSync('git', ['-c', 'core.quotepath=off', '-c', 'core.autocrlf=false', ...args], { cwd: tree, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024 });
+  run('read-tree', base);
+  run('add', '-A', '-f', '.');
+  const names = run('diff', '--cached', '--name-only', '-z', '--no-renames', base).split('\0').filter(Boolean);
+  return paths.filter(path => names.some(name => name === path || name.startsWith(path + '/') || path.startsWith(name + '/'))).sort();
+}
+
+// Puts every protected path back as the base commit has it. Nothing is followed through a link: a folder the agent
+// replaced by a link is removed as a link, and the path is then restored from Git.
+export function restoreProtected(tree, base, paths) {
+  const checkout = target => execFileSync('git', ['-c', 'core.autocrlf=false', 'checkout', base, '--', target], { cwd: tree, stdio: ['ignore', 'pipe', 'pipe'] });
+  for (const path of paths) {
+    const parts = path.split('/');
+    let target = path;
+    for (let i = 1; i < parts.length; i++) {
+      const parent = parts.slice(0, i).join('/');
+      let stat = null;
+      try { stat = lstatSync(join(tree, parent)); } catch { /* missing: Git recreates it */ }
+      if (stat && !stat.isDirectory()) { target = parent; break; }
+    }
+    rm(join(tree, target));
+    checkout(target);
+  }
+}
+
 const lastError = items => [...items].reverse().find(item => item.type === 'error')?.text || '';
 
-async function oneRun({ task, agent, probe, mode, repeat, workDir, limitSeconds, allowApprovals, ask, signal, clean, startServer }) {
+async function oneRun({ task, agent, probe, mode, repeat, workDir, limitSeconds, allowApprovals, ask, signal, abortAll, clean, startServer, stopWaitMs, places, hide }) {
   let startedAt = new Date();
   const record = {
     schema: 1, task: task.name, repeat, agent: { id: agent, label: probe?.label || agent, version: probe?.version || null, model: null },
     mode, startedAt: startedAt.toISOString(), endedAt: null, durationMs: null, timeLimitSeconds: limitSeconds, status: null,
-    check: { status: 'not_run', exitCode: null, outputTail: '' },
+    check: { status: 'not_run', exitCode: null, outputTail: '' }, protectedFilesChanged: [], stopFailed: false,
     filesChanged: null, linesAdded: null, linesRemoved: null, patchSha256: null,
     inputTokens: null, outputTokens: null, costUsd: null, approvalsRequested: 0, approvalsAnsweredByPerson: 0, waitedOnPersonMs: 0,
     error: null, platform: platform() + ' ' + release(), node: process.version, appVersion: VERSION
@@ -109,6 +178,7 @@ async function oneRun({ task, agent, probe, mode, repeat, workDir, limitSeconds,
   try {
     app = await startServer({ port: 0, home, demo: true });
     clean.push(() => app?.close());
+    places.push([workDir, '<work>']);
     const { hub } = app;
     const live = app.providers.get(agent);
     record.agent.label = live?.label || record.agent.label;
@@ -130,7 +200,7 @@ async function oneRun({ task, agent, probe, mode, repeat, workDir, limitSeconds,
     const answered = new Set();
     let waited = 0, status = null;
 
-    for (;;) {
+    watch: for (;;) {
       await sleep(40);
       const { session: meta, items } = view();
       if (signal.aborted) { await hub.interrupt(id); status = 'interrupted'; break; }
@@ -142,7 +212,11 @@ async function oneRun({ task, agent, probe, mode, repeat, workDir, limitSeconds,
           answered.add(item.id);
           const before = Date.now();
           let decision = 'deny';
-          try { decision = await ask(item, task) ? 'allow' : 'deny'; } catch { decision = 'deny'; }
+          try { decision = await ask(item, task) ? 'allow' : 'deny'; } catch (error) {
+            // Ctrl+C at the prompt is not an answer. It stops this run and the whole benchmark.
+            if (error?.code === INTERRUPTED) { waited += Date.now() - before; abortAll(); await hub.interrupt(id); status = 'interrupted'; break watch; }
+            decision = 'deny';
+          }
           waited += Date.now() - before;
           record.approvalsAnsweredByPerson++;
           try { hub.answer(id, item.id, { decision }); } catch { /* it was settled meanwhile */ }
@@ -152,8 +226,11 @@ async function oneRun({ task, agent, probe, mode, repeat, workDir, limitSeconds,
       if ((Date.now() - startedAt.getTime() - waited) / 1000 > limitSeconds) { await hub.interrupt(id); status = 'timed_out'; break; }
     }
     record.waitedOnPersonMs = waited;
-    // After a stop the agent needs a moment to end its turn. Measure only once it has, or after 20 seconds.
-    for (let i = 0; i < 500 && ['running', 'waiting'].includes(view().session.status); i++) await sleep(40);
+    // After a stop the agent needs a moment to end its turn. Measure only once it has. If it has not within the
+    // wait, the change would still be moving: the run says so and the check is not run.
+    const busy = () => ['running', 'waiting'].includes(view().session.status);
+    for (const until = Date.now() + stopWaitMs; busy() && Date.now() < until;) await sleep(40);
+    if (busy()) record.stopFailed = true;
 
     const turnEnded = new Date();
     // The clock stops when the turn has ended, before the check runs.
@@ -170,6 +247,7 @@ async function oneRun({ task, agent, probe, mode, repeat, workDir, limitSeconds,
       if (usage.costUsd) record.costUsd = usage.costUsd;
     }
     const tree = meta.worktree;
+    places.push([tree.path, '<work>']);
     try {
       const patch = await snapshotPatch(tree.path, tree.base);
       record.filesChanged = patch.files; record.linesAdded = patch.additions; record.linesRemoved = patch.deletions;
@@ -180,10 +258,21 @@ async function oneRun({ task, agent, probe, mode, repeat, workDir, limitSeconds,
     if (status === 'timed_out') record.error = 'The agent was still working after the time limit of ' + limitSeconds + ' seconds and was stopped.';
     if (status === 'needs_approval') record.error = 'The agent asked for approval and no one was there to answer. Pass --allow-approvals to answer at the terminal.';
 
-    if (status !== 'interrupted') await runCheck({ hub, id, record, task, view });
+    if (record.stopFailed) {
+      record.error = [record.error, 'The agent had not stopped ' + Math.round(stopWaitMs / 1000) + ' seconds after it was told to, so the change was not checked and the check was not run.'].filter(Boolean).join(' ');
+    } else if (status !== 'interrupted') {
+      // The check that runs is always the original one: whatever the agent did to the files it is made of is undone first.
+      try {
+        record.protectedFilesChanged = changedProtected(tree.path, tree.base, task.protectedPaths, join(workDir, 'protect'));
+        restoreProtected(tree.path, tree.base, task.protectedPaths);
+        await runCheck({ hub, id, record, task, view, hide });
+      } catch (error) {
+        record.check = { status: 'error', exitCode: null, outputTail: 'The check files could not be compared with the starting commit and restored, so the check was not run: ' + (error.stderr?.toString().trim().split('\n')[0] || error.message) };
+      }
+    }
     return finish(status);
   } catch (error) {
-    return finish('failed', error?.stack || error);
+    return finish('failed', error?.message || error);
   } finally {
     try { await app?.close(); } catch (error) { record.error ??= 'Closing the app failed: ' + error.message; }
     clean.length = 0;
@@ -191,27 +280,32 @@ async function oneRun({ task, agent, probe, mode, repeat, workDir, limitSeconds,
   }
 }
 
-async function runCheck({ hub, id, record, task, view }) {
+async function runCheck({ hub, id, record, task, view, hide }) {
   try {
     await hub.startCheck(id);
     const guard = Date.now() + (task.check.timeoutSeconds + 30) * 1000;
     while (view().session.check?.status === 'running' && Date.now() < guard) await sleep(40);
     const { check } = hub.checkOutput(id);
     if (!check || check.status === 'running') { await hub.stopCheck(id); record.check = { status: 'error', exitCode: null, outputTail: 'The check did not finish.' }; return; }
-    record.check = { status: check.status, exitCode: check.exitCode, outputTail: hub.checkOutput(id).output.slice(-3000) };
+    record.check = { status: check.status, exitCode: check.exitCode, outputTail: hide(hub.checkOutput(id).output).slice(-3000) };   // hidden before it is cut, so no half a folder name is left
   } catch (error) {
     record.check = { status: 'error', exitCode: null, outputTail: 'The check could not be started: ' + error.message };
   }
 }
 
 // ---- the whole benchmark -------------------------------------------------------------
-async function defaultAsk(item, task) {
+export async function defaultAsk(item, task, { input = process.stdin, output = process.stderr, terminal } = {}) {
   const { createInterface } = await import('node:readline/promises');
-  const rl = createInterface({ input: process.stdin, output: process.stderr });
+  const rl = createInterface({ input, output, terminal });
+  // Ctrl+C reaches the prompt as an event on the interface, not as a signal to the process. It is not "deny".
+  const interrupted = new Promise((resolve, reject) => rl.once('SIGINT', () => reject(Object.assign(new Error('Interrupted at an approval prompt.'), { code: INTERRUPTED }))));
+  const closed = new Promise(resolve => rl.once('close', () => resolve(false)));   // end of input: no answer, so deny
+  interrupted.catch(() => {});
   try {
-    process.stderr.write('\n[' + task.name + '] The agent asks: ' + (item.title || item.toolName || 'permission') + '\n');
-    if (item.input) process.stderr.write(JSON.stringify(item.input).slice(0, 500) + '\n');
-    return /^y/i.test(await rl.question('Allow? [y/N] '));
+    output.write('\n[' + task.name + '] The agent asks: ' + (item.title || item.toolName || 'permission') + '\n');
+    if (item.input) output.write(JSON.stringify(item.input).slice(0, 500) + '\n');
+    const answer = await Promise.race([rl.question('Allow? [y/N] '), interrupted, closed]);
+    return answer === false ? false : /^y/i.test(answer);
   } finally { rl.close(); }
 }
 
@@ -238,16 +332,88 @@ export const USAGE = `Usage: node bench/run.mjs --agents demo,claude --tasks all
   --agents ID,ID      agent ids as the app lists them (claude, codex, gemini, demo, ...)
   --tasks all|a,b     task folders under bench/tasks (default all)
   --mode MODE         ask, auto-edit, plan or full (default auto-edit)
-  --out DIR           where the JSON records go; must be new or empty
+  --out DIR           where the JSON records go. The folder must not exist or be empty, or be an earlier
+                      output folder of this kit that holds no records; any other folder is refused
   --repeat N          run every task/agent pair N times (1 to 20, default 1)
   --time-limit SEC    lower every task's time limit to at most SEC seconds
   --allow-approvals   needed for ask mode; approval requests are put to you at the terminal
 `;
 
+// ---- the output folder ---------------------------------------------------------------
+// Only a new or empty folder, or an earlier output folder of this kit that holds no records, may be written into:
+// a folder with other content would have its run.json (and later report.md) overwritten.
+export function checkOutFolder(dir) {
+  let stat;
+  try { stat = lstatSync(dir); } catch (error) { if (error.code === 'ENOENT') return; throw error; }
+  const refuse = why => new Error(dir + ' ' + why + ' Use a new folder, an empty one, or an earlier output folder of this kit that holds no records.');
+  if (!stat.isDirectory()) throw refuse('is not a folder.');
+  const names = readdirSync(dir);
+  if (!names.length) return;
+  const regular = path => { try { return lstatSync(path).isFile(); } catch { return false; } };
+  let info = null;
+  if (regular(join(dir, 'run.json'))) { try { info = JSON.parse(readFileSync(join(dir, 'run.json'), 'utf8')); } catch { /* not ours */ } }
+  if (info?.kit !== KIT_MARKER || names.some(name => name !== 'run.json' && name !== 'runs')) throw refuse('already holds other files.');
+  if (names.includes('runs')) {
+    const runs = join(dir, 'runs');
+    if (!lstatSync(runs).isDirectory() || readdirSync(runs).length) throw refuse('already holds records.');
+  }
+}
+
+// ---- temporary folders left by a runner that was killed ---------------------------------------
+export const TEMP_PREFIX = 'agentsutra-bench-';
+const OWNER_FILE = 'owner.json';
+
+// When a process started, in milliseconds. Known on Linux (for any process) and for this process; null elsewhere.
+function startTimeMs(pid) {
+  try {
+    const stat = readFileSync('/proc/' + pid + '/stat', 'utf8');
+    const ticks = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19]);
+    const boot = Number(/^btime (\d+)/m.exec(readFileSync('/proc/stat', 'utf8'))[1]);
+    if (Number.isFinite(ticks) && Number.isFinite(boot)) return Math.round((boot + ticks / 100) * 1000);   // 100 clock ticks a second
+  } catch { /* no /proc here */ }
+  return pid === process.pid ? Math.round(Date.now() - process.uptime() * 1000) : null;
+}
+
+export function writeOwner(root) {
+  writeFileSync(join(root, OWNER_FILE), JSON.stringify({ pid: process.pid, startedAt: startTimeMs(process.pid) }) + '\n');
+}
+
+function ownerIsAlive(owner) {
+  try { process.kill(owner.pid, 0); } catch (error) { if (error.code !== 'EPERM') return false; }
+  const now = startTimeMs(owner.pid);
+  return !(now !== null && typeof owner.startedAt === 'number' && Math.abs(now - owner.startedAt) > 5000);   // the pid now belongs to another process
+}
+
+// Removes agentsutra-bench-* folders in the temp folder whose owner file names a process that is gone. A folder
+// without a readable owner file is never touched, and nothing is followed through a link.
+export function sweepStale({ tmp = tmpdir(), log = () => {} } = {}) {
+  const removed = [];
+  let names = [];
+  try { names = readdirSync(tmp); } catch { return removed; }
+  for (const name of names) {
+    if (!name.startsWith(TEMP_PREFIX)) continue;
+    const path = join(tmp, name);
+    try {
+      const stat = lstatSync(path);
+      if (!stat.isDirectory() || (typeof process.getuid === 'function' && stat.uid !== process.getuid())) continue;
+      const file = lstatSync(join(path, OWNER_FILE));
+      if (!file.isFile() || file.size > 1024) continue;
+      const owner = JSON.parse(readFileSync(join(path, OWNER_FILE), 'utf8'));
+      if (!Number.isInteger(owner?.pid) || owner.pid < 1 || owner.pid === process.pid || ownerIsAlive(owner)) continue;
+      rm(path);
+      removed.push(name);
+      log('removed ' + name + ', left behind by a benchmark that was killed');
+    } catch { /* no owner file, or not readable: leave it */ }
+  }
+  return removed;
+}
+
 export async function runBenchmark(options, hooks = {}) {
   const { agents, mode, out, repeat = 1, allowApprovals = false, timeLimit = null } = options;
   const tasks = options.taskList || loadTasks();
-  const signal = hooks.signal || new AbortController().signal;
+  const stopper = new AbortController();   // pressed from inside: Ctrl+C at an approval prompt
+  const signal = hooks.signal ? AbortSignal.any([hooks.signal, stopper.signal]) : stopper.signal;
+  const stopWaitMs = hooks.stopWaitMs ?? STOP_WAIT_MS;
   const log = hooks.log || (() => {});
   const ask = hooks.ask || defaultAsk;
   const startServer = hooks.startServer || (await import('../core/server.mjs')).startServer;
@@ -263,25 +429,29 @@ export async function runBenchmark(options, hooks = {}) {
     return found;
   });
   const dir = resolve(out), runsDir = join(dir, 'runs');
-  if (existsSync(runsDir) && readdirSync(runsDir).length) throw new Error(dir + ' already holds records. Use a new folder so runs are not mixed.');
+  checkOutFolder(dir);
   mkdirSync(runsDir, { recursive: true });
   delete process.env.NODE_TEST_CONTEXT;   // a check that starts `node --test` must not think it is inside another test run
 
-  const root = mkdtempSync(join(tmpdir(), 'agentsutra-bench-'));
-  const clean = [];
+  sweepStale({ log });
+  const root = mkdtempSync(join(tmpdir(), TEMP_PREFIX));
+  writeOwner(root);
+  const clean = hooks.closers || [];
   const backstop = () => { try { rmSync(root, { recursive: true, force: true }); } catch { /* the finally block below tries again */ } };
   process.on('exit', backstop);
-  const redactor = makeRedactor();
-  const info = { schema: 1, startedAt: new Date().toISOString(), endedAt: null, appVersion: VERSION, platform: platform() + ' ' + release(), node: process.version,
+  const places = [[root, '<work>']];
+  const redactor = makeRedactor(undefined, undefined, places);
+  const info = { kit: KIT_MARKER, schema: 1, startedAt: new Date().toISOString(), endedAt: null, appVersion: VERSION, platform: platform() + ' ' + release(), node: process.version,
     agents, tasks: chosen.map(task => task.name), mode, repeat, allowApprovals, timeLimit, complete: false };
-  const saveInfo = () => writeFileSync(join(dir, 'run.json'), JSON.stringify(info, null, 2) + '\n');
+  const saveInfo = () => writeFileSync(join(dir, 'run.json'), JSON.stringify(redactor(info), null, 2) + '\n');
   saveInfo();
   const records = [];
   try {
     // One look at what is installed, so an agent that is missing is recorded for every task instead of being skipped.
     const probeApp = await startServer({ port: 0, home: join(root, 'probe'), demo: true });
+    clean.push(() => probeApp.close());
     const probes = new Map();
-    try { for (const id of agents) probes.set(id, probeApp.providers.get(id) || null); } finally { await probeApp.close(); }
+    try { for (const id of agents) probes.set(id, probeApp.providers.get(id) || null); } finally { await probeApp.close(); clean.length = 0; }
     let n = 0;
     for (let round = 1; round <= repeat && !signal.aborted; round++) {
       for (const task of chosen) {
@@ -291,7 +461,7 @@ export async function runBenchmark(options, hooks = {}) {
           const limit = Math.min(task.timeLimitSeconds, timeLimit ?? Infinity);
           log('run ' + n + ': ' + task.name + ' / ' + agent + (repeat > 1 ? ' (#' + round + ')' : ''));
           const record = redactor(await oneRun({ task, agent, probe: probes.get(agent), mode, repeat: round, workDir: join(root, 'run-' + n), limitSeconds: limit,
-            allowApprovals, ask, signal, clean, startServer }));
+            allowApprovals, ask, signal, abortAll: () => stopper.abort(), clean, startServer, stopWaitMs, places, hide: redactor }));
           const file = join(runsDir, task.name + '__' + agent.replace(/[^A-Za-z0-9._-]/g, '_') + '__' + round + '.json');
           writeFileSync(file + '.tmp', JSON.stringify(record, null, 2) + '\n');
           renameSync(file + '.tmp', file);
@@ -310,23 +480,34 @@ export async function runBenchmark(options, hooks = {}) {
   }
 }
 
+// The second Ctrl+C: close the app first, so commands an agent started in their own process group go with it,
+// but give up after the deadline. Then exit.
+export async function quitNow(closers, { deadlineMs = 2000, exit = code => process.exit(code) } = {}) {
+  let timer;
+  const closing = Promise.allSettled([...closers].map(async close => close()));
+  await Promise.race([closing, new Promise(done => { timer = setTimeout(done, deadlineMs); })]);
+  clearTimeout(timer);
+  exit(130);   // the exit handler removes the temporary folders
+}
+
 async function main() {
   let options;
   try { options = parseArgs(process.argv.slice(2)); } catch (error) { console.error(error.message); process.exit(2); }
   if (options.help) { console.log(USAGE); return; }
   const controller = new AbortController();
+  const closers = [];
   let presses = 0;
   const stop = () => {
-    if (++presses > 1) process.exit(130);   // the exit handler removes the temporary folders
+    if (++presses > 2) process.exit(130);
+    if (presses === 2) { console.error('\nQuitting: closing the app first (2 seconds at most).'); quitNow(closers); return; }
     console.error('\nStopping: the current run is recorded as interrupted, then everything is cleaned up. Press Ctrl+C again to quit at once.');
     controller.abort();
   };
-  process.on('SIGINT', stop);
-  process.on('SIGTERM', stop);
+  for (const name of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(name, stop);
   try {
-    const result = await runBenchmark(options, { signal: controller.signal, log: line => console.error(line) });
+    const result = await runBenchmark(options, { signal: controller.signal, closers, log: line => console.error(line) });
     console.error((result.complete ? 'Done. ' : 'Stopped early. ') + result.records.length + ' runs recorded in ' + result.dir + '. Make the report with: node bench/report.mjs ' + options.out);
-    process.exitCode = controller.signal.aborted ? 130 : 0;
+    process.exitCode = result.complete ? 0 : 130;
   } catch (error) {
     console.error(error.message);
     process.exitCode = 2;

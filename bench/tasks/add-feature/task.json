@@ -9,5 +9,6 @@
     "The files under test/ are not changed.",
     "capitalize still works as before."
   ],
+  "protectedPaths": ["test"],
   "timeLimitSeconds": 600
 }
