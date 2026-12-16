@@ -39,7 +39,7 @@ The agent command line tools (`claude`, `codex`, `gemini` and the others) are no
 - The tray or menu-bar item shows how many sessions are working and how many need approval, and has Show, New session and Quit. The count that needs approval is also the Dock badge on macOS.
 - A second launch focuses the running window.
 - Cmd/Ctrl+N starts a new session. Links to other sites open in your default browser and never inside the app.
-- **Check for Updates…** (in the app menu on macOS, under Help elsewhere) tells you whether a newer release exists. Nothing is downloaded or installed for you; see [Updates](#updates).
+- **Check for Updates…** (in the app menu on macOS, under Help elsewhere) tells you whether a newer release exists. A signed build can then download and install it when you click; an unsigned build only opens the release page. See [Updates](#updates).
 
 ### Notifications
 
@@ -67,6 +67,8 @@ The installer bundles `core/`, `web/`, `cli/`, `examples/`, `agentsutra.mjs` and
 
 `.github/workflows/desktop.yml` builds all three systems on `workflow_dispatch` and on tags that start with `v`, runs the smoke test on Linux, and keeps the installers as workflow artifacts. It does not publish a release. It needs no secrets; if the signing secrets below exist it uses them.
 
+`.github/workflows/desktop-release.yml` makes a release. Start it by hand from `main` with a version: it checks that the version equals `package.json`, `desktop/package.json` and `core/util.mjs`, builds the three systems, verifies the signatures when the build was signed, writes `SHA256SUMS` over every installer and creates a **draft** GitHub release `v<version>` with all of it attached (marked as a prerelease when the version has a `-`). Nothing is public until you open the draft and press Publish. If `releases/v<version>.md` exists it becomes the release notes, otherwise GitHub generates them.
+
 ### Smoke test
 
 ```sh
@@ -79,9 +81,30 @@ It starts the app with Playwright's Electron support, a throwaway data folder an
 
 ## Updates
 
-The app never checks for a new version by itself. **Check for Updates…** (the AgentSutra menu on macOS, Help elsewhere) asks GitHub for the latest published release of `kevinsh25/AgentSutra` and tells you whether a newer version exists, with a button to open its release page. Nothing is downloaded or installed, because the builds are unsigned and the app cannot replace itself. The request goes only to `api.github.com`, carries no cookies or identifiers and the generic user agent `AgentSutra-desktop`, follows no redirects, and gives up after 10 seconds or 1 MB. The only address the app opens afterwards is a release page of this repository taken from the reply.
+The app never checks for a new version by itself. **Check for Updates…** (the AgentSutra menu on macOS, Help elsewhere) asks GitHub for the latest published release of `kevinsh25/AgentSutra` and tells you whether a newer version exists. The request goes only to `api.github.com`, carries no cookies or identifiers and the generic user agent `AgentSutra-desktop`, follows no redirects, and gives up after 10 seconds or 1 MB.
 
 **Check for updates when the app starts** is off by default. Turn it on and the app checks at most once a day, quietly, and speaks up only when something newer exists. The choice and the time of the last check are kept in `updates.json` in the app's data folder, next to `port.json`.
+
+What happens after "a newer version exists" depends on the build you run.
+
+- **Unsigned builds** (a copy run from source, or installers made without the signing secrets) cannot tell that an update really comes from the same publisher, so they install nothing. The dialog offers **Open release page**, which opens a release page of this repository taken from the reply, and that is the only address opened.
+- **Signed builds** on macOS (Intel and Apple silicon) and Windows (x64) also offer **Download and install**. Nothing is downloaded until you click it. Linux builds are not signed and only open the release page.
+
+What Download and install does, in this order, and stops at the first failure with nothing changed:
+
+1. It works out the file for this system from the release version (`AgentSutra-<version>-mac-<arch>.zip` or `AgentSutra-<version>-win-x64.exe`) and refuses unless the running build is signed (checked now, not remembered), the release is newer than the running version (no downgrade, no reinstall) and its page is a release page of `kevinsh25/AgentSutra`.
+2. It downloads `SHA256SUMS` and the file from `https://github.com/kevinsh25/AgentSutra/releases/download/<tag>/`. GitHub answers with a redirect to its own storage; each hop is checked by hand and only `github.com`, `objects.githubusercontent.com` and `release-assets.githubusercontent.com` over https, with no credentials, are followed (at most five hops). Files above 800 MB are refused.
+3. The SHA-256 of the file must equal its line in `SHA256SUMS` of the same release. A mismatch deletes the file.
+4. The platform's own signature check, against the running app:
+   - macOS: the zip is unpacked, `codesign --verify --deep --strict` must pass, and the app's Apple team identifier must be the team of the running app. The app's `CFBundleShortVersionString` must be the announced version. Ad-hoc signatures count as unsigned.
+   - Windows: `Get-AuthenticodeSignature` must report `Valid` for the installer and its signer subject must equal the subject of the running program.
+5. It asks a second time, **Restart and install**, because installing stops running sessions. On macOS it copies the new app next to the old one, swaps them, verifies the result again, and puts the old app back if anything fails; then the app relaunches. On Windows it starts the verified installer, which shows its wizard, and the app quits.
+
+The hash comes from the same release as the file, so on its own it only catches a damaged or swapped download; the signature check is what stops a file made by someone else.
+
+### Why this is not `electron-updater`
+
+`electron-updater` was considered first and read, not just assumed. On Windows it checks the installer's signature only when `publisherName` is set in the build configuration, and that name has to be known before the first signed build exists; without it the check is skipped without a message. It checks its own `latest.yml` hash, not `SHA256SUMS`. It cannot be run without a signed, installed app, so none of its behaviour could be tested here. The small module in `desktop/installer.mjs` has no Electron imports, takes the signature checks as plain functions, and is covered by `test/desktop-installer.test.mjs` with a fake GitHub and fake `codesign`, `ditto` and PowerShell. The cost is that the code that swaps the app and starts the installer is ours to maintain. **That code has not been run on a real Mac or Windows machine with a real signed build.**
 
 ## Signing and notarising
 
@@ -99,9 +122,13 @@ To have signed builds, the repository owner adds secrets to **Settings, Secrets 
 
 The workflow passes only the secrets that are set, and only to the system that uses them (the first five to macOS, the last two to Windows). A missing secret changes nothing: with no certificate the build is unsigned exactly as before, and with a certificate but no Apple credentials the macOS app is signed but not notarised. The macOS build turns on the hardened runtime with an entitlements file (`desktop/build/entitlements.mac.plist`) that grants only what Electron needs to run its JavaScript engine. Notarisation starts when the three `APPLE_*` values are present. Secrets stay on the runner and are not available to pull requests from forks.
 
+The release workflow also checks the signatures on the runner after building (`codesign --verify --deep --strict` on macOS, `Get-AuthenticodeSignature` on Windows) and fails when a signed build does not verify. A build is "signed" for this check when the certificate secret is present.
+
+Entitlements, one by one (`desktop/build/entitlements.mac.plist`): `allow-jit` lets Chromium's JavaScript engine generate machine code while running; `allow-unsigned-executable-memory` gives it the memory it needs to do so. Nothing else is granted: no library-validation exception, no network or file entitlements, no sandbox (the app is not sandboxed).
+
 When you add secrets, check the first signed build: on macOS `codesign --verify --deep --strict AgentSutra.app` and `spctl --assess --type execute AgentSutra.app`, on Windows the Digital Signatures tab of the installer's properties. Windows signing here covers the installer; SmartScreen reputation for a new certificate still takes time to build.
 
-## The builds are not signed
+## Unsigned builds
 
 Unless the secrets above have been added, the installers are not code signed and not notarized. There is no certificate behind them, so your system will warn you the first time you open one. That is expected for these builds; it does not mean they are damaged.
 
@@ -113,7 +140,7 @@ If you would rather not trust an unsigned installer, run from source as describe
 
 ## Known limits
 
-- Unsigned unless signing secrets are added, and no auto-update: the app only tells you when a newer version exists (see above).
+- Unsigned unless signing secrets are added. Only a signed macOS or Windows build installs updates, and only when you click; every other build only tells you that a newer version exists (see above). The signing, notarisation and install paths have not been run with real certificates.
 - The agent command line tools are not bundled and must be installed separately.
 - Tray behaviour differs by system. Some Linux desktops (GNOME without an extension) have no tray; the app still works, but "keep running in the tray" then leaves a window you can only bring back by starting AgentSutra again, which focuses the running instance.
 - The Dock badge works on macOS and on Linux desktops that support it. Windows shows the count in the tray tooltip only.

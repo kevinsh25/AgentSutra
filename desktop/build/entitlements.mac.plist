@@ -2,10 +2,22 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <!-- Electron's JavaScript engine needs to generate code at run time. -->
+  <!-- The hardened runtime (required for notarisation) forbids everything below unless it is
+       listed. Only what Electron needs to run is listed. -->
+
+  <!-- Chromium's JavaScript engine (V8) compiles JavaScript to machine code while the app runs.
+       Without this the renderer and the main process crash at start. -->
   <key>com.apple.security.cs.allow-jit</key>
   <true/>
+
+  <!-- V8 also needs memory that is writable and executable at once for that generated code.
+       Electron's own documentation lists it with the one above. -->
   <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
   <true/>
+
+  <!-- Deliberately not granted: com.apple.security.cs.disable-library-validation (the app loads
+       only libraries signed by the same team, its own frameworks), the network and file-access
+       entitlements (the app is not sandboxed, so it does not need them), and the
+       DYLD environment variable entitlement. -->
 </dict>
 </plist>

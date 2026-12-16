@@ -1,0 +1,78 @@
+name: Publish to npm
+# Started by hand only. It publishes the root package (the one `npx agentsutra` runs) after the tests pass.
+# The default is a dry run: it packs and checks everything and publishes nothing. A real publish needs the
+# repository secret NPM_TOKEN (an npm automation token that may publish `agentsutra`) and runs only on main.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to publish. Must equal the version in package.json.
+        required: true
+        type: string
+      dry_run:
+        description: Dry run (pack and check, publish nothing)
+        required: true
+        type: boolean
+        default: true
+permissions:
+  contents: read
+concurrency:
+  group: publish-npm
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write   # lets npm sign the provenance statement; no other use
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - name: Check the version and where this runs
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          current=$(node -p "require('./package.json').version")
+          if [ "$INPUT_VERSION" != "$current" ]; then
+            echo "::error::The version input ($INPUT_VERSION) is not the version in package.json ($current). Change one so they match."
+            exit 1
+          fi
+          if [ "$DRY_RUN" != "true" ] && [ "$REF" != "refs/heads/main" ]; then
+            echo "::error::A real publish runs only from main. Start this workflow from main, or tick dry run."
+            exit 1
+          fi
+          case "$current" in *-*) echo "NPM_TAG=next" >> "$GITHUB_ENV" ;; *) echo "NPM_TAG=latest" >> "$GITHUB_ENV" ;; esac
+          if npm view "agentsutra@$current" version >/dev/null 2>&1; then
+            echo "::error::agentsutra@$current is already on npm. Raise the version in package.json first."
+            exit 1
+          fi
+      - name: Run the tests
+        run: node --test "test/*.test.mjs"
+      - name: Show what would be published
+        run: npm pack --dry-run
+      - name: Check that the npm token exists
+        if: ${{ !inputs.dry_run }}
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "$NPM_TOKEN" ]; then
+            echo "::error::The secret NPM_TOKEN is not set. Add it under Settings, Secrets and variables, Actions, then run this again. Nothing was published."
+            exit 1
+          fi
+      - name: Publish (dry run)
+        if: ${{ inputs.dry_run }}
+        run: npm publish --dry-run --provenance --access public --tag "$NPM_TAG"
+      - name: Publish
+        if: ${{ !inputs.dry_run }}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish --provenance --access public --tag "$NPM_TAG"
