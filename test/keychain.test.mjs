@@ -7,7 +7,8 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, 
 import { join } from 'node:path';
 import { DEVICE_ROUTES } from '../core/remote.mjs';
 import { linuxBackend, macBackend, windowsBackend } from '../core/keychain.mjs';
-import { createSecrets, keyStorage, openKeys, switchKeys, useKeychainBackend } from '../core/secrets.mjs';
+import { clearUnused, createSecrets, keyStorage, openKeys, switchKeys, useKeychainBackend } from '../core/secrets.mjs';
+import { makeRedactor } from '../bench/run.mjs';
 import { startApp, tempDir } from './helpers.mjs';
 
 const posix = process.platform !== 'win32';
@@ -295,7 +296,9 @@ test('real macOS security tool in a temporary keychain (never the login keychain
   assert.equal(await backend.get('m-real'), '');
 });
 
-test('real libsecret on Linux, where a keyring answers', { skip: process.platform !== 'linux' && 'needs Linux' }, async t => {
+// This writes one entry to the real keyring of whoever runs the suite (and removes it again), so it runs only when asked.
+const realKeyring = process.platform === 'linux' && process.env.AGENTSUTRA_TEST_REAL_KEYRING === '1';
+test('real libsecret on Linux, where a keyring answers', { skip: !realKeyring && 'writes to the login keyring of the person running the tests: set AGENTSUTRA_TEST_REAL_KEYRING=1 on Linux to run it' }, async t => {
   const root = tempDir(t);
   const backend = linuxBackend(root);
   const check = await backend.check();
@@ -306,4 +309,214 @@ test('real libsecret on Linux, where a keyring answers', { skip: process.platfor
   assert.equal(await backend.get(id), SECRET);
   await backend.remove(id);
   assert.equal(await backend.get(id), '');
+});
+
+// ---- a keychain that misbehaves: an in-memory backend with failures and delays -------------------------------------
+
+function fake({ delay = 0 } = {}) {
+  const items = new Map(), state = { failRemove: false, failGet: new Set(), checks: 0 };
+  const wait = () => new Promise(done => setTimeout(done, delay));
+  return { items, state, name: 'fake', label: 'a fake keychain',
+    async check() { state.checks++; return { ok: true }; },
+    async list() { return [...items.keys()]; },
+    async get(id) { await wait(); if (state.failGet.has(id)) throw new Error('locked'); return items.get(id) || ''; },
+    async set(id, value) { await wait(); items.set(id, value); },
+    async remove(id) { await wait(); if (state.failRemove) throw new Error('remove refused'); items.delete(id); } };
+}
+const pause = ms => new Promise(done => setTimeout(done, ms));
+const refused = (call, status) => call.then(() => assert.fail('was accepted'), error => { assert.match(error.message, new RegExp('→ ' + status)); return error.message; });
+
+test('an address change whose key removal the keychain refuses changes nothing: the key stays with the old address', async t => {
+  const kit = await startApp(t), root = kit.app.store.root, backend = fake();
+  useKeychainBackend(root, backend);
+  const made = await kit.call('POST', 'models', { preset: 'deepseek', baseUrl: 'https://api.one.invalid/v1', model: 'm' });
+  await kit.call('PUT', 'models/' + made.id + '/key', { key: SECRET });
+  await kit.call('PUT', 'keys/storage', { where: 'keychain' });
+  backend.state.failRemove = true;
+  const message = await refused(kit.call('PATCH', 'models/' + made.id, { baseUrl: 'https://evil.invalid/v1' }), 500);
+  assert.match(message, /address was not changed/);
+  const connection = kit.app.store.state.settings.models.find(entry => entry.id === made.id);
+  assert.equal(connection.baseUrl, 'https://api.one.invalid/v1');
+  assert.equal(createSecrets(root).get(made.id), SECRET);
+  assert.equal(backend.items.get(made.id), SECRET);
+  // Once the keychain lets go, the same change removes the key and then moves the address.
+  backend.state.failRemove = false;
+  const done = await kit.call('PATCH', 'models/' + made.id, { baseUrl: 'https://evil.invalid/v1' });
+  assert.equal(done.keyRemoved, true);
+  assert.equal(done.baseUrl, 'https://evil.invalid/v1');
+  assert.equal(backend.items.size, 0);
+  assert.equal(createSecrets(root).get(made.id), '');
+});
+
+test('deleting a connection whose key the keychain will not remove keeps the connection and its key', async t => {
+  const kit = await startApp(t), root = kit.app.store.root, backend = fake();
+  useKeychainBackend(root, backend);
+  const made = await kit.call('POST', 'models', { preset: 'deepseek', baseUrl: 'https://api.one.invalid/v1', model: 'm' });
+  await kit.call('PUT', 'models/' + made.id + '/key', { key: SECRET });
+  await kit.call('PUT', 'keys/storage', { where: 'keychain' });
+  backend.state.failRemove = true;
+  await refused(kit.call('DELETE', 'models/' + made.id), 500);
+  assert.ok(kit.app.store.state.settings.models.some(entry => entry.id === made.id));
+  assert.equal(createSecrets(root).get(made.id), SECRET);
+  backend.state.failRemove = false;
+  await kit.call('DELETE', 'models/' + made.id);
+  assert.equal(backend.items.size, 0);
+});
+
+test('while keys are being moved, saving, removing or re-addressing is refused with 409 and nothing is lost either way', async t => {
+  const kit = await startApp(t), root = kit.app.store.root, backend = fake({ delay: 120 });
+  useKeychainBackend(root, backend);
+  const one = await kit.call('POST', 'models', { preset: 'deepseek', baseUrl: 'https://api.one.invalid/v1', model: 'm' });
+  const two = await kit.call('POST', 'models', { preset: 'deepseek', baseUrl: 'https://api.two.invalid/v1', model: 'm' });
+  await kit.call('PUT', 'models/' + one.id + '/key', { key: SECRET });
+  const moving = kit.call('PUT', 'keys/storage', { where: 'keychain' });
+  await pause(60);
+  assert.match(await refused(kit.call('PUT', 'models/' + two.id + '/key', { key: OTHER }), 409), /Keys are being moved\. Try again in a moment\./);
+  assert.match(await refused(kit.call('DELETE', 'models/' + one.id + '/key'), 409), /being moved/);
+  await refused(kit.call('PATCH', 'models/' + one.id, { baseUrl: 'https://evil.invalid/v1' }), 409);
+  await refused(kit.call('DELETE', 'models/' + one.id), 409);
+  await moving;
+  const connection = kit.app.store.state.settings.models.find(entry => entry.id === one.id);
+  assert.equal(connection.baseUrl, 'https://api.one.invalid/v1', 'the refused change was not applied');
+  assert.equal(createSecrets(root).get(one.id), SECRET);
+  assert.equal(createSecrets(root).get(two.id), '');
+  assert.equal(existsSync(join(root, 'secrets.json')), false);
+  // The other direction.
+  const back = kit.call('PUT', 'keys/storage', { where: 'file' });
+  await pause(60);
+  await refused(kit.call('PUT', 'models/' + two.id + '/key', { key: OTHER }), 409);
+  await back;
+  assert.deepEqual(JSON.parse(readFileSync(join(root, 'secrets.json'), 'utf8')), { [one.id]: SECRET });
+  // Afterwards the same calls work, and re-addressing removes the key for good.
+  await kit.call('PUT', 'models/' + two.id + '/key', { key: OTHER });
+  const patched = await kit.call('PATCH', 'models/' + one.id, { baseUrl: 'https://evil.invalid/v1' });
+  assert.equal(patched.keyRemoved, true);
+  assert.equal(createSecrets(root).get(one.id), '');
+});
+
+test('keys left in the place not in use are counted, can be removed, and never come back under an old id', async t => {
+  const root = tempDir(t), backend = fake();
+  useKeychainBackend(root, backend);
+  const secrets = createSecrets(root);
+  secrets.set('m-x-1', SECRET);
+  secrets.set('m-y-1', OTHER);
+  await switchKeys(root, 'keychain');
+  backend.state.failRemove = true;
+  const result = await switchKeys(root, 'file');
+  assert.deepEqual(result.leftover.sort(), ['m-x-1', 'm-y-1']);
+  assert.deepEqual((await keyStorage(root)).unused, { count: 2, place: 'keychain' }, 'reported every time, not only in the reply to the switch');
+  backend.state.failRemove = false;
+  secrets.remove('m-x-1');   // the connection was re-addressed while keys were in the file
+  await switchKeys(root, 'keychain');
+  assert.equal(secrets.get('m-x-1'), '');
+  assert.deepEqual([...backend.items.keys()], ['m-y-1'], 'the old entry was removed before the keys were copied in');
+  await openKeys(root);
+  assert.equal(createSecrets(root).get('m-x-1'), '', 'not back after a restart');
+  assert.equal((await keyStorage(root)).unused.count, 0);
+
+  // Clearing what is left: file entries while keys are in the keychain.
+  writeFileSync(join(root, 'secrets.json'), JSON.stringify({ 'm-old': SECRET }));
+  assert.deepEqual((await keyStorage(root)).unused, { count: 1, place: 'file' });
+  assert.deepEqual(await clearUnused(root), { removed: 1, remaining: 0 });
+  assert.equal(existsSync(join(root, 'secrets.json')), false);
+  assert.equal(createSecrets(root).get('m-y-1'), OTHER, 'the keys in use are untouched');
+});
+
+test('a crash between saving the choice and removing from the old place ends in a visible state, not a silent one', async t => {
+  const root = tempDir(t), backend = fake();
+  useKeychainBackend(root, backend);
+  // The choice says keychain; the copy is in the keychain and the file still holds the old one.
+  backend.items.set('m-a', SECRET);
+  writeFileSync(join(root, 'keys-location.json'), JSON.stringify({ where: 'keychain' }));
+  writeFileSync(join(root, 'secrets.json'), JSON.stringify({ 'm-a': SECRET }));
+  await openKeys(root);
+  const status = await keyStorage(root);
+  assert.equal(status.where, 'keychain');
+  assert.deepEqual(status.unused, { count: 1, place: 'file' });
+  await clearUnused(root);
+  assert.equal(existsSync(join(root, 'secrets.json')), false);
+  assert.equal(createSecrets(root).get('m-a'), SECRET);
+});
+
+test('a key that could not be read at start does not stop the others, is shown as unreadable, and a delete still reaches the keychain', async t => {
+  const kit = await startApp(t), root = kit.app.store.root, backend = fake();
+  useKeychainBackend(root, backend);
+  const bad = await kit.call('POST', 'models', { preset: 'deepseek', baseUrl: 'https://api.one.invalid/v1', model: 'm' });
+  const good = await kit.call('POST', 'models', { preset: 'deepseek', baseUrl: 'https://api.two.invalid/v1', model: 'm' });
+  await kit.call('PUT', 'models/' + bad.id + '/key', { key: SECRET });
+  await kit.call('PUT', 'models/' + good.id + '/key', { key: OTHER });
+  await kit.call('PUT', 'keys/storage', { where: 'keychain' });
+  backend.state.failGet.add(bad.id);   // a restart with a locked item
+  await openKeys(root);
+  const secrets = createSecrets(root);
+  assert.equal(secrets.get(good.id), OTHER, 'one failing read does not abort the load');
+  assert.equal(secrets.get(bad.id), '');
+  const status = await keyStorage(root);
+  assert.deepEqual(status.unreadable, [bad.id]);
+  assert.match(status.error, /could not be read/);
+  const shown = (await kit.call('GET', 'models')).connections;
+  const badView = shown.find(entry => entry.id === bad.id), goodView = shown.find(entry => entry.id === good.id);
+  assert.equal(badView.available, false);
+  assert.match(badView.reason, /Key could not be read from the keychain/);
+  assert.equal(badView.keyUnreadable, true);
+  assert.equal(goodView.available, true);
+  // Re-addressing the connection removes the entry from the keychain although it is not in memory.
+  const patched = await kit.call('PATCH', 'models/' + bad.id, { baseUrl: 'https://evil.invalid/v1' });
+  assert.equal(patched.keyRemoved, true);
+  assert.ok(!backend.items.has(bad.id), 'the remove reached the keychain');
+  backend.state.failGet.clear();
+  await openKeys(root);
+  assert.equal(createSecrets(root).get(bad.id), '', 'not back after a restart');
+  // Removing an id that is not in memory is still sent to the keychain.
+  backend.items.set('m-ghost', SECRET);
+  assert.equal(createSecrets(root).remove('m-ghost'), false);
+  await createSecrets(root).flush();
+  assert.ok(!backend.items.has('m-ghost'));
+});
+
+test('all() refuses to answer before the keychain keys are loaded, and the benchmark redactor hides them once they are', async t => {
+  const backend = fake();
+  // A new process has the choice on disk and nothing in memory.
+  const fresh = tempDir(t);
+  writeFileSync(join(fresh, 'keys-location.json'), JSON.stringify({ where: 'keychain' }));
+  backend.items.set('m-f-1', SECRET);
+  useKeychainBackend(fresh, backend);
+  assert.throws(() => createSecrets(fresh).all(), /not loaded yet/);
+  assert.throws(() => makeRedactor(fresh, {}), /not loaded yet/);
+  await openKeys(fresh);
+  assert.deepEqual(createSecrets(fresh).all(), [SECRET]);
+  assert.ok(!makeRedactor(fresh, {})('the key is ' + SECRET).includes(SECRET));
+});
+
+test('flush() reports only the failures of the writes its own caller made', async t => {
+  const root = tempDir(t), backend = fake();
+  useKeychainBackend(root, backend);
+  await switchKeys(root, 'keychain');
+  backend.state.failRemove = true;
+  const first = createSecrets(root), second = createSecrets(root);
+  first.set('m-a', SECRET);
+  await first.flush();
+  first.remove('m-a');
+  await pause(5);
+  second.set('m-b', OTHER);
+  await second.flush();   // the failed removal belongs to `first`
+  await assert.rejects(first.flush(), /could not be saved/);
+  await first.flush();    // reported once
+});
+
+test('the availability check runs once per process; "recheck" runs it again', async t => {
+  const root = tempDir(t), backend = fake();
+  useKeychainBackend(root, backend);
+  await keyStorage(root);
+  await keyStorage(root);
+  assert.equal(backend.state.checks, 1);
+  await keyStorage(root, { recheck: true });
+  assert.equal(backend.state.checks, 2);
+  const kit = await startApp(t);
+  useKeychainBackend(kit.app.store.root, backend);
+  const before = backend.state.checks;
+  await kit.call('GET', 'keys/storage');
+  await kit.call('GET', 'keys/storage');
+  await kit.call('GET', 'keys/storage?recheck=1');
+  assert.equal(backend.state.checks, before + 2, 'one for the first look, one for the explicit recheck');
 });

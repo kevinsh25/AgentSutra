@@ -1,6 +1,6 @@
 import { html, useEffect, useMemo, useRef, useState } from '/vendor/preact-htm.mjs';
 import { attempt, go, set, toast, useRoute, useStore } from '/store.mjs';
-import { buildActions, filterActions, wantsSearch } from '/palette-logic.mjs';
+import { arrange, buildActions, filterActions, wantsSearch } from '/palette-logic.mjs';
 import { Icon, ago } from '/ui.mjs';
 
 // Search across sessions: the box in the sidebar, its results, and the keys that open it.
@@ -45,7 +45,8 @@ function notice(data) {
 }
 
 // The box in the sidebar is also a command palette. With the box focused and empty, or with words that match, the
-// actions are listed above the search results; "> " first lists actions only. Each action calls the code the matching
+// navigation actions are listed below the search results; "> " first lists every action, those that change something
+// (stop, commit, change the mode) included. Each action calls the code the matching
 // button calls (web/views/palette-run.mjs). A paired device sees only the actions it may use, and no search.
 export function SearchBox({ onOpen }) {
   const q = useStore(s => s.searchQuery || '');
@@ -60,7 +61,9 @@ export function SearchBox({ onOpen }) {
   const searching = wantsSearch(q, device);
   const { actions, only } = useMemo(() => filterActions(buildActions({ session, device }), q), [session, device, q]);
   const results = searching ? state.data?.results || [] : [];
-  const items = [...actions.map(action => ({ kind: 'action', action })), ...results.map(result => ({ kind: 'result', result }))];
+  const items = arrange({ actions, results, only });
+  // Until the results for what is typed have arrived, Enter must not run the action that happens to be first.
+  const waiting = searching && !state.error && (state.loading || state.query !== text);
   const shown = focused || !!text;
   useEffect(() => { set({ searchOpen: shown }); return () => set({ searchOpen: false }); }, [shown]);
 
@@ -78,7 +81,7 @@ export function SearchBox({ onOpen }) {
         const response = await fetch('/api/search?q=' + encodeURIComponent(text), { signal: controller.signal });
         const data = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(data.error || 'The search failed (' + response.status + ').');
-        setState({ loading: false, data, error: '' });
+        setState({ loading: false, data, error: '', query: text });
         setActive(0);
       } catch (error) {
         if (error.name !== 'AbortError') setState({ loading: false, data: null, error: error instanceof TypeError ? 'AgentSutra is not responding. Is it still running in your terminal?' : error.message });
@@ -106,6 +109,7 @@ export function SearchBox({ onOpen }) {
       event.preventDefault();
       setActive((active + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length);
     } else if (event.key === 'Enter') {
+      if (waiting) { event.preventDefault(); return; }
       if (items[active]) { event.preventDefault(); choose(items[active]); }
     } else if (event.key === 'Escape') {
       if (q) set({ searchQuery: '' }); else { input.current?.blur(); setFocused(false); }

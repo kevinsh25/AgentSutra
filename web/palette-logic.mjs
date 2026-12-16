@@ -33,10 +33,10 @@ export function buildActions({ session = null, device = false } = {}) {
   const live = open && working(session);
   const own = [];
   if (session.groupId && !device) own.push({ id: 'compare', label: 'Open the comparison', words: 'group agents side by side', run: { type: 'go', path: 'g/' + session.groupId } });
-  if (live) own.push({ id: 'stop', label: 'Stop the agent', words: 'interrupt cancel halt', run: { type: 'stop', id: session.id } });
+  if (live) own.push({ id: 'stop', label: 'Stop the agent', words: 'interrupt cancel halt', run: { type: 'stop', id: session.id }, changes: true });
   if (!device) {
-    if (open) for (const [mode, name] of MODES) if (mode !== session.mode) own.push({ id: 'mode:' + mode, label: 'Change mode to ' + name, words: 'permission approval ' + mode, run: { type: 'mode', id: session.id, mode } });
-    if (open && !live) own.push({ id: 'commit', label: 'Commit changes', words: 'git save', run: { type: 'commit', id: session.id } });
+    if (open) for (const [mode, name] of MODES) if (mode !== session.mode) own.push({ id: 'mode:' + mode, label: 'Change mode to ' + name, words: 'permission approval ' + mode, run: { type: 'mode', id: session.id, mode }, changes: true });
+    if (open && !live) own.push({ id: 'commit', label: 'Commit changes', words: 'git save', run: { type: 'commit', id: session.id }, changes: true });
     own.push({ id: 'changes', label: 'Open changes', words: 'diff review files', run: { type: 'panel', panel: 'changes' } });
     own.push({ id: 'export', label: 'Export as Markdown', words: 'download save transcript', run: { type: 'export', id: session.id } });
     own.push({ id: 'commands', label: 'Open commands', words: 'terminal run shell', run: { type: 'panel', panel: 'commands' } });
@@ -44,11 +44,13 @@ export function buildActions({ session = null, device = false } = {}) {
   return [...list, ...own.map(action => ({ ...action, section: 'This session', id: 'session:' + action.id }))];
 }
 
-// "> text" shows actions only. Otherwise every word typed must appear in an action's label or keywords.
-// Returns the actions to show, and whether the person asked for actions alone.
+// "> text" shows actions only. Otherwise every word typed must appear in an action's label or keywords, and actions
+// that change something (`changes`: stop, commit, change the mode) are left out: a word typed to search must never be
+// one keypress from running one of them. Returns the actions to show, and whether the person asked for actions alone.
 export function filterActions(actions, query) {
   const raw = String(query || '');
   const only = raw.trimStart().startsWith('>');
+  if (!only) actions = actions.filter(action => !action.changes);
   const words = (only ? raw.trimStart().slice(1) : raw).toLowerCase().split(/\s+/).filter(Boolean);
   if (!words.length) return { actions, only };
   const hits = actions.filter(action => {
@@ -64,3 +66,9 @@ export function filterActions(actions, query) {
 // Whether the sessions search should run for what is typed: not when actions alone were asked for, not on a phone
 // (the server closes search to devices), and not for one character.
 export const wantsSearch = (query, device) => !device && !String(query || '').trimStart().startsWith('>') && String(query || '').trim().length >= 2;
+
+// What the list holds, in order. After ">" only actions. Otherwise the search results come first, so Enter opens the
+// first result as it did before the palette, and the actions that do not change anything follow below.
+export const arrange = ({ actions, results, only }) => only
+  ? actions.map(action => ({ kind: 'action', action }))
+  : [...results.map(result => ({ kind: 'result', result })), ...actions.map(action => ({ kind: 'action', action }))];
