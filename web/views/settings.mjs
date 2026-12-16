@@ -2,6 +2,7 @@ import { html, useState } from '/vendor/preact-htm.mjs';
 import { api, attempt, useStore } from '/store.mjs';
 import { sendTestNotification, setNotificationsEnabled, useNotificationState } from '/notify.mjs';
 import { Button, Confirm, Icon, MODES } from '/ui.mjs';
+import { SpendingLimits } from '/views/automations.mjs';
 import { DevicesPanel } from '/views/devices.mjs';
 
 const NOTE = {
@@ -53,6 +54,7 @@ export function SettingsView() {
         <label class="check"><input type="checkbox" checked=${settings.isolateByDefault !== false} onChange=${event => save({ isolateByDefault: event.target.checked })} />
           <span>Start each session in its own Git worktree when the project allows it</span></label>
       </section>
+      <${SpendingLimits} />
       <section class="block">
         <h2>Projects</h2>
         ${!projects.length ? html`<p class="muted">No projects yet. Add one from <a href="#/new">New session</a>.</p>`
