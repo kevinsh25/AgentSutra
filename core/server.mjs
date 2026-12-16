@@ -6,6 +6,7 @@ import { homedir } from 'node:os';
 import { dirname, extname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { render } from '../cli/manifest.mjs';
+import { readingUpload } from './attachments.mjs';
 import { branches, repoInfo } from './git.mjs';
 import { createHub } from './hub.mjs';
 import { enabledServers, probeAll, readManifest, writeManifest } from './mcp.mjs';
@@ -167,7 +168,7 @@ export async function startServer({ port = 4517, host = '127.0.0.1', home, demo 
     const method = request.method;
     const route = method + ' ' + parts.map((part, index) => index % 2 === 1 && parts[0] !== 'mcp' && parts[0] !== 'providers' ? ':id' : part).join('/');
     if (device) remote.gate(route);   // a paired device may use only the routes listed in core/remote.mjs
-    const body = method === 'GET' || method === 'DELETE' ? {} : await readBody(request, parts[2] === 'attachments' ? 8 * 1024 * 1024 : undefined);
+    const body = method === 'GET' || method === 'DELETE' ? {} : route === 'POST sessions/:id/attachments' ? await readingUpload(() => readBody(request, 8 * 1024 * 1024)) : await readBody(request);
     if (device) remote.gate(route, body);
     const id = parts[1], sub = parts[3];
 
