@@ -2,6 +2,7 @@ import { html, useEffect, useState } from '/vendor/preact-htm.mjs';
 import { api, attempt, go, useStore } from '/store.mjs';
 import { Composer } from '/transcript.mjs';
 import { CheckSettings } from '/views/candidate.mjs';
+import { IssuePicker } from '/views/issues.mjs';
 import { Button, FolderPicker, Icon, ModeSelect, ProviderMark } from '/ui.mjs';
 
 const remembered = key => { try { return JSON.parse(localStorage.getItem('sutra.' + key)); } catch { return null; } };
@@ -21,6 +22,7 @@ export function NewSession() {
   const [picker, setPicker] = useState(false);
   const [checking, setChecking] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [fill, setFill] = useState(null);
 
   const project = projects.find(entry => entry.id === projectId) || projects[0];
   const agents = picked.filter(id => available.some(provider => provider.id === id));
@@ -92,7 +94,9 @@ export function NewSession() {
       </div>
       ${!available.length && html`<div class="notice notice-error"><${Icon} name="alert" size=${15} /><span>No agent is ready on this machine. Open <a href="#/agents">Agents</a> to see how to install one, or restart with <code>--demo</code> to try the offline demo agent.</span></div>`}
 
-      <${Composer} autofocus placeholder=${project ? 'Describe the task for ' + (several ? chosen.length + ' agents' : single?.label || 'the agent') + '…' : 'Add a project folder first, then describe the task…'}
+      ${project && html`<${IssuePicker} project=${project} onPick=${text => setFill({ text })} />`}
+
+      <${Composer} autofocus fill=${fill} placeholder=${project ? 'Describe the task for ' + (several ? chosen.length + ' agents' : single?.label || 'the agent') + '…' : 'Add a project folder first, then describe the task…'}
         sendLabel=${several ? 'Start ' + chosen.length + ' agents' : 'Start'} disabled=${busy || !available.length} onSend=${start}>
         <${ModeSelect} value=${mode} onChange=${setMode} />
         <label class=${'check' + (several || !canIsolate ? ' locked' : '')} title=${!canIsolate ? 'Needs a Git repository with a commit' : several ? 'Always on when several agents run together' : 'Work on a private branch and folder, merge when you are happy'}>

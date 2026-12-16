@@ -5,6 +5,7 @@ import { Button, Confirm, Icon, MODES } from '/ui.mjs';
 import { SpendingLimits } from '/views/automations.mjs';
 import { DevicesPanel } from '/views/devices.mjs';
 import { DictationSetting, KeyStorage } from '/views/key-storage.mjs';
+import { IssueConnections } from '/views/issues.mjs';
 
 const NOTE = {
   on: 'On. You will be notified when a session needs your approval, and when one finishes or fails while this window is in the background.',
@@ -58,6 +59,7 @@ export function SettingsView() {
       <${DictationSetting} settings=${settings} save=${save} />
       <${KeyStorage} />
       <${SpendingLimits} />
+      <${IssueConnections} />
       <section class="block">
         <h2>Projects</h2>
         ${!projects.length ? html`<p class="muted">No projects yet. Add one from <a href="#/new">New session</a>.</p>`
