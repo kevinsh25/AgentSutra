@@ -3,6 +3,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realp
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { killTree } from '../proc.mjs';
 import { clip } from '../util.mjs';
+import { nameOf } from './subagents.mjs';
 
 const SKIP = new Set(['.git', 'node_modules', '.next', 'dist', 'build', 'target', '__pycache__', '.venv', 'venv', '.cache', '.build']);
 const str = description => ({ type: 'string', description });
@@ -123,7 +124,11 @@ export function createToolbox({ cwd, home }) {
       }
       return out.sort().join('\n') || 'No files found.';
     },
-    search({ pattern, path = '.', glob }) {
+    // The pattern comes from the model. Its length and the part of each line that is tested are capped, and the
+    // search gives way to the event loop between files and stops when the turn does. One pattern that backtracks
+    // badly on one line can still hold up the process, since a running regular expression cannot be interrupted.
+    async search({ pattern, path = '.', glob }, { signal } = {}) {
+      if (String(pattern).length > 500) throw new Error('The pattern is longer than 500 characters. Use a shorter one.');
       let regex;
       try { regex = new RegExp(pattern); } catch (error) { throw new Error('Invalid regular expression: ' + error.message); }
       const root = abs(path);
@@ -132,6 +137,8 @@ export function createToolbox({ cwd, home }) {
       const base = statSync(root).isDirectory() ? root : dirname(root);
       const out = [];
       for (const file of files) {
+        if (signal?.aborted) throw new Error('Stopped.');
+        await new Promise(resolve => setImmediate(resolve));
         const rel = relative(base, file).split(sep).join('/');
         if (filter && !filter.test(rel) && !filter.test(rel.split('/').pop())) continue;
         let data;
@@ -139,7 +146,7 @@ export function createToolbox({ cwd, home }) {
         if (data.subarray(0, 4000).includes(0)) continue;
         const lines = data.toString('utf8').split('\n');
         for (let i = 0; i < lines.length; i++) {
-          if (!regex.test(lines[i])) continue;
+          if (!regex.test(lines[i].slice(0, 2000))) continue;
           out.push(rel + ':' + (i + 1) + ': ' + lines[i].trim().slice(0, 240));
           if (out.length >= 200) return out.join('\n') + '\n… more matches not shown. Narrow the search.';
         }
@@ -213,7 +220,7 @@ export function createToolbox({ cwd, home }) {
       if (name === 'edit_file') return { title: file, diffs: [{ path: file, oldText: clip(input.old_string || '', 60000), newText: clip(input.new_string || '', 60000) }] };
       if (name === 'search') return { title: input.pattern || 'Search', detail: file || undefined };
       if (name === 'list_files') return { title: input.pattern || file || '.' };
-      if (name === 'task') return { title: String(input.description || 'Sub-agent').slice(0, 120) };
+      if (name === 'task') return { title: nameOf(input.description || 'Sub-agent') };
       if (name === 'remember') return { title: 'Remember: ' + String(input.note || '').slice(0, 120) };
       return { title: file || name };
     },
