@@ -24,7 +24,9 @@ function within(root, path) {
   return sub.startsWith('..') || isAbsolute(sub) ? '' : sub;
 }
 
-export function createHub({ store, providers }) {
+const COMMAND_WAIT = 'Wait for the command to finish, or stop it first.';
+
+export function createHub({ store, providers, commandLimitMs }) {
   const listeners = new Set();
   const sessions = new Map();   // id -> runtime
   const creating = new Set();   // worktree folders being made right now, before their session exists
@@ -67,7 +69,7 @@ export function createHub({ store, providers }) {
     broadcast({ type: 'session', session: session.meta });
   }
   const checks = createChecks({ store, touch });
-  const commands = createCommands({ store, get, leaving, broadcast });   // typed by a person in the commands panel; see core/commands.mjs
+  const commands = createCommands({ store, get, leaving, broadcast, limitMs: commandLimitMs });   // typed by a person in the commands panel; see core/commands.mjs
   function project(id) {
     const found = store.state.projects.find(p => p.id === id);
     if (!found) throw new HttpError(404, 'That project no longer exists.');
@@ -260,6 +262,7 @@ export function createHub({ store, providers }) {
     const check = project(session.meta.projectId).check;
     leaving(session);
     if (session.busy) throw new HttpError(409, 'Wait for the agent to finish, or stop it first.');
+    if (commands.running(session)) throw new HttpError(409, COMMAND_WAIT);
     if (!check) throw new HttpError(409, 'This project has no check yet. Set one from the project\'s card on the dashboard.');
     if (session.meta.closed || !isDirectory(session.meta.cwd)) throw new HttpError(409, 'This session\'s folder no longer exists, so there is nothing to check.');
     if (checks.running(session)) throw new HttpError(409, 'The check is already running.');
@@ -451,7 +454,7 @@ export function createHub({ store, providers }) {
     if (session.busy) throw new HttpError(409, 'Wait for the agent to finish, or stop it first.');
     // A check may be writing files at this moment; committing or merging now would take them along.
     if (action !== 'discard' && checks.running(session)) throw new HttpError(409, 'Wait for the check to finish, or stop it first.');
-    if (action !== 'discard' && commands.running(session)) throw new HttpError(409, 'Wait for the command to finish, or stop it first.');
+    if (action !== 'discard' && commands.running(session)) throw new HttpError(409, COMMAND_WAIT);
     const tree = meta.worktree;
     const note = typeof message === 'string' && message.trim() ? message.trim().slice(0, 2000) : meta.title;
     if (tree?.removed) throw new HttpError(409, 'This session is closed because its worktree was removed.');
@@ -545,6 +548,7 @@ export function createHub({ store, providers }) {
     const source = get(id);
     const meta = source.meta;
     if (source.busy) throw new HttpError(409, 'Wait for the agent to finish, or stop it first.');
+    if (commands.running(source)) throw new HttpError(409, COMMAND_WAIT);   // the snapshot of the worktree would take half-written files
     const tree = changesOf(source);
     const agent = providers.get(provider);
     if (typeof provider !== 'string' || !agent) throw new HttpError(400, 'Choose an agent to hand this over to.');
@@ -601,12 +605,13 @@ export function createHub({ store, providers }) {
   };
   const publish = review.publish;   // publish.mjs only knows about checks
   review.publish = async (id, body) => {
-    if (commands.running(get(id))) throw new HttpError(409, 'Wait for the command to finish, or stop it first.');
+    if (commands.running(get(id))) throw new HttpError(409, COMMAND_WAIT);
     return publish(id, body);
   };
 
   return {
-    review, commands: { start: commands.start, state: commands.state, stop: id => commands.stop(get(id)).then(() => commands.state(id)) },
+    commandRunning: id => { const found = sessions.get(id); return !!found && commands.running(found); },
+    review, commands: { start: (id, line) => { if (get(id).publishing) throw new HttpError(409, 'This session\'s branch is being published. Wait for it to finish.'); return commands.start(id, line); }, state: commands.state, stop: id => commands.stop(get(id)).then(() => commands.state(id)) },
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     broadcast,
     sessions: () => [...sessions.values()].map(s => s.meta),

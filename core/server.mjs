@@ -34,14 +34,14 @@ const COOKIE = 'agentsutra_session';
 // The app can run commands as the user, so every request must prove it comes
 // from the browser tab this process opened: a local Host, a same-origin
 // request, and the secret token handed over in the launch URL.
-export async function startServer({ port = 4517, host = '127.0.0.1', home, demo = false, token = randomBytes(24).toString('base64url'), remote: remoteSettings, recheckMs, tunnelPort } = {}) {
+export async function startServer({ port = 4517, host = '127.0.0.1', home, demo = false, token = randomBytes(24).toString('base64url'), remote: remoteSettings, recheckMs, tunnelPort, commandLimitMs } = {}) {
   const store = createStore(home);
   // Off unless asked for (see core/remote.mjs). With it off, none of the code below behaves differently.
   const remote = remoteSettings ? createRemote({ root: store.root, recheckMs, ...remoteSettings }) : null;
   if (remote?.publicHost && !['127.0.0.1', 'localhost', '::1'].includes(host)) throw new Error('With a public host the app listens on this computer only.');
   const providers = createProviders({ store, demo });
   await providers.detect();
-  const hub = createHub({ store, providers });
+  const hub = createHub({ store, providers, commandLimitMs });
   const scheduler = createScheduler({ store, hub });
   const streams = new Set();
   const deviceStreams = new Set();   // these get only what core/remote.mjs lets a device see
