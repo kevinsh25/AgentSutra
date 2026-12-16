@@ -1,0 +1,26 @@
+/* The files panel in the session view. Colours come from the tokens in styles.css, so both themes work. */
+.files-panel { display: flex; flex-direction: column; min-height: 0; height: 42vh; max-height: 46vh; border-top: 1px solid var(--line); background: var(--panel); }
+.files-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; padding: 8px 12px 4px; }
+.files-bar h2 { margin: 0; font-size: 13px; }
+.files-help { flex: 1 1 200px; min-width: 0; }
+.files-body { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: minmax(180px, 32%) minmax(0, 1fr); border-top: 1px solid var(--line); }
+.files-tree { list-style: none; margin: 0; padding: 4px 0; overflow: auto; border-right: 1px solid var(--line); min-height: 0; }
+.files-row { display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; padding-top: 2px; padding-bottom: 2px; padding-right: 8px; border: 0; background: none; text-align: left; cursor: pointer; font-size: 13px; color: var(--text); }
+.files-row:hover { background: var(--hover); }
+.files-row.on { background: var(--accent-soft); }
+.files-dead { color: var(--faint); cursor: default; }
+.files-dead:hover { background: none; }
+.files-name { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.files-note { margin: 0; padding: 8px 12px; overflow-wrap: anywhere; }
+.files-main { min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.files-view { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+.files-view-head { display: flex; align-items: center; gap: 10px; padding: 6px 12px; border-bottom: 1px solid var(--line); min-width: 0; }
+.files-view-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.files-code { flex: 1; min-height: 0; overflow: auto; display: flex; align-items: flex-start; background: var(--bg); font-size: 12px; line-height: 1.5; }
+.files-gutter, .files-text { margin: 0; padding: 8px 0; font-size: 12px; line-height: 1.5; white-space: pre; }
+.files-gutter { position: sticky; left: 0; flex: none; padding: 8px 10px; text-align: right; color: var(--faint); background: var(--panel); border-right: 1px solid var(--line); user-select: none; }
+.files-text { flex: 1 0 auto; padding: 8px 12px; tab-size: 4; }
+.files-image { flex: 1; min-height: 0; overflow: auto; padding: 12px; display: grid; place-items: start center; background: var(--bg); }
+.files-image img { max-width: 100%; height: auto; image-rendering: auto; }
+@media (max-width: 700px) { .files-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: 40% 60%; } .files-tree { border-right: 0; border-bottom: 1px solid var(--line); } }
+.files-row .muted, .files-dead .muted { white-space: nowrap; }

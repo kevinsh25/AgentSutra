@@ -4,7 +4,7 @@ The **Commands** panel in a session runs a command line you type in that session
 
 ## What it is, and what it is not
 
-It is not a terminal. A real terminal needs a pseudo-terminal, which Node cannot open without a native module, and AgentSutra has no dependencies. So each command runs on its own:
+It is not a terminal. For a real one, with a program such as `vim` or `less`, use the **Terminal** panel (see [Files and terminal](terminal.md)). The Commands panel runs each command on its own, with no pseudo-terminal, because Node cannot open one without a native module and AgentSutra has no dependencies:
 
 - **Input is closed.** There is no keyboard input while a command runs. A program that asks a question, such as a password prompt or `git commit` with no message, fails or exits.
 - **There is no TTY.** Programs that need one (`vim`, `less`, `top`, a REPL) do not work. Colours are turned off: the app sets `NO_COLOR=1` and `TERM=dumb`, and any escape sequences a program prints anyway are removed.
