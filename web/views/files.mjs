@@ -20,12 +20,12 @@ function Viewer({ session, file, changed, onShowDiff }) {
   const lines = file.kind === 'text' ? file.text.split('\n') : [];
   if (lines.length > 1 && lines.at(-1) === '') lines.pop();
   return html`<div class="files-view">
-    <div class="files-view-head"><span class="mono files-view-path">${file.path}</span><span class="muted small">${bytes(file.size)}</span>
+    <div class="files-view-head"><span class="mono files-view-path">${file.pathLabel ?? file.path}</span><span class="muted small">${bytes(file.size)}</span>
       ${changed && html`<${Button} size="sm" icon="diff" onClick=${() => onShowDiff(file.path)}>Show diff<//>`}</div>
-    ${file.kind === 'text' && html`<div class="files-code" tabindex="0" aria-label=${'Contents of ' + file.name}>
+    ${file.kind === 'text' && html`<div class="files-code" tabindex="0" aria-label=${'Contents of ' + (file.label ?? file.name)}>
       <pre class="files-gutter mono" aria-hidden="true">${lines.map((_, index) => index + 1).join('\n')}</pre><pre class="files-text mono">${file.text}</pre></div>
       ${file.truncated && html`<p class="muted small files-note">Showing the first part of this file (the first ${bytes(file.limit)} of ${bytes(file.size)}).</p>`}`}
-    ${file.kind === 'image' && html`<div class="files-image"><img alt=${'Picture: ' + file.name} src=${'/api/sessions/' + session.id + '/file' + query(file.path) + '&raw=1'} /></div>`}
+    ${file.kind === 'image' && html`<div class="files-image"><img alt=${'Picture: ' + (file.label ?? file.name)} src=${'/api/sessions/' + session.id + '/file' + query(file.path) + '&raw=1'} /></div>`}
     ${file.kind === 'binary' && html`<p class="muted files-note">Binary file, ${bytes(file.size)}. It is not shown.</p>`}
   </div>`;
 }
@@ -63,17 +63,17 @@ export function FilesPanel({ session, onClose, onShowDiff }) {
       const path = join(folder, entry.name), pad = 8 + depth * 14;
       if (entry.type === 'dir') {
         rows.push(html`<li><button class="files-row" style=${'padding-left:' + pad + 'px'} onClick=${() => toggle(path)} aria-expanded=${!!open[path]}>
-          <${Icon} name="chevron" size=${12} class=${open[path] ? 'turn' : ''} /><${Icon} name="folder" size=${14} /><span class="files-name">${entry.name}</span>${entry.link && html`<span class="muted small">link</span>`}</button></li>`);
+          <${Icon} name="chevron" size=${12} class=${open[path] ? 'turn' : ''} /><${Icon} name="folder" size=${14} /><span class="files-name">${entry.label ?? entry.name}</span>${entry.link && html`<span class="muted small">link</span>`}</button></li>`);
         if (open[path]) walk(path, depth + 1);
       } else if (entry.type === 'file') {
         rows.push(html`<li><button class=${'files-row' + (file?.path === path ? ' on' : '')} style=${'padding-left:' + (pad + 16) + 'px'} onClick=${() => show(path)}>
-          <${Icon} name="file" size=${14} /><span class="files-name">${entry.name}</span>${changed.has(path) && html`<span class="badge badge-modified" title="Changed in this session">M</span>`}${entry.link && html`<span class="muted small">link</span>`}</button></li>`);
+          <${Icon} name="file" size=${14} /><span class="files-name">${entry.label ?? entry.name}</span>${changed.has(path) && html`<span class="badge badge-modified" title="Changed in this session">M</span>`}${entry.link && html`<span class="muted small">link</span>`}</button></li>`);
       } else {
-        rows.push(html`<li><span class="files-row files-dead" style=${'padding-left:' + (pad + 16) + 'px'} title=${entry.type === 'link' ? 'A link that leaves the session folder, or cannot be followed. It is not opened.' : 'Not a regular file'}>
-          <${Icon} name="file" size=${14} /><span class="files-name">${entry.name}</span><span class="muted small">${entry.type === 'link' ? 'link' : 'not shown'}</span></span></li>`);
+        rows.push(html`<li><span class="files-row files-dead" style=${'padding-left:' + (pad + 16) + 'px'} title=${entry.type === 'link' ? 'A link that leaves the session folder, or cannot be followed. It is not followed or opened.' : 'Not a regular file'}>
+          <${Icon} name="file" size=${14} /><span class="files-name">${entry.label ?? entry.name}</span><span class="muted small">${entry.type === 'link' ? 'link, not followed' : 'not shown'}</span></span></li>`);
       }
     }
-    if (listing.truncated) rows.push(html`<li class="files-note muted small" style=${'padding-left:' + (8 + depth * 14) + 'px'}>Showing the first ${listing.limit} of ${listing.total} entries.</li>`);
+    if (listing.truncated) rows.push(html`<li class="files-note muted small" style=${'padding-left:' + (8 + depth * 14) + 'px'}>${listing.partial ? 'This folder is very large. Showing the first ' + listing.limit + ' of the first ' + listing.total + ' entries read.' : 'Showing the first ' + listing.limit + ' of ' + listing.total + ' entries.'}</li>`);
   };
   walk('', 0);
   return html`<section class="files-panel" aria-label="Files">

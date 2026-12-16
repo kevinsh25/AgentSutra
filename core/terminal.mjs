@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { shellFor } from './commands.mjs';
 import { savedKeys } from './export.mjs';
+import { safePath } from './service.mjs';
 import { agentEnv, killGroup, run } from './proc.mjs';
 import { HttpError, isDirectory, newId, now, which } from './util.mjs';
 
@@ -21,6 +22,7 @@ const HELPER = fileURLToPath(new URL('./pty-helper.py', import.meta.url));
 const FRAME = 48 * 1024;                  // bytes of output in one stream frame
 const SCRIPT_SIZE = { rows: 30, cols: 100 };   // `script` cannot be resized after it starts
 
+const quote = text => "'" + String(text).replaceAll("'", "'\\''") + "'";
 const clampSize = (value, max, fallback) => Number.isInteger(value) && value >= 1 ? Math.min(value, max) : fallback;
 
 // What the shell is given: the person's own environment, with what AgentSutra uses for itself taken out. That is
@@ -37,30 +39,51 @@ export function terminalEnv(secrets = []) {
   return env;
 }
 
+// The tools are looked up in the person's PATH without its relative and empty entries (the same filter the service
+// files use), and are started by the absolute path found. The terminal's working folder is the session's folder, which an
+// agent writes to: a `.` in PATH must not make `python3`, `script` or `stty` a program that sits in that folder.
+const SAFE_FALLBACK = '/usr/bin:/bin';
+const toolsPath = (env = process.env) => safePath(env.PATH || env.Path || '');
+const find = (name, env = process.env) => which(name, { ...env, PATH: toolsPath(env) });
+
+// The line `script` runs under `sh -c`. It sets the size, and it starts a small watchdog that ends the shell when the
+// app (parent) is gone, so that the shell is not left running if the app is killed with a signal it cannot catch.
+// The watchdog uses its own absolute PATH, and the shell the person gets is started with the person's own.
+export function scriptLine({ rows, cols, shell, stty, parent, path = toolsPath() || SAFE_FALLBACK }) {
+  const watch = '( PATH=' + quote(path || SAFE_FALLBACK) + '; export PATH; me=$$; '
+    + 'while kill -0 ' + Number(parent) + ' 2>/dev/null && kill -0 "$me" 2>/dev/null; do sleep 1; done; '
+    + 'if kill -0 "$me" 2>/dev/null; then kill -HUP "$me"; sleep 2; kill -KILL "$me" 2>/dev/null; fi ) </dev/null >/dev/null 2>&1 &';
+  return quote(stty) + ' rows ' + rows + ' cols ' + cols + '; ' + watch + ' exec ' + quote(shell) + ' -l';
+}
+
 // Which way a terminal can be made on this computer. Looked at once, when the first one is asked for.
 let detection;
 export function detectTerminal() {
   detection ??= (async () => {
     if (process.platform === 'win32') return { mode: 'none', note: 'A terminal needs a pseudo-terminal, which this build does not open on Windows. Use the Commands panel.' };
-    const python = which('python3');
+    let python = find('python3');
+    // On a Mac without the command line tools, /usr/bin/python3 is a stub that opens Apple's install dialog when it is run.
+    // `xcode-select -p` says whether the tools are there. Not tested here: no Mac was available.
+    if (python === '/usr/bin/python3' && process.platform === 'darwin') {
+      const tools = await run('/usr/bin/xcode-select', ['-p'], { timeout: 5000 });
+      if (tools.code !== 0) python = null;
+    }
     if (python) {
       // -I: Python ignores PYTHON* variables and never looks in the current folder, which an agent writes to.
       const found = await run(python, ['-I', '-c', 'import pty, os, select, fcntl, termios, signal, struct'], { timeout: 5000 });
       if (found.code === 0) return { mode: 'python', program: python, note: 'Using python3 for the pseudo-terminal.' };
     }
-    const script = which('script');
-    if (script) {
+    const script = find('script'), stty = find('stty');
+    if (script && stty) {
       const version = await run(script, ['--version'], { timeout: 5000 });
       const linux = /util-linux/i.test(version.stdout + version.stderr);
-      return { mode: 'script', program: script, flavor: linux ? 'util-linux' : 'bsd', note: 'Using the script tool: the terminal has a fixed size of ' + SCRIPT_SIZE.cols + ' by ' + SCRIPT_SIZE.rows + '. Install python3 for a terminal that follows the panel.' };
+      return { mode: 'script', program: script, stty, flavor: linux ? 'util-linux' : 'bsd', note: 'Using the script tool: the terminal has a fixed size of ' + SCRIPT_SIZE.cols + ' by ' + SCRIPT_SIZE.rows + '. Install python3 for a terminal that follows the panel.' };
     }
-    return { mode: 'none', note: 'A terminal needs python3 or the script tool, and neither was found. Use the Commands panel.' };
+    return { mode: 'none', note: 'A terminal needs python3, or the script and stty tools, and they were not found. Use the Commands panel.' };
   })();
   return detection;
 }
 export const forgetDetection = () => { detection = undefined; };   // for tests
-
-const quote = text => "'" + String(text).replaceAll("'", "'\\''") + "'";
 
 export function createTerminals({ store, get, leaving }) {
   const terminals = new Map();   // id -> terminal
@@ -122,9 +145,12 @@ export function createTerminals({ store, get, leaving }) {
       args = ['-I', HELPER, String(rows), String(cols), shell];
     } else {
       rows = SCRIPT_SIZE.rows; cols = SCRIPT_SIZE.cols;
-      const line = 'stty rows ' + rows + ' cols ' + cols + '; exec ' + quote(shell) + ' -l';
+      const line = scriptLine({ rows, cols, shell, stty: found.stty, parent: process.pid });
       program = found.program;
-      args = found.flavor === 'util-linux' ? ['-qefc', line, '/dev/null'] : ['-q', '/dev/null', '/bin/sh', '-c', line];
+      // util-linux runs the command with the person's $SHELL, which may not be a POSIX shell (fish), so it is handed over
+      // in a variable and run by /bin/sh. The BSD form names the shell itself.
+      if (found.flavor === 'util-linux') { env.AGENTSUTRA_TERMINAL_LINE = 'unset AGENTSUTRA_TERMINAL_LINE; ' + line; args = ['-qefc', 'exec /bin/sh -c "$AGENTSUTRA_TERMINAL_LINE"', '/dev/null']; }
+      else args = ['-q', '/dev/null', '/bin/sh', '-c', line];
     }
     let child;
     // Not spawnProgram: the helper needs descriptor 3 left open for window size changes, and spawnProgram uses it for a key.
@@ -207,6 +233,7 @@ export function createTerminals({ store, get, leaving }) {
   const stopSession = sessionId => Promise.all(forSession(sessionId).map(term => halt(term).then(() => { clearTimeout(term.cleanup); terminals.delete(term.id); })));
 
   return {
+    hasRunning: sessionId => running(sessionId).length > 0,
     start, stream, write, resize, close, stopSession,
     stopAll: () => Promise.all([...terminals.keys()].map(id => { const term = terminals.get(id); return term && halt(term); })),
     addSecret: value => { if (typeof value === 'string' && value.length >= 4) extraSecrets.add(value); },
