@@ -34,15 +34,36 @@ async function claude(args) {
   const fd = process.env.CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR;
   const fdKey = fd ? readFileSync(Number(fd), 'utf8') : '';
   const key = fdKey || process.env.ANTHROPIC_API_KEY;
-  log({ event: 'start', program: 'claude', argv: args, env: seenEnv(), fdKey });
+  log({ event: 'start', program: 'claude', argv: args, env: seenEnv(), fdKey, cwd: process.cwd() });
   const sessionId = args.includes('--resume') ? args[args.indexOf('--resume') + 1] : 'claude-session-1';
   const lines = createInterface({ input: process.stdin });
+  let open = null;
+  const finishOpen = () => {
+    clearTimeout(open.timer);
+    open = null;
+    out({ type: 'result', subtype: 'success', is_error: false, result: 'ok', usage: { input_tokens: 5, output_tokens: 2 }, total_cost_usd: 0 });
+  };
   for await (const line of lines) {
     let message;
     try { message = JSON.parse(line); } catch { continue; }
     if (message.type !== 'user') continue;
     const text = typeof message.message?.content === 'string' ? message.message.content : '';
+    // A turn that stays open until a second message arrives (or a few seconds pass), as Claude Code does when it is
+    // written to mid-turn: both messages are answered by one result. `steerwait` starts it; `steerlate` also keeps working after the result.
+    if (open) {
+      log({ event: 'message', text, midTurn: true });
+      out({ type: 'assistant', message: { id: 'msg_mid_' + Date.now(), role: 'assistant', content: [{ type: 'text', text: 'Claude Code stand-in heard mid-turn: ' + text }] }, parent_tool_use_id: null });
+      finishOpen();
+      continue;
+    }
     log({ event: 'message', text });
+    if (/\bsteerwait\b/.test(text)) {
+      out({ type: 'system', subtype: 'init', session_id: sessionId, model: 'default' });
+      out({ type: 'assistant', message: { id: 'msg_open_' + Date.now(), role: 'assistant', content: [{ type: 'text', text: 'Working on: ' + text }] }, parent_tool_use_id: null });
+      const timer = setTimeout(() => finishOpen(), 6000);
+      open = { timer };
+      continue;
+    }
     out({ type: 'system', subtype: 'init', session_id: sessionId, model: process.env.ANTHROPIC_MODEL || 'default' });
     // A service that repeats the key it rejected, to see that the app hides it.
     if (/\bleak\b/.test(text)) { out({ type: 'result', subtype: 'success', is_error: true, result: 'invalid x-api-key ' + key, usage: {} }); continue; }

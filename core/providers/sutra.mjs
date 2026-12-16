@@ -85,7 +85,7 @@ export function openSutra(ctx, definition) {
   const run = newId();
   const always = new Set();
   const servers = new Map();
-  let history = null, controller = null, backend = null, connected = false, windowTokens = 0, requests = 0;
+  let history = null, controller = null, inbox = [], backend = null, connected = false, windowTokens = 0, requests = 0;
 
   function load() {
     if (history || !existsSync(historyPath)) return;
@@ -246,6 +246,21 @@ export function openSutra(ctx, definition) {
     return done;
   }
 
+  // Messages the person sent with "Send now" while the turn runs. They are added to the conversation at a step boundary,
+  // after a model reply or the results of its tools and before the next request, so no call in flight is cut off.
+  function takeInbox() {
+    if (!inbox.length) return false;
+    for (const entry of inbox.splice(0)) {
+      const last = history.messages.at(-1);
+      // After tool results the Anthropic format already has a user message: the text joins it, so roles still alternate.
+      if (history.api === 'anthropic' && last?.role === 'user' && Array.isArray(last.content)) last.content.push({ type: 'text', text: entry.text });
+      else history.messages.push(backend.userMessage(entry.text, []));
+      entry.landed?.();
+    }
+    save();
+    return true;
+  }
+
   return {
     async send(text, attachments = []) {
       load();
@@ -254,6 +269,7 @@ export function openSutra(ctx, definition) {
       await connect();
       repair();
       controller = new AbortController();
+      inbox = [];
       const { signal } = controller;
       subagents.reset();
       history.messages.push(backend.userMessage(text, attachments.length ? attachmentParts(ctx.dataDir, attachments) : []));
@@ -306,6 +322,7 @@ export function openSutra(ctx, definition) {
           if (result.stop === 'context') throw new Error('The conversation no longer fits in the model\'s context window. Start a new session to continue.');
           if (!result.toolCalls.length) {
             if (result.stop === 'max_tokens') emit.info('The reply hit the output limit and was cut off.');
+            if (!signal.aborted && takeInbox()) continue;   // a message arrived while this reply was being written: the turn goes on with it
             break;
           }
           // Within one reply the main agent's own calls run first, one at a time, and then the sub-agents start
@@ -339,6 +356,7 @@ export function openSutra(ctx, definition) {
           history.messages.push(...[].concat(backend.toolResults(results)));
           save();
           if (signal.aborted) break;
+          takeInbox();
           if (step === MAX_STEPS - 1) emit.info('Paused after ' + MAX_STEPS + ' steps. Send a message to continue.');
         }
       } catch (error) {
@@ -353,6 +371,12 @@ export function openSutra(ctx, definition) {
         emit.usage(usage);
         controller = null;
       }
+    },
+    // "Send now": returns false when no turn is running (the message then stays queued).
+    steer(text, files, { landed } = {}) {
+      if (!controller || controller.signal.aborted) return false;
+      inbox.push({ text, landed });
+      return true;
     },
     interrupt() { controller?.abort(new Error('Stopped.')); toolbox.stop(); },
     setMode() { /* the mode is read from the session on every tool call */ },

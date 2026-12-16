@@ -144,16 +144,38 @@ function Permission({ item, sessionId }) {
   </div>`;
 }
 
+// "Send now" on a message that waits in the queue. What the button says depends on how this agent can be reached while it works
+// (`steer` is decided in core/providers/index.mjs): 'inject' agents read the message at their next step; the others are stopped first.
+const STEER = {
+  inject: { label: 'Send now', hint: 'The agent reads this message at its next step. Nothing it is doing is cut off.' },
+  restart: { label: 'Stop and send', hint: 'Stops what the agent is doing now, then sends this message. The step in progress is abandoned.' }
+};
+// A paired device is not told the agent's setup, only its kind: from that it is the same answer as core/providers/index.mjs gives.
+export const steerOf = provider => provider?.steer || (provider?.kind === 'sutra' || provider?.kind === 'claude' ? 'inject' : 'restart');
+export function steerNow(sessionId, messageId) {
+  return attempt(() => api('POST', 'sessions/' + sessionId + '/queue/' + messageId + '/now', {}));
+}
+function SteerButton({ sessionId, id, steer }) {
+  const [busy, setBusy] = useState(false);
+  const mode = STEER[steer] || STEER.restart;
+  return html`<button type="button" class="btn btn-sm steer-btn" disabled=${busy} title=${mode.hint}
+    onClick=${async () => { setBusy(true); await steerNow(sessionId, id); setBusy(false); }}>${mode.label}</button>`;
+}
+
 // Items re-render only when their own object changes, which keeps long
 // transcripts smooth while one message streams.
 class Item extends Component {
-  shouldComponentUpdate(next) { return next.item !== this.props.item; }
-  render({ item, sessionId }) {
+  shouldComponentUpdate(next) { return next.item !== this.props.item || next.steer !== this.props.steer; }
+  render({ item, sessionId, steer }) {
     switch (item.type) {
       case 'user': return html`<div class=${'msg user' + (item.queued ? ' queued' : '') + (item.dropped ? ' dropped' : '')}>
         ${item.text && html`<div class="bubble">${item.text}</div>`}
         ${item.attachments?.length > 0 && html`<${Attachments} sessionId=${sessionId} files=${item.attachments} />`}
-        ${item.queued && html`<span class="muted small">Queued, sends when the agent finishes</span>`}
+        ${item.queued && html`<span class="muted small steer-row">Queued, sends when the agent finishes${item.typed && steer && html` <${SteerButton} sessionId=${sessionId} id=${item.id} steer=${steer} />`}</span>`}
+        ${item.steering && html`<span class="muted small">Handed to the agent. It reads this at its next step; the turn goes on.</span>`}
+        ${item.redirecting && html`<span class="muted small">Stopping the agent, then sending this.</span>`}
+        ${item.steered === 'inject' && html`<span class="muted small">Sent while the agent was working. It read this at the step above.</span>`}
+        ${item.steered === 'restart' && html`<span class="muted small">Sent after stopping the agent.</span>`}
         ${item.dropped && html`<span class="muted small">Not sent: the turn was stopped</span>`}
         ${(item.checkpoint || item.checkpointNote) && html`<${TurnActions} item=${item} sessionId=${sessionId} />`}</div>`;
       case 'assistant': return item.text ? html`<div class=${'msg assistant' + (item.parentId ? ' nested' : '')}><${Markdown} text=${item.text} />${item.streaming && html`<span class="caret" />`}</div>` : null;
@@ -170,6 +192,7 @@ class Item extends Component {
 
 export function Transcript({ items, session, compact }) {
   const ref = useRef();
+  const steer = useStore(state => steerOf(state.providers.find(entry => entry.id === session.provider)));
   const pinned = useRef(true);
   const onScroll = () => {
     const el = ref.current;
@@ -195,14 +218,14 @@ export function Transcript({ items, session, compact }) {
   return html`<div class=${'transcript' + (compact ? ' compact' : '')} ref=${ref} onScroll=${onScroll}>
     <div class="transcript-inner">
       ${items === undefined ? html`<p class="muted pad">Loading…</p>`
-        : items.map(item => html`<div class="tr-item" key=${item.id} data-item=${item.id}><${Item} item=${item} sessionId=${session.id} /></div>`)}
+        : items.map(item => html`<div class="tr-item" key=${item.id} data-item=${item.id}><${Item} item=${item} sessionId=${session.id} steer=${steer} /></div>`)}
       ${session.note && html`<div class="notice notice-info">${session.note}</div>`}
       ${quiet && html`<div class="working"><span class="spinner" /> Working…</div>`}
     </div>
   </div>`;
 }
 
-export function Composer({ placeholder, busy, onSend, onStop, children, autofocus, disabled, sendLabel = 'Send', attach, fill }) {
+export function Composer({ placeholder, busy, onSend, onSendNow, sendNowLabel, onStop, children, autofocus, disabled, sendLabel = 'Send', attach, fill }) {
   const [text, setText] = useState('');
   const [over, setOver] = useState(false);
   const ref = useRef();
@@ -221,6 +244,13 @@ export function Composer({ placeholder, busy, onSend, onStop, children, autofocu
     const ok = await onSend(text.trim(), ids);
     if (ok !== false) { setText(''); files.clear(ids); }
   };
+  // Ctrl+Enter or Cmd+Enter while the agent works: queue the message and send it now. Plain Enter still queues it.
+  const submitNow = async () => {
+    if (!ready || !busy || !onSendNow) return;
+    const ids = files.list.map(file => file.id);
+    const ok = await onSendNow(text.trim(), ids);
+    if (ok !== false) { setText(''); files.clear(ids); }
+  };
   const take = list => {
     if (!list.length) return false;
     if (canAttach) files.add(list); else if (attach?.unsupported) toast('Attachments are not supported for ' + attach.unsupported + ' yet.', 'error'); else return false;
@@ -234,7 +264,11 @@ export function Composer({ placeholder, busy, onSend, onStop, children, autofocu
     <textarea ref=${ref} rows="1" value=${text} placeholder=${placeholder} disabled=${disabled} aria-label="Message"
       onInput=${event => setText(event.target.value)}
       onPaste=${event => { const list = [...(event.clipboardData?.files || [])]; if (list.length && take(list)) event.preventDefault(); }}
-      onKeyDown=${event => { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); submit(); } }} />
+      onKeyDown=${event => {
+        if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
+        event.preventDefault();
+        if ((event.ctrlKey || event.metaKey) && busy && onSendNow) submitNow(); else submit();
+      }} />
     <div class="composer-bar">
       <div class="composer-tools">
         ${canAttach && html`<button class="icon-btn" type="button" aria-label="Attach files" title="Attach images or text files" onClick=${() => picker.current?.click()}><${Icon} name="paperclip" /></button>
@@ -244,6 +278,7 @@ export function Composer({ placeholder, busy, onSend, onStop, children, autofocu
         ${children}</div>
       <div class="row">
         ${busy && onStop && html`<${Button} icon="stop" onClick=${onStop}>Stop<//>`}
+        ${busy && onSendNow && html`<${Button} disabled=${!ready} onClick=${submitNow} title=${'Queue this message and send it now (Ctrl+Enter, or Cmd+Enter on a Mac). ' + (sendNowLabel === 'Send now' ? 'The agent reads it at its next step.' : 'The agent is stopped first.')}>${sendNowLabel}<//>`}
         <${Button} kind="primary" icon="send" disabled=${!ready} onClick=${submit}>${busy ? 'Queue' : sendLabel}<//>
       </div>
     </div>

@@ -102,7 +102,9 @@ function onEvent(event) {
       const list = state.items[event.sessionId];
       if (!list) break;
       const index = list.findIndex(item => item.id === event.item.id);
-      state.items = { ...state.items, [event.sessionId]: index < 0 ? [...list, event.item] : list.map((item, i) => i === index ? event.item : item) };
+      // An item that was given a later place (a queued message that was sent, or one sent now) moves to the end, as on the server.
+      const moved = index >= 0 && event.item.seq > list[index].seq;
+      state.items = { ...state.items, [event.sessionId]: index < 0 ? [...list, event.item] : moved ? [...list.filter((item, i) => i !== index), event.item] : list.map((item, i) => i === index ? event.item : item) };
       break;
     }
     case 'delta': {

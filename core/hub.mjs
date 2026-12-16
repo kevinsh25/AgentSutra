@@ -51,7 +51,7 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
   }
 
   function runtime(meta) {
-    return { meta, items: null, index: new Map(), driver: null, queue: [], permissions: new Map(), dirty: new Set(), busy: false, stopping: false, seq: 0 };
+    return { meta, items: null, index: new Map(), driver: null, queue: [], steering: new Map(), redirect: null, permissions: new Map(), dirty: new Set(), busy: false, stopping: false, seq: 0 };
   }
   function get(id) {
     const session = sessions.get(id);
@@ -221,7 +221,7 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     session.busy = true;
     session.stopping = false;
     touch(session, { status: 'running', note: undefined, lastError: undefined, stopped: undefined });
-    if (userItemId) upsert(session, { id: userItemId, queued: false });
+    if (userItemId) place(session, userItemId, {});   // a message that waited is shown where it was sent, not where it was typed
     let failed = null;
     try {
       await checks.stop(session);   // the agent is about to change the files the check is reading
@@ -248,14 +248,25 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
       if (item.streaming) { item.streaming = false; session.dirty.add(item.id); broadcast({ type: 'item', sessionId: session.meta.id, item }); }
     }
     flush(session);
+    // "Send now": a message handed to an agent that ended its turn before reading it goes first in the queue (see steer below),
+    // and a message that stopped the turn to be sent (the agent has no way to take one mid-turn) is the next turn.
+    const stranded = [...session.steering.values()];
+    session.steering.clear();
+    const redirect = session.stopping ? session.redirect : null;
+    session.redirect = null;
     if (failed) emitter(session).error(failed.message || String(failed));
-    else if (session.stopping) emitter(session).info('Stopped.');
+    else if (session.stopping) emitter(session).info(redirect ? 'Stopped, so that your message could be sent now.' : 'Stopped.');
     session.busy = false;
-    const next = session.stopping ? null : session.queue.shift();
-    if (session.stopping) {
+    for (const entry of stranded.reverse()) {
+      if (session.stopping) upsert(session, { id: entry.id, queued: false, steering: false, dropped: true });
+      else { upsert(session, { id: entry.id, queued: true, steering: false }); session.queue.unshift(entry); }
+    }
+    if (redirect) place(session, redirect.id, { redirecting: false, steered: 'restart' });
+    const next = redirect || (session.stopping ? null : session.queue.shift());
+    if (session.stopping && !redirect) {   // after "Stop and send" the rest of the queue stays, in order, behind the message
       for (const queued of session.queue.splice(0)) upsert(session, { id: queued.id, queued: false, dropped: true });
     }
-    touch(session, { status: failed ? 'error' : 'idle', pending: 0, stopped: session.stopping || undefined, lastError: failed ? clip(failed.message, 300) : undefined,
+    touch(session, { status: failed ? 'error' : 'idle', pending: 0, stopped: session.stopping && !redirect || undefined, lastError: failed ? clip(failed.message, 300) : undefined,
       unread: !failed || undefined });
     broadcast({ type: 'turn', sessionId: session.meta.id, ok: !failed });
     if (next) runTurn(session, next.text, next.id, next.files);
@@ -309,7 +320,8 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     return session.meta;
   }
 
-  function send(id, text, attachments) {
+  // `typed` is true only for a message the person wrote in the session's message box: only such a message can be sent now.
+  function send(id, text, attachments, { typed = false } = {}) {
     const session = get(id);
     // Only the built-in agent reads attachments; the other agents are started and spoken to as before.
     if (attachments?.length && providers.get(session.meta.provider)?.kind !== 'sutra') throw new HttpError(409, 'Attachments are not supported for this agent yet. Only the built-in agent can read them.');
@@ -323,8 +335,8 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     const itemId = newId('u_');
     const extra = files.length ? { attachments: files } : {};
     if (session.busy) {
-      upsert(session, { id: itemId, type: 'user', text, queued: true, ...extra });
-      session.queue.push({ id: itemId, text, files });
+      upsert(session, { id: itemId, type: 'user', text, queued: true, ...(typed ? { typed: true } : {}), ...extra });
+      session.queue.push({ id: itemId, text, files, typed });
       return session.meta;
     }
     upsert(session, { id: itemId, type: 'user', text, ...extra });
@@ -337,10 +349,57 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
   async function interrupt(id) {
     const session = get(id);
     if (!session.busy) return session.meta;
+    if (session.redirect) { upsert(session, { id: session.redirect.id, queued: false, redirecting: false, dropped: true }); session.redirect = null; }   // Stop after "Stop and send": nothing more is sent
+    return stopTurn(session);
+  }
+  async function stopTurn(session) {
     session.stopping = true;
     cancelPermissions(session);
     try { await session.driver?.interrupt(); } catch { /* the driver is already gone */ }
     return session.meta;
+  }
+
+  // The transcript item `id` moves to the end of the transcript, which is where it took effect, and takes `patch`.
+  function place(session, id, patch) {
+    load(session);
+    const current = session.index.get(id);
+    if (!current) return;
+    session.items.splice(session.items.indexOf(current), 1);
+    session.items.push(current);
+    upsert(session, { id, queued: false, steering: false, ...patch, seq: ++session.seq, ts: now() });
+  }
+
+  // "Send now" on a message waiting in the queue. Only the person's own message from the message box qualifies: a comment from
+  // a review, an automation, a webhook, an issue or a team never reaches the agent this way. An agent that can take a message
+  // in the middle of its work (driver.steer 'inject') gets it at its next step and the turn goes on. For any other agent the
+  // turn is stopped, as Stop does it (an open approval is cancelled the same way), and the message is the next turn, ahead of the queue.
+  async function steer(id, messageId) {
+    const session = get(id);
+    const meta = session.meta;
+    if (meta.closed) throw new HttpError(409, 'This session is closed because its worktree was removed.');
+    leaving(session);
+    publishing(session);
+    const index = session.queue.findIndex(entry => entry.id === messageId);
+    if (index < 0) throw new HttpError(409, 'That message is not waiting any more. It was already sent, or the turn ended and it went out by itself.');
+    const entry = session.queue[index];
+    if (!entry.typed) throw new HttpError(403, 'Only a message you typed in this session\'s message box can be sent now.');
+    if (!session.busy) throw new HttpError(409, 'The agent is not working, so there is nothing to interrupt.');
+    if (session.redirect) throw new HttpError(409, 'The turn is already being stopped to send another message.');
+    session.queue.splice(index, 1);   // before anything is awaited, so a second click finds nothing
+    if (providers.get(meta.provider)?.steer === 'inject' && typeof session.driver?.steer === 'function') {
+      session.steering.set(entry.id, entry);   // before the call: a driver may report the message as read at once
+      upsert(session, { id: entry.id, queued: false, steering: true });
+      const taken = session.driver.steer(entry.text, entry.files, { landed: () => { if (session.steering.delete(entry.id)) place(session, entry.id, { steered: 'inject' }); } });
+      if (taken) return meta;
+      session.steering.delete(entry.id);
+      upsert(session, { id: entry.id, queued: true, steering: false });
+      session.queue.splice(index, 0, entry);   // the turn was ending: the message stays queued and goes out as the next turn
+      return meta;
+    }
+    session.redirect = entry;
+    upsert(session, { id: entry.id, queued: false, redirecting: true });
+    await stopTurn(session);
+    return meta;
   }
 
   // Settles once the agent's processes have gone, or after a few seconds if one will not leave.
@@ -437,6 +496,32 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     return created;
   }
 
+  // A conversation made elsewhere (see core/import.mjs): a session in the project's own folder, with its history as transcript
+  // items, and the agent's own session id when the agent can resume it. No worktree: the agent keys its conversations by folder.
+  async function importSession({ projectId, provider, mode, title, cwd, items, providerSessionId, model, imported }) {
+    const target = project(projectId);
+    if (!MODES.includes(mode)) throw new HttpError(400, 'Unknown permission mode.');
+    if (!isDirectory(target.path) || !isDirectory(cwd)) throw new HttpError(409, 'The project folder is missing.');
+    const info = await git.repoInfo(target.path);
+    const id = newId('s_');
+    const meta = {
+      id, projectId, title: clip(title || 'Imported session', 120), titled: true, provider, model: '', mode, status: 'idle', cwd, createdAt: now(), updatedAt: now(),
+      usage: { inputTokens: 0, outputTokens: 0, costUsd: 0, turns: 0 }, imported,
+      ...(providerSessionId ? { providerSessionId } : {}), ...(model ? { activeModel: model } : {}), ...(info.git ? { baseHead: info.head || undefined } : {})
+    };
+    const session = runtime(meta);
+    session.items = []; session.index = new Map();
+    for (const item of items) {
+      const made = { ts: now(), seq: ++session.seq, ...item };
+      session.items.push(made); session.index.set(made.id, made);
+      store.appendItem(id, made);
+    }
+    sessions.set(id, session);
+    store.saveMeta(meta);
+    broadcast({ type: 'session', session: meta });
+    return meta;
+  }
+
   function updateSession(id, patch) {
     const session = get(id);
     const next = {};
@@ -462,6 +547,7 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     session.removing = true;
     session.stopping = true;
     session.queue.length = 0;
+    session.redirect = null;
     cancelPermissions(session);
     try {
       await Promise.all([closeDriver(session), checks.stop(session), commands.stop(session), terminals.stopSession(session.meta.id)]);
@@ -678,8 +764,8 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     sessions: () => [...sessions.values()].map(s => s.meta),
     pendingWorktrees: () => [...creating],
     session(id) { const s = get(id); return { session: s.meta, items: load(s) }; },
-    addProject, removeProject, updateProject, createSessions, updateSession, deleteSession,
-    send, interrupt,
+    addProject, removeProject, updateProject, createSessions, importSession, updateSession, deleteSession,
+    send, interrupt, steer,
     answer(id, permissionId, decision) { settlePermission(get(id), permissionId, decision); },
     diff: sessionDiff, gitAction,
     pick, handoff, patch, brief, branchSession,

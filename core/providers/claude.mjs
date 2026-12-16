@@ -67,6 +67,7 @@ export function openClaude(ctx, definition) {
         proc = null;
         const pending = turn;
         turn = null;
+        clearTimeout(pending?.grace);
         if (!pending || closing) return pending?.resolve();
         const reason = error?.code === 'ENOENT' ? 'Could not start ' + definition.command + '. Is Claude Code installed?'
           : 'Claude Code stopped unexpectedly' + (code != null ? ' (exit ' + code + ')' : '') + (stderr ? ': ' + stderr.split('\n').slice(-4).join(' ') : '.');
@@ -76,6 +77,7 @@ export function openClaude(ctx, definition) {
   }
 
   function receive(message) {
+    if (turn?.grace) { clearTimeout(turn.grace); turn.grace = null; }   // more output after a result: the message sent mid-turn is being answered
     switch (message.type) {
       case 'system':
         if (message.subtype === 'init') { emit.providerSession(message.session_id); emit.model(message.model); }
@@ -156,15 +158,26 @@ export function openClaude(ctx, definition) {
       costUsd: turnCost(message.total_cost_usd)
     });
     const pending = turn;
-    turn = null;
     if (!pending) return;
     if (message.is_error && message.subtype !== 'error_during_execution') {
+      turn = null;
       pending.reject(new Error(redact(typeof message.result === 'string' && message.result ? message.result : 'Claude Code reported ' + (message.subtype || 'an error') + '.', secret)));
-    } else pending.resolve();
+      return;
+    }
+    // A message written while the turn ran may be answered with a result of its own, or folded into this one. Wait briefly
+    // for the second result when fewer have come than messages were written; if nothing follows, the turn is over.
+    pending.results++;
+    if (pending.results < 1 + pending.steers) {
+      pending.grace = setTimeout(() => { if (turn === pending) { turn = null; pending.resolve(); } }, 2500);
+      pending.grace.unref?.();
+      return;
+    }
+    turn = null;
+    pending.resolve();
   }
   // Claude Code reports a running total for the whole conversation, and a resumed
   // conversation carries its earlier total with it, so keep only the difference.
-  let costSoFar = ctx.session.providerSessionId ? ctx.session.usage?.costUsd || 0 : 0;
+  let costSoFar = ctx.session.providerSessionId ? (ctx.session.usage?.costUsd || 0) + (ctx.session.imported?.costUsd || 0) : 0;   // an imported conversation brings the cost it had before
   function turnCost(total) {
     if (typeof total !== 'number') return 0;
     const delta = total >= costSoFar ? total - costSoFar : total;   // a lower total means the count started again
@@ -204,7 +217,7 @@ export function openClaude(ctx, definition) {
       if (proc && launch && launch.fingerprint !== launched) { await proc.stop(); proc = null; }
       if (!proc) start(launch);
       return new Promise((resolve, reject) => {
-        turn = { resolve, reject };
+        turn = { resolve, reject, steers: 0, results: 0, grace: null };
         proc.write({ type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null, session_id: ctx.session.providerSessionId || '' });
       });
     },
@@ -214,6 +227,15 @@ export function openClaude(ctx, definition) {
       // If the interrupt is not acknowledged, stop the process; the session resumes by id.
       const waiting = turn;
       setTimeout(() => { if (turn === waiting && proc) proc.stop(); }, 4000).unref?.();
+    },
+    // "Send now": Claude Code reads a message written to its streaming input while it works and takes it up at its next step.
+    // Returns false when no turn is running, so the caller keeps the message queued. An approval that is open stays open.
+    steer(text, files, { landed } = {}) {
+      if (!proc || !turn || closing) return false;
+      turn.steers++;
+      proc.write({ type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null, session_id: ctx.session.providerSessionId || '' });
+      landed?.();
+      return true;
     },
     setMode(mode) { request({ subtype: 'set_permission_mode', mode: MODES[mode] || 'default' }); },
     setModel(model) { request({ subtype: 'set_model', model: model || null }); },

@@ -23,6 +23,7 @@ import { modelRoutes } from './routes/models.mjs';
 import { openKeys } from './secrets.mjs';
 import { remoteRoutes } from './routes/remote.mjs';
 import { createHooks } from './hooks.mjs';
+import { importRoutes } from './routes/import.mjs';
 import { issueRoutes } from './routes/issues.mjs';
 import { createRemote, deviceDecision, eventForDevice } from './remote.mjs';
 import { sessionRoutes } from './routes/sessions.mjs';
@@ -192,7 +193,7 @@ async function run({ port = 4517, host = '127.0.0.1', demo = false, token = rand
   async function api(request, response, url, device) {
     const parts = url.pathname.split('/').filter(Boolean).slice(1).map(decodeURIComponent);
     const method = request.method;
-    const route = method + ' ' + parts.map((part, index) => index % 2 === 1 && parts[0] !== 'mcp' && parts[0] !== 'providers' ? ':id' : part).join('/');
+    const route = method + ' ' + parts.map((part, index) => index % 2 === 1 && parts[0] !== 'mcp' && parts[0] !== 'providers' && parts[0] !== 'import' ? ':id' : part).join('/');
     if (device) remote.gate(route);   // a paired device may use only the routes listed in core/remote.mjs
     const body = method === 'GET' || method === 'DELETE' ? {} : route === 'POST sessions/:id/attachments' ? await readingUpload(() => readBody(request, 8 * 1024 * 1024)) : await readBody(request);
     if (device) remote.gate(route, body);
@@ -201,7 +202,7 @@ async function run({ port = 4517, host = '127.0.0.1', demo = false, token = rand
     const shown = reply => !device || !record(reply) ? reply : reply.worktree ? remote.sessionForDevice(reply) : record(reply.session) ? { ...reply, session: remote.sessionForDevice(reply.session) } : reply;
 
     // Feature areas keep their routes in their own modules.
-    for (const handle of [automationRoutes, issueRoutes, dashboardRoutes, modelRoutes, keysRoutes, compareRoutes, commandsRoutes, checkpointRoutes, filesRoutes, terminalRoutes, sessionRoutes, reviewRoutes, remoteRoutes, teamRoutes]) {
+    for (const handle of [automationRoutes, importRoutes, issueRoutes, dashboardRoutes, modelRoutes, keysRoutes, compareRoutes, commandsRoutes, checkpointRoutes, filesRoutes, terminalRoutes, sessionRoutes, reviewRoutes, remoteRoutes, teamRoutes]) {
       const answer = await handle({ route, method, parts, id, sub, body, url, store, hub, providers, scheduler, remote, device, request, response, teams });
       if (answer?.stream) return;   // the route wrote the reply itself
       if (answer?.bytes) {   // a file download
@@ -226,7 +227,8 @@ async function run({ port = 4517, host = '127.0.0.1', demo = false, token = rand
       case 'GET sessions/:id': return json(response, 200, shown(hub.session(id)));
       case 'PATCH sessions/:id': return json(response, 200, shown(hub.updateSession(id, body)));
       case 'DELETE sessions/:id': await hub.deleteSession(id); return json(response, 200, { ok: true });
-      case 'POST sessions/:id/messages': return json(response, 202, shown(hub.send(id, body.text, body.attachments)));
+      case 'POST sessions/:id/messages': return json(response, 202, shown(hub.send(id, body.text, body.attachments, { typed: true })));
+      case 'POST sessions/:id/queue/:id/now': return json(response, 200, shown(await hub.steer(id, sub)));
       case 'POST sessions/:id/interrupt': return json(response, 200, shown(await hub.interrupt(id)));
       case 'GET sessions/:id/diff': return json(response, 200, await hub.diff(id));
       case 'POST sessions/:id/git': return json(response, 200, await hub.gitAction(id, body));
