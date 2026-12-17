@@ -31,6 +31,16 @@ export function PreviewPanel({ session, target, onClose }) {
   useEffect(() => { setPath('/'); setTyped('/'); setError(''); setRound(0); }, [session.id, target.port]);
   const published = target.reach !== 'none';
   const origin = target.origin;
+  const [down, setDown] = useState(false);     // nothing answered on the port: the frame would only show the browser's error page
+  useEffect(() => {
+    if (!origin || !published) return;
+    const control = new AbortController(), timer = setTimeout(() => control.abort(), 5000);
+    setDown(false);
+    // An answer of any kind is fine (the reply is opaque); a refused connection or a name that does not resolve is an error. The app's
+    // page policy allows this address and no other (core/preview.mjs).
+    fetch(origin + '/', { mode: 'no-cors', cache: 'no-store', credentials: 'omit', signal: control.signal }).then(() => clearTimeout(timer), () => { clearTimeout(timer); setDown(true); });
+    return () => { clearTimeout(timer); control.abort(); };
+  }, [origin, published, round, target.port]);
   const go = event => {
     event.preventDefault();
     const next = previewPath(typed, origin);
@@ -53,9 +63,10 @@ export function PreviewPanel({ session, target, onClose }) {
       <button class="icon-btn" onClick=${close} aria-label="Close the preview"><${Icon} name="x" size=${15} /></button>
     </header>
     ${error && html`<p class="preview-note" role="alert">${error}</p>`}
-    ${!origin ? html`<p class="preview-note muted">The preview needs the app to be open at http://127.0.0.1 or http://localhost, so that the page can be shown from the other name and kept apart from the app. Open the app at the address it printed at startup.</p>`
+    ${down && html`<p class="preview-note" role="status" id="preview-down">Nothing answered at ${origin}. The program must listen on port ${target.port}, on 127.0.0.1 or on all addresses, and one that listens only on [::1] may not be reached under this name. Some browsers (Safari, for one) do not open names ending in .localhost; Open in browser will not work there either. Read the program's output in the strip above, then press Reload.</p>`}
+    ${!origin ? html`<p class="preview-note muted">The preview needs the app to be open at http://127.0.0.1 (or [::1]), so that the page can be shown under a name that holds none of the app's cookies. It is not offered when the app is open at localhost or over a tunnel. Open the app at the address it printed at startup.</p>`
       : !published ? html`<p class="preview-note muted">This project's sandbox has no network, so the server's port is not published and cannot be reached from this computer. Turn the sandbox's network on in the project's sandbox settings, then start the action again.</p>`
       : html`<div class="preview-stage"><iframe key=${round} class="preview-frame" title="Preview of the running server" src=${origin + path} sandbox=${FRAME_SANDBOX} referrerpolicy="no-referrer" allow="" style=${px ? 'width:' + px + 'px' : ''}></iframe></div>`}
-    <p class="preview-note muted small">The page is written by the agent or your own project and runs with scripts, in a frame that cannot reach this app. It shows ${origin ? origin.replace('http://', '') : 'the server'}; it is on this computer only. Picking an element to send to the agent is not offered.</p>
+    <p class="preview-note muted small">The page is written by the agent or your own project and runs with scripts, in a frame that cannot reach this app. It shows ${origin ? origin.replace('http://', '') : 'the server'}, on this computer only. The browser keeps what a page stores under a port (cookies, local storage, service workers), so a later session that gets the same port can see it; the app avoids reusing a port of the same project when it can. Picking an element to send to the agent is not offered.</p>
   </section>`;
 }

@@ -55,7 +55,7 @@ export function createHooks({ scheduler, root, clock = Date.now, readMs = READ_M
 
   const reply = (response, status, body, close = false) => {
     const text = JSON.stringify(body);
-    response.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', 'content-length': Buffer.byteLength(text), ...(close ? { connection: 'close' } : {}) });
+    response.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-frame-options': 'DENY', 'content-length': Buffer.byteLength(text), ...(close ? { connection: 'close' } : {}) });
     response.end(text);
   };
   // Answers and stops reading: the rest of a body that is not wanted is never taken in, and the connection is closed once the answer is out.

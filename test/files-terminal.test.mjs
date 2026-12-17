@@ -10,6 +10,7 @@ import { BUFFER_BYTES, MAX_PER_SESSION, MAX_TOTAL, detectTerminal, forgetDetecti
 import { startServer } from '../core/server.mjs';
 import { which } from '../core/util.mjs';
 import { cleanup, git, startApp, tempDir, tempRepo } from './helpers.mjs';
+import { browserSkip, launch } from './browser.mjs';
 
 const win = process.platform === 'win32';
 const PYTHON = !win && !!which('python3');
@@ -722,14 +723,11 @@ test('the script fallback ends the shell and its program when the app that start
 
 // ---- terminal in a real browser ----
 
-let playwright = null;
-try { playwright = createRequire(import.meta.url)('playwright'); } catch { /* not installed */ }
-const NO_BROWSER = win ? 'the terminal is not offered on Windows' : !playwright ? 'Playwright is not installed' : NO_TERMINAL;
+const NO_BROWSER = win ? 'the terminal is not offered on Windows' : NO_TERMINAL ? NO_TERMINAL : browserSkip();
 
 async function browser(t, env) {
-  let engine;
-  try { engine = await playwright.chromium.launch(); } catch (error) { return t.skip('Chromium could not be started: ' + error.message.split('\n')[0]); }
-  cleanup(t, () => engine.close());
+  const engine = await launch(t, cleanup);
+  if (!engine) return t.skip('no browser');
   const page = await engine.newPage({ viewport: { width: 1300, height: 900 } });
   const inputs = [];
   page.on('request', request => { if (request.url().includes('/input')) inputs.push(request.postData() || ''); });

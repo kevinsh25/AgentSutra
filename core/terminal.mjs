@@ -172,7 +172,7 @@ export function createTerminals({ store, get, leaving }) {
   // buffer, `reset` tells it to clear the screen first and the whole buffer follows.
   function stream(sessionId, id, request, response) {
     const term = find(sessionId, id);
-    response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive', 'x-accel-buffering': 'no' });
+    response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', 'x-frame-options': 'DENY', connection: 'keep-alive', 'x-accel-buffering': 'no' });
     const last = Number(request.headers['last-event-id']);
     const base = term.total - term.kept;
     let from = base;

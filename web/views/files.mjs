@@ -19,14 +19,16 @@ export function FilesButton({ open, onClick }) {
 
 function Viewer({ session, file, changed, onShowDiff }) {
   const [rendered, setRendered] = useState(true);   // a Markdown file opens rendered; the switch shows its source
-  const preview = canRender(file) && rendered;
+  const [failed, setFailed] = useState(false);
+  const preview = canRender(file) && rendered && !failed;
   const lines = file.kind === 'text' ? file.text.split('\n') : [];
   if (lines.length > 1 && lines.at(-1) === '') lines.pop();
   return html`<div class="files-view">
     <div class="files-view-head"><span class="mono files-view-path">${file.pathLabel ?? file.path}</span><span class="muted small">${bytes(file.size)}</span>
       ${canRender(file) && html`<${ViewSwitch} rendered=${rendered} onChange=${setRendered} />`}
       ${changed && html`<${Button} size="sm" icon="diff" onClick=${() => onShowDiff(file.path)}>Show diff<//>`}</div>
-    ${preview && html`<${MarkdownView} file=${file} />`}
+    ${preview && html`<${MarkdownView} file=${file} onFail=${() => setFailed(true)} />`}
+    ${failed && html`<p class="muted small files-note">This file could not be drawn, so its source is shown.</p>`}
     ${isMarkdown(file) && !canRender(file) && html`<p class="muted small files-note">This Markdown file is too long to render here, so its source is shown.</p>`}
     ${file.kind === 'text' && !preview && html`<div class="files-code" tabindex="0" aria-label=${'Contents of ' + (file.label ?? file.name)}>
       <pre class="files-gutter mono" aria-hidden="true">${lines.map((_, index) => index + 1).join('\n')}</pre><pre class="files-text mono">${file.text}</pre></div>

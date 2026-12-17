@@ -8,8 +8,8 @@ export const MARKDOWN_LIMIT = 200 * 1024;   // characters rendered; a longer fil
 export const isMarkdown = file => file?.kind === 'text' && /\.(md|markdown)$/i.test(file.name || file.path || '');
 export const canRender = file => isMarkdown(file) && file.text.length <= MARKDOWN_LIMIT;
 
-export function MarkdownView({ file }) {
-  return html`<div class="files-md" tabindex="0" aria-label=${'Rendered contents of ' + (file.label ?? file.name)}><${Markdown} text=${file.text} /></div>
+export function MarkdownView({ file, onFail }) {
+  return html`<div class="files-md" tabindex="0" aria-label=${'Rendered contents of ' + (file.label ?? file.name)}><${Markdown} text=${file.text} onError=${onFail} /></div>
     ${file.truncated && html`<p class="muted small files-note">Showing the first part of this file (the first ${Math.round(file.limit / 1024)} KB of ${Math.round(file.size / 1024)} KB).</p>`}`;
 }
 

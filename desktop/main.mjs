@@ -282,10 +282,14 @@ function buildMenu() {
 
 function lockDownSession() {
   const trusted = contents => { try { return new URL(contents.getURL()).origin === origin; } catch { return false; } };
+  // The page that asks must be this app's own page in the window's main frame. A frame inside it (the Preview of an action's server, which
+  // runs a page an agent wrote) is not: the window's address alone would count it as the app. A request that does not say where it
+  // comes from is refused. Electron gives `details.requestingUrl` and `details.isMainFrame` to both handlers.
+  const own = details => { try { return details?.isMainFrame === true && new URL(details.requestingUrl).origin === origin; } catch { return false; } };
   // Only this app's own page gets notifications and the copy buttons' clipboard writes; everything else is refused.
   const allowed = new Set(['notifications', 'clipboard-sanitized-write']);
-  session.defaultSession.setPermissionRequestHandler((contents, permission, callback) => callback(allowed.has(permission) && trusted(contents)));
-  session.defaultSession.setPermissionCheckHandler((contents, permission) => allowed.has(permission) && !!contents && trusted(contents));
+  session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) => callback(allowed.has(permission) && trusted(contents) && own(details)));
+  session.defaultSession.setPermissionCheckHandler((contents, permission, requestingOrigin, details) => allowed.has(permission) && !!contents && trusted(contents) && own(details));
 }
 
 async function stopBackend() {

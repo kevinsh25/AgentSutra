@@ -356,7 +356,7 @@ export function createRemote({ root, publicHost, tlsCert, tlsKey, recheckMs = 50
   });
   const jsonReply = (response, status, body, extra = {}) => {
     const text = JSON.stringify(body);
-    response.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', 'content-length': Buffer.byteLength(text), ...extra });
+    response.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-frame-options': 'DENY', 'content-length': Buffer.byteLength(text), ...extra });
     response.end(text);
   };
 

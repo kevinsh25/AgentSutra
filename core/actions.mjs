@@ -68,6 +68,7 @@ export function createActions({ store, touch, sandbox, env, pickPort = freePort 
   const defined = meta => projectOf(meta)?.actions || [];
   const starting = new Set();     // session id + action id, between the request and the program
   const ports = new Set();        // ports handed to a running action
+  const recent = new Map();       // project id -> ports its sessions had lately: a browser keeps what a page stored under a port, so a new session avoids them when it can
 
   const find = (meta, actionId) => {
     const action = defined(meta).find(entry => entry.id === actionId);
@@ -136,9 +137,13 @@ export function createActions({ store, touch, sandbox, env, pickPort = freePort 
       try {
         let port = null;
         if (action.longRunning) {
-          for (let tries = 0; tries < 10 && !port; tries++) { const found = await pickPort(); if (!ports.has(found)) port = found; }
+          const used = recent.get(meta.projectId) || new Set();
+          for (let tries = 0; tries < 10 && !port; tries++) { const found = await pickPort(); if (!ports.has(found) && (tries === 9 || !used.has(found))) port = found; }
           if (!port) throw new HttpError(409, 'No free port was found on this computer. Try again.');
           ports.add(port);
+          used.add(port);
+          if (used.size > 200) used.delete(used.values().next().value);
+          recent.set(meta.projectId, used);
         }
         // The session may have been deleted, or the project changed, while the port was being picked.
         if (session.gone || session.removing) { ports.delete(port); throw new HttpError(409, 'This session is being removed.'); }
