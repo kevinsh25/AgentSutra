@@ -19,6 +19,17 @@ Uses your own `gh` sign-in, so there is nothing to set up in AgentSutra. For the
 - **https only, and a name.** An address that is an IP address, `localhost`, a name without a dot, or ends in `.local`, `.internal`, `.lan`, `.home` or `.corp` is refused unless you tick "This address is on this computer or my own network" and save. Only then is plain `http://` accepted, and only for such an address. A name that looks public but resolves to a private address is refused when the list is read, unless you confirmed the address. The name is looked up once, every address it has must be public (this includes IPv4 addresses written inside IPv6, `64:ff9b::/96`, `198.18.0.0/15` and `fec0::/10`), and the connection is made to the address that was checked, so the name cannot change its answer in between.
 - **Self-hosted Jira** (Data Center) works if it offers `/rest/api/3/search` or `/rest/api/3/search/jql`. Jira versions that have only `/rest/api/2/search` do not. This has not been tried against any real server.
 
+## Linking the pull request back to the issue
+
+A session started from an issue remembers it: the source (GitHub, Linear or Jira), the number or key, the title and, when it passes the address check, the link. The key shows in the session's header, as a link. Picking an issue in the list is what records it, and **Forget it**, shown under the list, takes it off before you press Start. A session started any other way has no issue.
+
+In the **Create pull request** form:
+
+- **GitHub, same repository.** A checkbox **Close issue #N when this merges**, off by default. Ticking it adds the line `Closes #N` at the end of the description you see, and unticking removes it; you can also edit the line by hand, and the box follows. GitHub closes the issue when the pull request is merged into the default branch. For an issue of another repository nothing is offered, since `Closes #N` would name the wrong issue.
+- **Linear and Jira.** The key and the link are shown, with a button **Add KEY to the title**. Linear's and Jira's GitHub integrations link a pull request to an issue by its key, if you have set them up. AgentSutra writes nothing to Linear or Jira, and does not need the connection for this.
+
+The title and the key come from other people, so they are cut to a length and shown as plain text. A link is kept only when it points where that tracker's own links point: `https://github.com/OWNER/REPO/issues/N`, `https://linear.app/…/ENG-7/…`, or, for Jira, the site you saved under Settings with `/browse/KEY`. Anything else is dropped and the key is shown without a link. A request that names an issue in a form that is not a number or a key is refused.
+
 ## How keys are kept
 
 - A key is saved in `secrets.json` in the data folder (mode 0600), through the same store as model keys. It is never returned to the browser, written to `state.json`, a transcript, an export or a log, and error messages have it removed.

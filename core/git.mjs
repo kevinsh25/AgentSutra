@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
@@ -401,21 +401,38 @@ export async function diff(cwd, base) {
   return { git: true, branch: info.branch, base: range, files, additions, deletions };
 }
 
+// A new file as a patch. The folder is an agent's, so what is in it is not trusted: a link is never followed (as Git does, it shows the
+// text of the link and not the file it points to), a file with other names (a hard link) is not shown because the other name may be a
+// file that does not belong here (see core/files.mjs), and a file is read through the descriptor that was checked, not by its name again.
+const MAX_NEW_FILE = 256 * 1024;
 function untrackedFile(cwd, path) {
   const full = join(cwd, path);
   const file = { path, status: 'added', additions: 0, deletions: 0, patch: '', untracked: true };
+  const head = 'diff --git a/' + path + ' b/' + path + '\nnew file mode ';
+  let fd = null;
   try {
-    const size = statSync(full).size;
-    if (size > 256 * 1024) return { ...file, truncated: true };
-    const data = readFileSync(full);
-    if (data.includes(0)) return { ...file, binary: true };
-    const text = data.toString('utf8');
-    const lines = text.split('\n');
+    if (lstatSync(full).isSymbolicLink()) {
+      const target = readlinkSync(full).slice(0, 4096);
+      return { ...file, additions: 1, patch: head + '120000\n--- /dev/null\n+++ b/' + path + '\n@@ -0,0 +1 @@\n+' + target.replace(/[\r\n]/g, ' ') + '\n\\ No newline at end of file\n' };
+    }
+    fd = openSync(full, constants.O_RDONLY | (constants.O_NONBLOCK || 0) | (constants.O_NOFOLLOW || 0));
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) return { ...file, binary: true };
+    if (stat.nlink > 1) return { ...file, truncated: true, linked: true };
+    if (stat.size > MAX_NEW_FILE) return { ...file, truncated: true };
+    const data = Buffer.alloc(stat.size);
+    let at = 0;
+    while (at < data.length) { const got = readSync(fd, data, at, data.length - at, at); if (!got) break; at += got; }
+    const bytes = data.subarray(0, at);
+    if (bytes.includes(0)) return { ...file, binary: true };
+    const lines = bytes.toString('utf8').split('\n');
     if (lines.at(-1) === '') lines.pop();
     file.additions = lines.length;
-    file.patch = 'diff --git a/' + path + ' b/' + path + '\nnew file mode 100644\n--- /dev/null\n+++ b/' + path +
-      '\n@@ -0,0 +1,' + lines.length + ' @@\n' + lines.map(l => '+' + l).join('\n') + '\n';
-  } catch { /* vanished between listing and reading */ }
+    file.patch = head + '100644\n--- /dev/null\n+++ b/' + path + '\n@@ -0,0 +1,' + lines.length + ' @@\n' + lines.map(l => '+' + l).join('\n') + '\n';
+  } catch (error) {
+    if (error.code === 'ELOOP' || error.code === 'EMLINK') return { ...file, truncated: true };   // turned into a link after the check
+    /* vanished between listing and reading */
+  } finally { if (fd !== null) try { closeSync(fd); } catch { /* closed */ } }
   return file;
 }
 

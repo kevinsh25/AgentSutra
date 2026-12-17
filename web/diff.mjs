@@ -90,6 +90,7 @@ export function FileDiff({ file, open, onToggle, review }) {
       <span class="stat"><span class="plus">+${file.additions}</span> <span class="minus">−${file.deletions}</span></span>
     </button>
     ${open && (file.binary ? html`<p class="muted pad">Binary file.</p>`
+      : file.linked ? html`<p class="muted pad">This file has more than one name (a hard link), so it is not shown.</p>`
       : file.truncated || !file.patch ? html`<p class="muted pad">Too large to show here.</p>`
       : html`<div class="diff-wrap"><${review ? ReviewRows : Rows} rows=${patchRows(file.patch)} path=${file.path} review=${review} /></div>`)}
   </section>`;

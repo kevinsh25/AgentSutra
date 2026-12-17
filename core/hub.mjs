@@ -15,6 +15,8 @@ import { enabledServers } from './mcp.mjs';
 import { applyPatch, patchName, sha256, snapshotPatch } from './patch.mjs';
 import { createPublish, PUBLISHING } from './publish.mjs';
 import { createPull, quotesOthers } from './pull.mjs';
+import { createDraft } from './draft.mjs';
+import { checkIssue } from './issue-link.mjs';
 import { createPullWrite } from './pull-write.mjs';
 import { liveSecrets, redact, redactDeep } from './secrets.mjs';
 import { createSetups, parseSetup, setupUnsettled } from './setup.mjs';
@@ -483,7 +485,7 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
   const stopAction = (id, actionId) => actions.stop(get(id), actionId);
 
   // `typed` is true only for a message the person wrote in the session's message box: only such a message can be sent now.
-  function send(id, text, attachments, { typed = false } = {}) {
+  function send(id, text, attachments, { typed = false, own = typed } = {}) {   // `own`: the person's words, even where they cannot be sent now (the first prompt)
     const session = get(id);
     // Only the built-in agent reads attachments; the other agents are started and spoken to as before.
     if (attachments?.length && providers.get(session.meta.provider)?.kind !== 'sutra') throw new HttpError(409, 'Attachments are not supported for this agent yet. Only the built-in agent can read them.');
@@ -497,15 +499,16 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     const itemId = newId('u_');
     const extra = files.length ? { attachments: files } : {};
     if (!session.meta.titled) touch(session, { title: titleFrom(text || files[0].name), titled: true });
+    own = own && !quotesOthers(text);
     typed = typed && !quotesOthers(text);   // text that quotes other people is never the person's own words, whatever the caller says
     const hold = !session.busy && setupUnsettled(session.meta);   // an earlier setup still needs the person's answer
     if (session.busy || hold) {
-      upsert(session, { id: itemId, type: 'user', text, queued: true, ...(typed ? { typed: true } : {}), ...(hold || session.preparing ? { heldFor: 'setup' } : {}), ...extra });
+      upsert(session, { id: itemId, type: 'user', text, queued: true, ...(typed ? { typed: true } : {}), ...(own ? { own: true } : {}), ...(hold || session.preparing ? { heldFor: 'setup' } : {}), ...extra });
       session.queue.push({ id: itemId, text, files, typed });
       if (hold) awaitSetup(session);
       return session.meta;
     }
-    upsert(session, { id: itemId, type: 'user', text, ...extra });
+    upsert(session, { id: itemId, type: 'user', text, ...(own ? { own: true } : {}), ...extra });
     checks.stop(session);   // runTurn waits for it to be gone
     runTurn(session, text, undefined, files, itemId);
     return session.meta;
@@ -624,8 +627,9 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     return target;
   }
 
-  async function createSessions({ projectId, agents, mode, isolate, prompt, title, automationId }) {
+  async function createSessions({ projectId, agents, mode, isolate, prompt, title, automationId, issue }) {
     const target = project(projectId);
+    const linked = checkIssue(issue, { jiraSite: store.state.settings.integrations?.jira?.site });   // the issue the session was started from, if any
     if (!Array.isArray(agents) || !agents.length || agents.length > 8) throw new HttpError(400, 'Choose between one and eight agents.');
     if (!MODES.includes(mode)) throw new HttpError(400, 'Unknown permission mode.');
     if (!isDirectory(target.path)) throw new HttpError(409, 'The project folder is missing.');
@@ -648,7 +652,7 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
       const id = newId('s_');
       const meta = {
         id, projectId, title: label, titled: !!(title || prompt), provider: agent.provider, model: agent.model || '',
-        mode, status: 'idle', cwd: target.path, groupId, automationId, createdAt: now(), updatedAt: now(),
+        mode, status: 'idle', cwd: target.path, groupId, automationId, ...(linked ? { issue: linked } : {}), createdAt: now(), updatedAt: now(),
         usage: { inputTokens: 0, outputTokens: 0, costUsd: 0, turns: 0 }
       };
       if (wantIsolation) {
@@ -671,7 +675,7 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
       if (setup && meta.worktree) beginSetup(session, setup);   // the prompt below then waits for it
       created.push(meta);
     }
-    if (prompt && prompt.trim()) for (const meta of created) send(meta.id, prompt);
+    if (prompt && prompt.trim()) for (const meta of created) send(meta.id, prompt, undefined, { own: !automationId });   // an automation's prompt is its author's, not the person's words in this session
     return created;
   }
 
@@ -954,6 +958,8 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
   // Creating and merging the pull request, and the optional follow-up; see core/pull-write.mjs.
   Object.assign(review, createPullWrite({ store, get, leaving, touch, pull: review.pull, publish: review.publish, send, followMs, note: (session, text) => emitter(session).info(text) }));
   for (const name of ['pullCreate', 'pullMerge']) { const inner = review[name]; review[name] = (id, body) => { update.unfinished(get(id)); return inner(id, body); }; }
+  // Draft a commit message or pull request text with a model connection, on a click; see core/draft.mjs.
+  Object.assign(review, createDraft({ store, get, items: id => load(get(id)), diff: sessionDiff, touch, note: (session, text) => emitter(session).info(text) }));
   review.followStart(() => sessions.values());
   // Updating the session's branch from the base branch, resolving conflicts, and undoing a merge; see core/update.mjs.
   // It writes to the session's folder, so it is refused whenever a commit or a merge would be.
