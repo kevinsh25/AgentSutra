@@ -132,7 +132,7 @@ function PublishDialog({ session, onClose }) {
           ${plan?.files && html`<${FileList} plan=${plan} />`}
           ${plan?.remotes.length > 1 && html`<div class="field"><span>Remote</span><label class="select"><${Icon} name="branch" size=${14} /><select value=${remote} onChange=${event => setRemote(event.target.value)} aria-label="Remote">
             ${plan.remotes.map(entry => html`<option value=${entry.name}>${entry.name}</option>`)}</select></label></div>`}
-          <${DraftButton} session=${session} kind="commit" disabled=${!plan} onDraft=${result => setMessage((result.title + (result.body ? '\n\n' + result.body : '')).slice(0, 2000))} />
+          <${DraftButton} session=${session} kind="commit" disabled=${!plan} touched=${!!message.trim()} onDraft=${result => setMessage((result.title + (result.body ? '\n\n' + result.body : '')).slice(0, 2000))} />
           <label>Commit message<textarea class="input" rows="3" value=${message} onInput=${event => setMessage(event.target.value)} placeholder=${'Default: ' + session.title} maxlength="2000"></textarea></label>`}
       </div>
       <footer>${done ? html`<${Button} kind="primary" onClick=${onClose}>Close<//>`

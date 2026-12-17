@@ -10,13 +10,23 @@ const KEY = { linear: /^[A-Za-z][A-Za-z0-9]{0,9}-\d{1,9}$/, jira: /^[A-Za-z][A-Z
 
 const originOf = text => { try { return new URL(text).origin; } catch { return ''; } };
 
+// The repository and number a GitHub issue address names, whether or not the address is one that is kept as a link.
+export function githubIssue(value) {
+  if (typeof value !== 'string' || value.length > 500) return null;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'https:' || url.hostname !== 'github.com') return null;
+    const found = /^\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/issues\/(\d+)\/?$/.exec(url.pathname);
+    return found ? { repo: found[1] + '/' + found[2], number: found[3] } : null;
+  } catch { return null; }
+}
+
 // A link to an issue, or '' when it is not one this tracker would give.
 export function issueAddress(source, ref, value, { jiraSite = '' } = {}) {
   if (typeof value !== 'string' || value.length > 500) return '';
   if (source === 'github') {
-    const link = githubLink(value);
-    const found = link && /^\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/issues\/(\d+)$/.exec(new URL(link).pathname);
-    return found && '#' + found[3] === ref ? link : '';
+    const found = githubIssue(value);
+    return found && '#' + found.number === ref ? githubLink(value).replace(/\/$/, '') : '';
   }
   try {
     const url = new URL(value);
@@ -35,9 +45,10 @@ export function checkIssue(value, options = {}) {
   const ref = value.ref.trim();
   if (source === 'github' ? !/^#\d{1,9}$/.test(ref) : !KEY[source].test(ref)) throw new HttpError(400, 'That is not a ' + (source === 'github' ? 'GitHub issue number such as #12' : 'issue key such as ABC-12') + '.');
   const url = issueAddress(source, ref, value.url, options);
-  const found = source === 'github' && url ? /^\/([^/]+)\/([^/]+)\//.exec(new URL(url).pathname) : null;
+  const named = source === 'github' ? githubIssue(value.url) : null;
+  const found = named && '#' + named.number === ref ? named : null;   // the repository counts even when the address is not kept as a link
   return {
     source, ref: source === 'github' ? ref : ref.toUpperCase(), title: plain(typeof value.title === 'string' ? value.title : '', 300).replace(/\s+/g, ' ').trim(),
-    ...(url ? { url } : {}), ...(found ? { repo: found[1] + '/' + found[2] } : {})
+    ...(url ? { url } : {}), ...(found ? { repo: found.repo } : {})
   };
 }

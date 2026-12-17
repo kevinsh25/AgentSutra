@@ -7,12 +7,15 @@ import { DraftButton, IssueLink } from '/views/draft.mjs';
 // Writing to GitHub from the pull request panel: create, merge, and the optional follow-up.
 // Each of these happens only when the person clicks; none is offered to a paired device (the panel is not shown there).
 
+const stripClosing = (body, session) => session.issue ? withClosing(body, session.issue.ref, false) : body;
+
 export function CreatePullForm({ session, onDone }) {
   const [form, setForm] = useState(null);
+  const [first, setFirst] = useState(null);   // what the form started with, to tell the person's own text from the defaults
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   useEffect(() => {
-    api('GET', 'sessions/' + session.id + '/pull/draft').then(setForm, problem => setError(problem.message));
+    api('GET', 'sessions/' + session.id + '/pull/draft').then(loaded => { setForm(loaded); setFirst({ title: loaded.title, body: loaded.body }); }, problem => setError(problem.message));
   }, [session.id]);
   const set = patch => setForm(old => ({ ...old, ...patch }));
   const submit = async event => {
@@ -29,7 +32,8 @@ export function CreatePullForm({ session, onDone }) {
     ${form.previous && html`<p class="small">Pull request #${form.previous.number} for this branch is ${form.previous.state}. This creates a new one.</p>`}
     <p class="small muted">This creates a pull request in <strong>${form.repo}</strong> on GitHub (the remote <code>${form.remote}</code>) from <code>${form.branch}</code>. Nothing is merged.</p>
     ${error && html`<div class="notice notice-error" role="alert"><${Icon} name="alert" /><span>${error}</span></div>`}
-    <${DraftButton} session=${session} kind="pull" onDraft=${result => set({ title: result.title, body: session.issue && hasClosing(form.body, session.issue.ref) ? withClosing(result.body, session.issue.ref, true) : result.body })} />
+    <${DraftButton} session=${session} kind="pull" touched=${!!first && (form.title.trim() !== first.title.trim() || stripClosing(form.body, session).trim() !== first.body.trim())}
+      onDraft=${result => setForm(old => ({ ...old, title: result.title, body: session.issue && hasClosing(old.body, session.issue.ref) ? withClosing(result.body, session.issue.ref, true) : result.body }))} />
     <label>Title<input class="input" value=${form.title} maxlength="256" onInput=${event => set({ title: event.target.value })} /></label>
     <label>Description<textarea class="input" rows="5" maxlength="60000" value=${form.body} onInput=${event => set({ body: event.target.value })}></textarea></label>
     <${IssueLink} session=${session} form=${form} set=${set} />

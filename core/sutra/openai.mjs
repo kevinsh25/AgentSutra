@@ -13,7 +13,7 @@ export function openaiAvailable(settings) {
 // in the app applies to the next turn. Without it the key comes from the
 // environment variable named by `keyVar`. `auth` is how the key is sent:
 // 'bearer' (default), 'api-key' (Azure) or 'none' (local servers).
-export function openaiBackend({ model, baseUrl, keyVar, getKey, auth = 'bearer', headers: extra = {} }) {
+export function openaiBackend({ model, baseUrl, keyVar, getKey, auth = 'bearer', headers: extra = {}, light = false }) {
   if (!model) throw new Error('Choose a model for the built-in agent in Settings.');
   const root = (baseUrl || 'https://api.openai.com/v1').replace(/\/+$/, '');
   return {
@@ -25,13 +25,14 @@ export function openaiBackend({ model, baseUrl, keyVar, getKey, auth = 'bearer',
     toolResults: results => results.map(result => ({ role: 'tool', tool_call_id: result.id, content: (result.isError ? 'Error: ' : '') + (result.text || '(no output)') })),
     pendingToolCalls: message => message?.role === 'assistant' && Array.isArray(message.tool_calls) ? message.tool_calls.map(call => call.id) : [],
 
-    async turn({ system, tools, messages, onText, onThinking, onToolStart, signal }) {
+    async turn({ system, tools, messages, onText, onThinking, onToolStart, onUsage, signal }) {
       const key = auth === 'none' ? '' : getKey ? getKey() : process.env[keyVar || 'OPENAI_API_KEY'];
       // A connection without its key stops here, rather than sending the request unauthenticated.
       if (getKey && auth !== 'none' && !key) throw new Error('No key is set for this connection. Add one under Models.');
       const credential = !key ? {} : auth === 'api-key' ? { 'api-key': key } : { authorization: 'Bearer ' + key };
       const body = {
         model, stream: true, stream_options: { include_usage: true },
+        ...(light ? { [light === 'completion' ? 'max_completion_tokens' : 'max_tokens']: 2000 } : {}),   // a short answer is wanted: the cap is a hard stop
         messages: [{ role: 'system', content: system }, ...messages],
         ...(tools.length ? { tools: tools.map(tool => ({ type: 'function', function: { name: tool.name, description: tool.description, parameters: tool.schema } })) } : {})
       };
@@ -53,7 +54,7 @@ export function openaiBackend({ model, baseUrl, keyVar, getKey, auth = 'bearer',
         try { event = JSON.parse(data); } catch { continue; }
         seen++;
         if (event.error) throw new Error('The model API reported an error: ' + hide(event.error.message || 'unknown'));
-        if (event.usage) { usage.inputTokens = event.usage.prompt_tokens || 0; usage.outputTokens = event.usage.completion_tokens || 0; if (Number.isFinite(event.usage.cost) && event.usage.cost >= 0) usage.costUsd = event.usage.cost; }
+        if (event.usage) { usage.inputTokens = event.usage.prompt_tokens || 0; usage.outputTokens = event.usage.completion_tokens || 0; if (Number.isFinite(event.usage.cost) && event.usage.cost >= 0) usage.costUsd = event.usage.cost; onUsage?.(usage); }
         const choice = event.choices?.[0];
         if (!choice) continue;
         const delta = choice.delta || {};

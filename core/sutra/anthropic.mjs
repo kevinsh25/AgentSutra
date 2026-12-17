@@ -81,7 +81,7 @@ export function anthropicBackend({ model, baseUrl, keyVar, getKey, auth, headers
         ? message.content.filter(block => block.type === 'tool_use').map(block => block.id) : [];
     },
 
-    async turn({ system, tools, messages, onText, onThinking, onToolStart, signal }) {
+    async turn({ system, tools, messages, onText, onThinking, onToolStart, onUsage, signal }) {
       const sent = await credentials({ keyVar, getKey, auth, ambient: root === FIRST_PARTY });
       const { body, headers: more } = requestFor({ name, root, system, tools, messages, light });
       const headers = { ...extra, 'anthropic-version': API_VERSION, ...sent, ...more };
@@ -98,6 +98,7 @@ export function anthropicBackend({ model, baseUrl, keyVar, getKey, auth, headers
           case 'message_start': {
             const u = event.message?.usage || {};
             usage.inputTokens = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
+            onUsage?.(usage);
             servedBy = event.message?.model || servedBy;
             break;
           }
@@ -120,7 +121,7 @@ export function anthropicBackend({ model, baseUrl, keyVar, getKey, auth, headers
           }
           case 'message_delta':
             stop = event.delta?.stop_reason ?? stop;
-            if (event.usage?.output_tokens != null) usage.outputTokens = event.usage.output_tokens;
+            if (event.usage?.output_tokens != null) { usage.outputTokens = event.usage.output_tokens; onUsage?.(usage); }
             break;
           case 'error':
             throw new Error('The model API reported an error: ' + redact(event.error?.message || 'unknown', ...secrets));

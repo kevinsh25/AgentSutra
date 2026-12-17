@@ -483,7 +483,7 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
   const stopAction = (id, actionId) => actions.stop(get(id), actionId);
 
   // `typed` is true only for a message the person wrote in the session's message box: only such a message can be sent now.
-  function send(id, text, attachments, { typed = false } = {}) {
+  function send(id, text, attachments, { typed = false, own = typed } = {}) {   // `own`: the person's words, even where they cannot be sent now (the first prompt)
     const session = get(id);
     // Only the built-in agent reads attachments; the other agents are started and spoken to as before.
     if (attachments?.length && providers.get(session.meta.provider)?.kind !== 'sutra') throw new HttpError(409, 'Attachments are not supported for this agent yet. Only the built-in agent can read them.');
@@ -497,15 +497,16 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     const itemId = newId('u_');
     const extra = files.length ? { attachments: files } : {};
     if (!session.meta.titled) touch(session, { title: titleFrom(text || files[0].name), titled: true });
+    own = own && !quotesOthers(text);
     typed = typed && !quotesOthers(text);   // text that quotes other people is never the person's own words, whatever the caller says
     const hold = !session.busy && setupUnsettled(session.meta);   // an earlier setup still needs the person's answer
     if (session.busy || hold) {
-      upsert(session, { id: itemId, type: 'user', text, queued: true, ...(typed ? { typed: true } : {}), ...(hold || session.preparing ? { heldFor: 'setup' } : {}), ...extra });
+      upsert(session, { id: itemId, type: 'user', text, queued: true, ...(typed ? { typed: true } : {}), ...(own ? { own: true } : {}), ...(hold || session.preparing ? { heldFor: 'setup' } : {}), ...extra });
       session.queue.push({ id: itemId, text, files, typed });
       if (hold) awaitSetup(session);
       return session.meta;
     }
-    upsert(session, { id: itemId, type: 'user', text, ...extra });
+    upsert(session, { id: itemId, type: 'user', text, ...(own ? { own: true } : {}), ...extra });
     checks.stop(session);   // runTurn waits for it to be gone
     runTurn(session, text, undefined, files, itemId);
     return session.meta;
@@ -672,7 +673,7 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
       if (setup && meta.worktree) beginSetup(session, setup);   // the prompt below then waits for it
       created.push(meta);
     }
-    if (prompt && prompt.trim()) for (const meta of created) send(meta.id, prompt);
+    if (prompt && prompt.trim()) for (const meta of created) send(meta.id, prompt, undefined, { own: !automationId });   // an automation's prompt is its author's, not the person's words in this session
     return created;
   }
 
@@ -945,7 +946,7 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
   // Creating and merging the pull request, and the optional follow-up; see core/pull-write.mjs.
   Object.assign(review, createPullWrite({ store, get, leaving, touch, pull: review.pull, publish: review.publish, send, followMs, note: (session, text) => emitter(session).info(text) }));
   // Draft a commit message or pull request text with a model connection, on a click; see core/draft.mjs.
-  Object.assign(review, createDraft({ store, get, items: id => load(get(id)), diff: sessionDiff, touch }));
+  Object.assign(review, createDraft({ store, get, items: id => load(get(id)), diff: sessionDiff, touch, note: (session, text) => emitter(session).info(text) }));
   review.followStart(() => sessions.values());
 
   return {

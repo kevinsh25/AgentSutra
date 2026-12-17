@@ -5,3 +5,5 @@
 .draft-note { margin: 0; }
 .issue-link { display: grid; gap: 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; min-width: 0; }
 .issue-link p { margin: 0; overflow-wrap: anywhere; }
+.draft-held { display: grid; gap: 6px; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: 6px; min-width: 0; }
+.draft-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 14em; overflow: auto; }
