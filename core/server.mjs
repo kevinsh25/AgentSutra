@@ -12,6 +12,7 @@ import { createHub } from './hub.mjs';
 import { enabledServers, probeAll, readManifest, writeManifest } from './mcp.mjs';
 import { createProviders } from './providers/index.mjs';
 import { actionsRoutes } from './routes/actions.mjs';
+import { frameSource } from './preview.mjs';
 import { checkpointRoutes } from './routes/checkpoints.mjs';
 import { commandsRoutes } from './routes/commands.mjs';
 import { filesRoutes } from './routes/files.mjs';
@@ -99,7 +100,7 @@ async function run({ port = 4517, host = '127.0.0.1', demo = false, token = rand
 
   const json = (response, status, body) => {
     const text = JSON.stringify(body);
-    response.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', 'content-length': Buffer.byteLength(text) });
+    response.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-frame-options': 'DENY', 'content-length': Buffer.byteLength(text) });
     response.end(text);
   };
 
@@ -270,13 +271,13 @@ async function run({ port = 4517, host = '127.0.0.1', demo = false, token = rand
     const name = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
     const file = normalize(join(webRoot, name));
     if (!file.startsWith(webRoot) || !statSync(file, { throwIfNoEntry: false })?.isFile()) {
-      response.writeHead(404, { 'content-type': 'text/plain' });
+      response.writeHead(404, { 'content-type': 'text/plain', 'x-frame-options': 'DENY' });
       return response.end('Not found');
     }
     response.writeHead(200, {
       'content-type': TYPES[extname(file)] || 'application/octet-stream', 'cache-control': 'no-cache',
       'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY',
-      'content-security-policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+      'content-security-policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-src " + frameSource(request.headers.host) + "; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
     });
     createReadStream(file).pipe(response);
   }
@@ -309,7 +310,7 @@ async function run({ port = 4517, host = '127.0.0.1', demo = false, token = rand
       if (!url.pathname.startsWith('/api/')) {
         // With remote access on, nothing but the manifest and icons is served to a visitor who is not signed in.
         if (!signedIn && (remote ? !remote.publicAsset(url.pathname) : url.pathname === '/' || url.pathname === '/index.html')) {
-          response.writeHead(401, { 'content-type': 'text/html; charset=utf-8' });
+          response.writeHead(401, { 'content-type': 'text/html; charset=utf-8', 'x-frame-options': 'DENY', 'content-security-policy': "frame-ancestors 'none'" });
           return response.end('<!doctype html><meta charset="utf-8"><title>AgentSutra</title><body style="font:16px system-ui;max-width:34rem;margin:15vh auto;padding:0 1.5rem;line-height:1.5"><h1 style="font-size:1.3rem">Open AgentSutra from your terminal</h1><p>This page needs the private link that AgentSutra printed when it started. Copy that link into this browser, or run <code>node agentsutra.mjs ui</code> again.</p>' + (remote && !owner ? '<p><a href="/pair">Pair this device</a></p>' : ''));
         }
         if (request.method !== 'GET') throw new HttpError(405, 'Method not allowed.');

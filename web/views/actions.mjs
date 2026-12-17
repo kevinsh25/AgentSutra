@@ -2,6 +2,7 @@ import { html, useEffect, useRef, useState } from '/vendor/preact-htm.mjs';
 import { api, attempt, useStore } from '/store.mjs';
 import { setupUnsettled } from '/views/setup.mjs';
 import { Button, Icon, Modal } from '/ui.mjs';
+import { serverOrigin } from '/preview-host.mjs';
 
 // A project's actions: named programs the person runs in a session's folder with one click. The program is the one saved
 // in the project (only the person sets it, in the dialog below); a button only asks the app to run it. Output is shown as text.
@@ -24,7 +25,9 @@ const KIND = { running: 'chip-info', passed: 'chip-ok', failed: 'chip-bad', erro
 function PortLink({ action }) {
   if (!action.port || action.status !== 'running') return null;
   if (action.reach === 'none') return html`<span class="muted small">No link: this project's sandbox has no network, so the port cannot be reached from this computer. Turn the sandbox's network on to publish it.</span>`;
-  const url = 'http://127.0.0.1:' + Number(action.port);
+  // Never on the name the app itself is served from: the app's cookie belongs to that name and would be sent to the program (docs/preview.md).
+  const url = serverOrigin(location.hostname, action.port);
+  if (!url) return html`<span class="muted small">No link: open the app at http://127.0.0.1 or http://localhost, so the program's page can be kept apart from it. The program listens on port ${Number(action.port)}.</span>`;
   return html`<a class="small mono" href=${url} target="_blank" rel="noopener noreferrer" title="Opens the program's port on this computer. It works only if the program listens on the PORT it was given.">${url}</a>`;
 }
 

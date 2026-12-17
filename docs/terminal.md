@@ -10,6 +10,7 @@ Click a file to read it.
 
 - **Text** is shown with line numbers and no colouring, up to 512 KB. A longer file shows its first part and says so. Control characters other than a line break and a tab, and invisible text-direction marks, are shown as `\uXXXX` so a file cannot hide or reorder what you read. File and folder names get the same treatment, with line breaks and tabs escaped too. A listing reads at most 10,000 entries of a folder and shows 2,000; it says when it stopped early. A backslash in a name is an ordinary character except on Windows.
 - **Pictures** (PNG, JPEG, GIF, WebP, BMP, ICO) are shown as pictures, up to 10 MB. The server sends them with a fixed type taken from the file name's extension, and only after checking that the first bytes really are that kind of picture. A file called `.png` that is something else is shown as text. SVG and HTML are always shown as text, never run or drawn, because they can carry script.
+- **Markdown** (`.md`, `.markdown`) opens rendered, with a **Source** button to switch. The renderer cannot load or run anything; see [preview](preview.md).
 - **Anything else** says "Binary file" and how big it is.
 - A file that changed in this session (the same list as the **Changes** panel) is marked **M** and has a **Show diff** button that opens that file in the Changes panel. This matches the path the diff uses, so in a project that sits in a subfolder of its Git repository the mark may be missing.
 

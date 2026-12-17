@@ -193,7 +193,7 @@ export function createFiles({ store, get }) {
         let bytes;
         try { bytes = readFrom(fd, size); } catch { throw new HttpError(403, 'That file cannot be read.'); }
         return { status: 200, bytes, headers: {
-          'content-type': picture.type, 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; sandbox",
+          'content-type': picture.type, 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; frame-ancestors 'none'; sandbox", 'x-frame-options': 'DENY',
           'content-disposition': 'inline', 'cross-origin-resource-policy': 'same-origin'
         } };
       }
