@@ -42,7 +42,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v6
         with:
@@ -53,7 +53,7 @@ jobs:
       - run: node --test test/cli.test.mjs test/studio.test.mjs
       - run: node agentsutra.mjs probe examples/demo.json
       - name: Test the app
-        timeout-minutes: 8
+        timeout-minutes: 18 # about 10 minutes on Windows, 2 on Linux
         run: node --test "test/*.test.mjs"
       - name: Parse the Codex export
         if: runner.os == 'Linux'
