@@ -161,11 +161,11 @@ export function createRunner({ store, touch, key, noun, sandbox, env: makeEnv = 
       const path = safePath(env.PATH || '');
       env.PATH = path;
       file = isAbsolute(file) || file.includes('/') ? file : which(file, { ...env, PATH: path });
-      if (!file) {
-        add('Could not start ' + program.command + ': it was not found on your PATH. Install it, or give its full path in the project\'s settings.\n');
-        finish('error', null);
-        return gone;
-      }
+    } else if (!/[/\\]/.test(file) && !which(file, env)) file = null;   // Windows finds the file itself (programFile); this only gives the same message when there is none
+    if (!file) {
+      add('Could not start ' + program.command + ': it was not found on your PATH. Install it, or give its full path in the project\'s settings.\n');
+      finish('error', null);
+      return gone;
     }
     try {
       child = spawnProgram(file, program.args, { cwd: meta.cwd, env, stdin: 'ignore', group: true });

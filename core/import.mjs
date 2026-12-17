@@ -77,9 +77,10 @@ export const keyOf = (agent, entry) => 'k_' + createHash('sha256').update(agent 
 // A file with a second name (a hard link) is refused: it can be a file from outside the folder under a name inside it. Once it is
 // open, the descriptor is compared with a fresh look at the listed path (same device and inode, still no link, still inside the
 // folder), so a name that was swapped between the check and the open is not read. The same pattern as core/files.mjs.
-export function openFile(path, root, { afterOpen } = {}) {
+export function openFile(path, given, { afterOpen } = {}) {
   let fd;
   try {
+    const root = realpathSync.native(given);   // the file's real path below is spelled this way too (on Windows, not as RUNNER~1)
     if (lstatSync(path).isSymbolicLink()) return null;
     const real = realpathSync.native(path);
     if (!inside(root, real)) return null;

@@ -11,7 +11,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createWriteStream, lstatSync, mkdirSync, readdirSync, renameSync, rmSync } from 'node:fs';
-import { dirname, join, win32 } from 'node:path';
+import { dirname, isAbsolute, join, win32 } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { REPO, compareVersions, parseVersion } from './updates.mjs';
@@ -186,7 +186,7 @@ export function macRequirement(teamId) {
 // codesign evaluates the requirement itself; we only read its exit status.
 async function verifyMac(appPath, teamId, run) {
   noControl(appPath, 'the app\'s path');
-  if (!/^\//.test(appPath)) fail('the app\'s path is not absolute');
+  if (!isAbsolute(appPath)) fail('the app\'s path is not absolute');   // on a Mac, the only place this runs, that means it starts with /
   try { await run('/usr/bin/codesign', ['--verify', '--deep', '--strict', '-R=' + macRequirement(teamId), appPath]); }
   catch { fail('the app\'s code signature is not valid, or it is not signed by the same Developer ID team as the running app'); }
 }
