@@ -65,6 +65,7 @@ async function run({ port = 4517, host = '127.0.0.1', demo = false, token = rand
   const scheduler = createScheduler({ store, hub });
   const hooks = createHooks({ scheduler, root: store.root });
   const teams = createTeams({ ...teamOptions, store, hub, providers, address: () => 'http://' + (host === '::1' ? '[::1]' : '127.0.0.1') + ':' + server.address().port });
+  remote?.push.watch(hub);   // empty pushes to devices that turned notifications on; see core/push.mjs
   const streams = new Set();
   const deviceStreams = new Set();   // these get only what core/remote.mjs lets a device see
 

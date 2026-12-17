@@ -1,8 +1,9 @@
 import { html, useEffect, useState } from '/vendor/preact-htm.mjs';
 import { api, attempt, loadSession, useStore } from '/store.mjs';
+import { disablePush, enablePush, pushState } from '/push.mjs';
 import { Button, Confirm, Empty, Icon, Modal, ProviderMark, ago } from '/ui.mjs';
 
-const EVENTS = { 'code-created': 'Pairing code created', paired: 'Paired', 'pair-failed': 'Wrong pairing code', removed: 'Removed', 'removed-all': 'Removed all devices', expired: 'Expired' };
+const EVENTS = { 'code-created': 'Pairing code created', paired: 'Paired', 'pair-failed': 'Wrong pairing code', removed: 'Removed', 'push-on': 'Notifications turned on', 'push-off': 'Notifications turned off', 'push-expired': 'Notifications ended by the push service', 'push-refused': 'Notifications address refused', 'removed-all': 'Removed all devices', expired: 'Expired' };
 const when = ts => new Date(ts).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 
 function PairDialog({ onClose }) {
@@ -37,6 +38,7 @@ export function DevicesPanel() {
   const [dialog, setDialog] = useState(null);
   const load = () => api('GET', 'devices').then(setData, () => {});
   useEffect(() => { load(); const timer = setInterval(load, 8000); return () => clearInterval(timer); }, []);
+  const stopPush = id => attempt(async () => { await api('DELETE', 'devices/' + id + '/push'); await load(); });
   const remove = id => attempt(async () => { await api('DELETE', 'devices/' + id); await load(); });
   return html`<section class="block form" id="devices">
     <h2>Devices</h2>
@@ -47,7 +49,9 @@ export function DevicesPanel() {
     ${data?.devices.length > 0 && html`<ul class="plain device-list">${data.devices.map(device => html`<li class="row" key=${device.id}>
       <${Icon} name="shield" size=${15} />
       <div class="grow"><strong>${device.name}</strong>
-        <div class="muted small">Paired ${when(device.createdAt)} · last seen ${ago(device.lastSeen) === 'now' ? 'just now' : ago(device.lastSeen) + ' ago'}${device.lastAddr ? ' · ' + device.lastAddr : ''}</div></div>
+        <div class="muted small">Paired ${when(device.createdAt)} · last seen ${ago(device.lastSeen) === 'now' ? 'just now' : ago(device.lastSeen) + ' ago'}${device.lastAddr ? ' · ' + device.lastAddr : ''}</div>
+        ${device.notifications && html`<div class="small">Notifications on: this device is told only that a session needs it, never which one.</div>`}</div>
+      ${device.notifications && html`<${Button} size="sm" onClick=${() => stopPush(device.id)} aria-label=${'Turn off notifications for ' + device.name}>Turn off notifications<//>`}
       <${Button} size="sm" onClick=${() => setDialog({ remove: device })} aria-label=${'Remove ' + device.name}>Remove<//></li>`)}</ul>
       <div><${Button} size="sm" kind="danger" onClick=${() => setDialog('all')}>Remove all<//></div>`}
     ${data?.log.length > 0 && html`<details><summary class="small">Recent activity</summary>
@@ -88,6 +92,28 @@ function Ask({ session }) {
   </li>`;
 }
 
+// On the paired device's own page. Off until the person turns it on here.
+function PushControl() {
+  const [state, setState] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const refresh = () => pushState().then(setState);
+  useEffect(() => { refresh(); }, []);
+  const toggle = async () => {
+    setBusy(true);
+    await attempt(() => state === 'on' ? disablePush() : enablePush());
+    await refresh();
+    setBusy(false);
+  };
+  if (!state) return null;
+  return html`<section class="push-control">
+    <h2 class="phone-h">Notifications</h2>
+    ${state === 'unsupported' ? html`<p class="muted small">This browser cannot show notifications while the page is closed. On an iPhone or iPad, add this page to the Home Screen and open it from there.</p>`
+      : state === 'blocked' ? html`<p class="muted small">Notifications are blocked for this site. Allow them in the browser's site settings, then come back.</p>`
+      : html`<p class="muted small">${state === 'on' ? 'On. This device is told only that a session needs you, never which one or what it says, and then loads the details here.' : 'Off. Turn on to be told when a session needs you while this page is closed.'}</p>
+        <${Button} busy=${busy} onClick=${toggle}>${state === 'on' ? 'Turn off notifications' : 'Turn on notifications'}<//>`}
+  </section>`;
+}
+
 export function PhoneHome() {
   const sessions = useStore(s => s.sessions);
   const device = useStore(s => s.remote?.device);
@@ -97,6 +123,7 @@ export function PhoneHome() {
     <header class="page-head"><div><h1>Needs you</h1><p class="lede muted small">Signed in as ${device}. This device can answer approvals, send messages and stop agents.</p></div></header>
     ${waiting.length ? html`<ul class="plain phone-asks">${waiting.map(session => html`<${Ask} key=${session.id} session=${session} />`)}</ul>`
       : html`<${Empty} icon="check" title="Nothing is waiting">Agents that need an answer will appear here.<//>`}
+    <${PushControl} />
     ${others.length > 0 && html`<h2 class="phone-h">Other sessions</h2>
       <ul class="plain">${others.map(session => html`<li><a class="phone-row" href=${'#/s/' + session.id}><span class="grow">${session.title}</span><span class="muted small">${session.status} · ${ago(session.updatedAt)}</span></a></li>`)}</ul>`}
   </div></main>`;
