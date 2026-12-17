@@ -71,11 +71,12 @@ const visibleAndFocused = () => document.visibilityState === 'visible' && docume
 function lookingAt(session) {
   if (!visibleAndFocused()) return false;
   const route = parseRoute();
-  return (route.view === 's' && route.id === session.id) || (route.view === 'g' && !!session.groupId && route.id === session.groupId);
+  return (route.view === 's' && route.id === session.id) || (route.view === 'g' && !!session.groupId && route.id === session.groupId) || (route.view === 't' && !!session.teamId && route.id === session.teamId);
 }
 
 // Notification centres keep their text, so a command line (which may hold a secret) is never put in one.
-export function describeRequest(item) {
+export function describeRequest(item, session) {
+  if (!item && session?.setup && session.setup.status !== 'passed' && !session.setup.continued) return 'Setup did not finish. Run it again or continue without it';
   if (!item) return 'Waiting for your approval';
   if (item.kind === 'question') return 'Has a question for you';
   if (item.kind === 'plan') return 'Plan ready for your review';
@@ -95,7 +96,7 @@ function onEvent(event) {
     const meta = event.session, before = known.get(meta.id);
     known.set(meta.id, meta);
     const newlyWaiting = meta.status === 'waiting' && (before?.status !== 'waiting' || (meta.pending || 0) > (before.pending || 0));
-    if (newlyWaiting && !lookingAt(meta)) show(noteTitle(meta.title), describeRequest(asking.get(meta.id)), meta.id, meta.id + '-approval');
+    if (newlyWaiting && !lookingAt(meta)) show(noteTitle(meta.title), describeRequest(asking.get(meta.id), meta), meta.id, meta.id + '-approval');
     return;
   }
   if (event.type === 'turn') {

@@ -1,0 +1,14 @@
+# Text files are LF on every system, whatever the person's Git settings say. A script with a CRLF first line
+# ("#!/usr/bin/env node\r") does not start on macOS or Linux, which would break the published command-line tool,
+# and `git apply` refuses patches whose lines end differently from the files they change.
+* text=auto eol=lf
+
+# Not text.
+*.png binary
+*.ico binary
+*.icns binary
+*.jpg binary
+*.gif binary
+*.zip binary
+*.woff binary
+*.woff2 binary

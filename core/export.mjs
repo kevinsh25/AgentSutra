@@ -31,9 +31,12 @@ const count = n => n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1000 ? (n / 1000
 
 // Every string is redacted as it is, before it is escaped or clipped: escaping would change a key containing
 // "_" or "~", and a clip could cut one in two. The pass over the whole text at the end stays as a last net.
-const scrub = (value, keys) => typeof value === 'string' ? redact(value, ...keys)
-  : Array.isArray(value) ? value.map(entry => scrub(entry, keys))
-  : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([name, entry]) => [name, scrub(entry, keys)])) : value;
+// Deeper than any real record: a tool input nested thousands of levels would otherwise overflow the stack and fail the export.
+const SCRUB_DEPTH = 64;
+const scrub = (value, keys, depth = 0) => typeof value === 'string' ? redact(value, ...keys)
+  : value && typeof value === 'object' && depth >= SCRUB_DEPTH ? '[nested too deeply]'
+  : Array.isArray(value) ? value.map(entry => scrub(entry, keys, depth + 1))
+  : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([name, entry]) => [name, scrub(entry, keys, depth + 1)])) : value;
 
 export function exportMarkdown({ session: rawSession, items: rawItems, project: rawProject, agent: rawAgent, keys = [], thinking = false, output = false }) {
   const [session, items, project, agent] = scrub([rawSession, rawItems, rawProject, rawAgent], keys);

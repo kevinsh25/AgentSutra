@@ -11,15 +11,31 @@ import { branches, repoInfo } from './git.mjs';
 import { createHub } from './hub.mjs';
 import { enabledServers, probeAll, readManifest, writeManifest } from './mcp.mjs';
 import { createProviders } from './providers/index.mjs';
+import { actionsRoutes } from './routes/actions.mjs';
+import { frameSource, wrongName } from './preview.mjs';
+import { checkpointRoutes } from './routes/checkpoints.mjs';
+import { forkRoutes } from './routes/fork.mjs';
 import { commandsRoutes } from './routes/commands.mjs';
+import { filesRoutes } from './routes/files.mjs';
+import { terminalRoutes } from './routes/terminal.mjs';
 import { compareRoutes } from './routes/compare.mjs';
 import { automationRoutes } from './routes/automations.mjs';
 import { dashboardRoutes } from './routes/dashboard.mjs';
+import { keysRoutes } from './routes/keys.mjs';
 import { modelRoutes } from './routes/models.mjs';
+import { openKeys } from './secrets.mjs';
 import { remoteRoutes } from './routes/remote.mjs';
+import { createHooks } from './hooks.mjs';
+import { importRoutes } from './routes/import.mjs';
+import { issueRoutes } from './routes/issues.mjs';
 import { createRemote, deviceDecision, eventForDevice } from './remote.mjs';
 import { sessionRoutes } from './routes/sessions.mjs';
+import { draftRoutes } from './routes/draft.mjs';
 import { reviewRoutes } from './routes/review.mjs';
+import { updateRoutes } from './routes/update.mjs';
+import { teamRoutes } from './routes/teams.mjs';
+import { sandboxRoutes } from './routes/sandbox.mjs';
+import { createTeams } from './team.mjs';
 import { createScheduler } from './scheduler.mjs';
 import { EXIT_IN_USE, removeInstance, takeLock, writeInstance } from './service.mjs';
 import { createStore } from './store.mjs';
@@ -41,14 +57,19 @@ export async function startServer(options = {}) {
   try { return await run(options, store, lock); } catch (error) { lock.release(); throw error; }
 }
 
-async function run({ port = 4517, host = '127.0.0.1', demo = false, token = randomBytes(24).toString('base64url'), remote: remoteSettings, recheckMs, tunnelPort, commandLimitMs, allowSharedHome = false }, store, lock) {
+async function run({ port = 4517, host = '127.0.0.1', demo = false, token = randomBytes(24).toString('base64url'), remote: remoteSettings, recheckMs, tunnelPort, commandLimitMs, followMs, checkpointLimits, teamOptions, allowSharedHome = false }, store, lock) {
+  await openKeys(store.root);   // keys kept in the system keychain are read once here, so the rest of the app stays synchronous
   // Off unless asked for (see core/remote.mjs). With it off, none of the code below behaves differently.
   const remote = remoteSettings ? createRemote({ root: store.root, recheckMs, ...remoteSettings }) : null;
   if (remote?.publicHost && !['127.0.0.1', 'localhost', '::1'].includes(host)) throw new Error('With a public host the app listens on this computer only.');
   const providers = createProviders({ store, demo });
   await providers.detect();
-  const hub = createHub({ store, providers, commandLimitMs });
+  const hub = createHub({ store, providers, commandLimitMs, followMs, checkpointLimits });
+  hub.addSecret(token);   // the launch token is never given to a terminal's shell, a command, a check, a setup or an action
   const scheduler = createScheduler({ store, hub });
+  const hooks = createHooks({ scheduler, root: store.root });
+  const teams = createTeams({ ...teamOptions, store, hub, providers, address: () => 'http://' + (host === '::1' ? '[::1]' : '127.0.0.1') + ':' + server.address().port });
+  remote?.push.watch(hub);   // empty pushes to devices that turned notifications on; see core/push.mjs
   const streams = new Set();
   const deviceStreams = new Set();   // these get only what core/remote.mjs lets a device see
 
@@ -83,7 +104,7 @@ async function run({ port = 4517, host = '127.0.0.1', demo = false, token = rand
 
   const json = (response, status, body) => {
     const text = JSON.stringify(body);
-    response.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', 'content-length': Buffer.byteLength(text) });
+    response.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-frame-options': 'DENY', 'content-length': Buffer.byteLength(text) });
     response.end(text);
   };
 
@@ -137,6 +158,7 @@ async function run({ port = 4517, host = '127.0.0.1', demo = false, token = rand
     if (['ask', 'auto-edit', 'plan', 'full'].includes(patch.defaultMode)) settings.defaultMode = patch.defaultMode;
     if (typeof patch.isolateByDefault === 'boolean') settings.isolateByDefault = patch.isolateByDefault;
     if (typeof patch.shareMcp === 'boolean') settings.shareMcp = patch.shareMcp;
+    if (typeof patch.dictation === 'boolean') settings.dictation = patch.dictation;
     if (patch.limits !== undefined) settings.limits = parseLimits(patch.limits, settings.limits);
     if (record(patch.agents)) {
       for (const [id, value] of Object.entries(patch.agents)) {
@@ -178,19 +200,20 @@ async function run({ port = 4517, host = '127.0.0.1', demo = false, token = rand
   async function api(request, response, url, device) {
     const parts = url.pathname.split('/').filter(Boolean).slice(1).map(decodeURIComponent);
     const method = request.method;
-    const route = method + ' ' + parts.map((part, index) => index % 2 === 1 && parts[0] !== 'mcp' && parts[0] !== 'providers' ? ':id' : part).join('/');
+    const route = method + ' ' + parts.map((part, index) => index % 2 === 1 && parts[0] !== 'mcp' && parts[0] !== 'providers' && parts[0] !== 'import' ? ':id' : part).join('/');
     if (device) remote.gate(route);   // a paired device may use only the routes listed in core/remote.mjs
     const body = method === 'GET' || method === 'DELETE' ? {} : route === 'POST sessions/:id/attachments' ? await readingUpload(() => readBody(request, 8 * 1024 * 1024)) : await readBody(request);
     if (device) remote.gate(route, body);
     const id = parts[1], sub = parts[3];
     // A device gets a session without the folders core/remote.mjs keeps from it, whichever reply carries it.
-    const shown = reply => !device || !record(reply) ? reply : reply.worktree ? remote.sessionForDevice(reply) : record(reply.session) ? { ...reply, session: remote.sessionForDevice(reply.session) } : reply;
+    const shown = reply => device ? remote.replyForDevice(reply) : reply;
 
     // Feature areas keep their routes in their own modules.
-    for (const handle of [automationRoutes, dashboardRoutes, modelRoutes, compareRoutes, commandsRoutes, sessionRoutes, reviewRoutes, remoteRoutes]) {
-      const answer = await handle({ route, method, parts, id, sub, body, url, store, hub, providers, scheduler, remote, device });
+    for (const handle of [automationRoutes, importRoutes, issueRoutes, dashboardRoutes, modelRoutes, keysRoutes, compareRoutes, actionsRoutes, commandsRoutes, checkpointRoutes, forkRoutes, filesRoutes, terminalRoutes, sessionRoutes, draftRoutes, reviewRoutes, updateRoutes, remoteRoutes, teamRoutes, sandboxRoutes]) {
+      const answer = await handle({ route, method, parts, id, sub, body, url, store, hub, providers, scheduler, remote, device, request, response, teams });
+      if (answer?.stream) return;   // the route wrote the reply itself
       if (answer?.bytes) {   // a file download
-        response.writeHead(answer.status || 200, { ...answer.headers, 'cache-control': 'no-store', 'content-length': answer.bytes.length });
+        response.writeHead(answer.status || 200, { ...answer.headers, 'x-frame-options': 'DENY', 'cache-control': 'no-store', 'content-length': answer.bytes.length });
         return response.end(answer.bytes);
       }
       if (answer !== undefined) return json(response, answer.status || 200, answer.body);
@@ -211,7 +234,8 @@ async function run({ port = 4517, host = '127.0.0.1', demo = false, token = rand
       case 'GET sessions/:id': return json(response, 200, shown(hub.session(id)));
       case 'PATCH sessions/:id': return json(response, 200, shown(hub.updateSession(id, body)));
       case 'DELETE sessions/:id': await hub.deleteSession(id); return json(response, 200, { ok: true });
-      case 'POST sessions/:id/messages': return json(response, 202, shown(hub.send(id, body.text, body.attachments)));
+      case 'POST sessions/:id/messages': return json(response, 202, shown(hub.send(id, body.text, body.attachments, { typed: !body.origin })));
+      case 'POST sessions/:id/queue/:id/now': return json(response, 200, shown(await hub.steer(id, sub)));
       case 'POST sessions/:id/interrupt': return json(response, 200, shown(await hub.interrupt(id)));
       case 'GET sessions/:id/diff': return json(response, 200, await hub.diff(id));
       case 'POST sessions/:id/git': return json(response, 200, await hub.gitAction(id, body));
@@ -241,8 +265,6 @@ async function run({ port = 4517, host = '127.0.0.1', demo = false, token = rand
         return json(response, 200, settings);
       }
       case 'POST providers/refresh': return json(response, 200, { providers: await providers.detect() });
-      case 'POST automations': return json(response, 201, scheduler.create(body));
-      case 'PATCH automations/:id': return json(response, 200, scheduler.update(id, body));
       case 'DELETE automations/:id': scheduler.remove(id); return json(response, 200, { ok: true });
       case 'POST automations/:id/run': return json(response, 202, await scheduler.runNow(id));
       default: throw new HttpError(404, 'No such endpoint.');
@@ -253,13 +275,13 @@ async function run({ port = 4517, host = '127.0.0.1', demo = false, token = rand
     const name = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
     const file = normalize(join(webRoot, name));
     if (!file.startsWith(webRoot) || !statSync(file, { throwIfNoEntry: false })?.isFile()) {
-      response.writeHead(404, { 'content-type': 'text/plain' });
+      response.writeHead(404, { 'content-type': 'text/plain', 'x-frame-options': 'DENY' });
       return response.end('Not found');
     }
     response.writeHead(200, {
       'content-type': TYPES[extname(file)] || 'application/octet-stream', 'cache-control': 'no-cache',
       'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY',
-      'content-security-policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+      'content-security-policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' " + frameSource(request.headers.host) + "; frame-src " + frameSource(request.headers.host) + "; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
     });
     createReadStream(file).pipe(response);
   }
@@ -269,17 +291,30 @@ async function run({ port = 4517, host = '127.0.0.1', demo = false, token = rand
     try {
       const url = new URL(request.url, 'http://localhost');
       let device = null, owner = true;   // a paired device, or this computer's own session
+      const hook = url.pathname === '/hooks' || url.pathname.startsWith('/hooks/');   // a program calling a webhook: see core/hooks.mjs
       if (remote) {
         const early = await remote.preflight(request, response, url, { readBody, viaTunnel });
         if (early.handled) return;
         owner = early.kind === 'owner';
-        if (!owner) device = remote.authenticate(request, response);
+        if (!owner && !hook) device = remote.authenticate(request, response);
       } else if (!localHost(request, actualPort)) throw new HttpError(403, 'Open AgentSutra with the address it printed at startup.');
+      // The one route without the token cookie and the Origin check. The Host check above has run; the signature check is in hooks.mjs.
+      if (hook) return await hooks.handle(request, response, /^\/hooks\/([^/]{1,64})\/?$/.exec(url.pathname)?.[1] ?? '', { remote: !owner });
+      // A team lead's tools carry their own capability and reach only these routes; see core/team.mjs.
+      if (url.pathname.startsWith('/api/team-mcp/')) return await teams.serve(request, response, url, { owner: owner && !device, port: actualPort, readBody });
 
+      // One loopback name per run: the one it prints. Under another one nothing is served, no cookie is set and none is accepted, so a
+      // server on the other name (the preview's) cannot be sent one. A page is sent to the printed name, with its ?token= for a first open.
+      const printed = remote ? null : wrongName(host, request.headers.host);
+      if (printed) {
+        if (url.pathname.startsWith('/api/') || request.method !== 'GET') throw new HttpError(403, 'Open AgentSutra at http://' + printed + ':' + actualPort + ', the address it printed at startup.');
+        response.writeHead(302, { 'x-frame-options': 'DENY', location: 'http://' + printed + ':' + actualPort + request.url, 'cache-control': 'no-store' });
+        return response.end();
+      }
       // The launch link carries the token once; it becomes a cookie and leaves the address bar.
       if (url.pathname === '/' && url.searchParams.has('token')) {
         if (!sameToken(url.searchParams.get('token'))) throw new HttpError(403, 'That link has expired. Use the address AgentSutra printed at startup.');
-        response.writeHead(302, { location: '/', 'set-cookie': COOKIE + '=' + token + '; HttpOnly; SameSite=Strict; Path=/' + (remote?.ownerCookieFlags(request) || ''), 'cache-control': 'no-store' });
+        response.writeHead(302, { location: '/', 'x-frame-options': 'DENY', 'set-cookie': COOKIE + '=' + token + '; HttpOnly; SameSite=Strict; Path=/' + (remote?.ownerCookieFlags(request) || ''), 'cache-control': 'no-store' });
         return response.end();
       }
       const authed = owner && sameToken(cookieOf(request));
@@ -287,7 +322,7 @@ async function run({ port = 4517, host = '127.0.0.1', demo = false, token = rand
       if (!url.pathname.startsWith('/api/')) {
         // With remote access on, nothing but the manifest and icons is served to a visitor who is not signed in.
         if (!signedIn && (remote ? !remote.publicAsset(url.pathname) : url.pathname === '/' || url.pathname === '/index.html')) {
-          response.writeHead(401, { 'content-type': 'text/html; charset=utf-8' });
+          response.writeHead(401, { 'content-type': 'text/html; charset=utf-8', 'x-frame-options': 'DENY', 'content-security-policy': "frame-ancestors 'none'" });
           return response.end('<!doctype html><meta charset="utf-8"><title>AgentSutra</title><body style="font:16px system-ui;max-width:34rem;margin:15vh auto;padding:0 1.5rem;line-height:1.5"><h1 style="font-size:1.3rem">Open AgentSutra from your terminal</h1><p>This page needs the private link that AgentSutra printed when it started. Copy that link into this browser, or run <code>node agentsutra.mjs ui</code> again.</p>' + (remote && !owner ? '<p><a href="/pair">Pair this device</a></p>' : ''));
         }
         if (request.method !== 'GET') throw new HttpError(405, 'Method not allowed.');
@@ -305,7 +340,7 @@ async function run({ port = 4517, host = '127.0.0.1', demo = false, token = rand
 
       if (url.pathname === '/api/events') {
         if (device) remote.gate('GET events');
-        response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive', 'x-accel-buffering': 'no' });
+        response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', 'x-frame-options': 'DENY', connection: 'keep-alive', 'x-accel-buffering': 'no' });
         response.write('retry: 1500\n\ndata: ' + JSON.stringify({ type: 'hello', version: VERSION }) + '\n\n');
         streams.add(response);
         if (device) { deviceStreams.add(response); remote.attachStream(response, device.id, streams); }
@@ -362,10 +397,11 @@ async function run({ port = 4517, host = '127.0.0.1', demo = false, token = rand
   scheduler.start();
   return {
     url: (remote?.tls ? 'https://localhost' : 'http://' + shown) + ':' + address.port + '/?token=' + token,
-    port: address.port, tunnelPort: tunnel?.address().port, token, hub, store, providers, scheduler, remote,
+    port: address.port, tunnelPort: tunnel?.address().port, token, hub, store, providers, scheduler, remote, teams,
     async close() {
       try {
         clearInterval(beat);
+        teams.close();
         removeInstance(store.root, token);
         remote?.close();
         scheduler.stop();

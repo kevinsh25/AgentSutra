@@ -49,6 +49,13 @@ export async function probeAppServer(path, args = []) {
   return result.code === 0 && /usage:[^\n]*app-server/i.test(result.stdout || '');
 }
 
+// How a message reaches an agent that is already working ("Send now"). Decided here, from the kind of driver, and never from
+// anything the agent says: 'inject' means the driver can hand the message to the running turn (Sutra reads it at its next step);
+// 'restart' means the turn is stopped and the message is sent as the next one. Claude Code is 'restart': a second message on its
+// streaming input mid-turn has not been checked against the real program, and how many results it would answer with is unknown.
+// Codex's app-server has a steering request in newer versions, but nothing in the protocol this driver speaks (or its stand-in) shows it.
+export const steerOf = definition => definition.kind === 'sutra' ? 'inject' : 'restart';
+
 const OPEN = { claude: openClaude, codex: openCodex, acp: openAcp, sutra: openSutra };
 
 // Which agents exist on this machine, and how to start each one.
@@ -139,7 +146,7 @@ export function createProviders({ store, demo = false }) {
     const next = new Map();
     await Promise.all(defs.map(async definition => {
       const status = definition.enabled ? await probe(definition) : { available: false, reason: 'Turned off in Settings.' };
-      next.set(definition.id, { ...definition, ...status });
+      next.set(definition.id, { ...definition, ...status, steer: steerOf(definition) });
     }));
     const real = [...next.values()].some(p => p.available && !p.demo);
     const demoEntry = next.get('demo');

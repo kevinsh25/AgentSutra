@@ -1,5 +1,6 @@
-import { html, useEffect, useRef, useState } from '/vendor/preact-htm.mjs';
-import { attempt, go, set, toast, useStore } from '/store.mjs';
+import { html, useEffect, useMemo, useRef, useState } from '/vendor/preact-htm.mjs';
+import { attempt, go, set, toast, useRoute, useStore } from '/store.mjs';
+import { arrange, buildActions, filterActions, wantsSearch } from '/palette-logic.mjs';
 import { Icon, ago } from '/ui.mjs';
 
 // Search across sessions: the box in the sidebar, its results, and the keys that open it.
@@ -43,13 +44,28 @@ function notice(data) {
   return '';
 }
 
+// The box in the sidebar is also a command palette. With the box focused and empty, or with words that match, the
+// navigation actions are listed below the search results; "> " first lists every action, those that change something
+// (stop, commit, change the mode) included. Each action calls the code the matching
+// button calls (web/views/palette-run.mjs). A paired device sees only the actions it may use, and no search.
 export function SearchBox({ onOpen }) {
   const q = useStore(s => s.searchQuery || '');
+  const device = useStore(s => !!s.remote?.device);
+  const route = useRoute();
+  const session = useStore(s => route.view === 's' ? s.sessions.find(entry => entry.id === route.id) || null : null);
   const [state, setState] = useState({ loading: false, data: null, error: '' });
   const [active, setActive] = useState(0);
-  const input = useRef();
+  const [focused, setFocused] = useState(false);
+  const input = useRef(), box = useRef();
   const text = q.trim();
-  const results = state.data?.results || [];
+  const searching = wantsSearch(q, device);
+  const { actions, only } = useMemo(() => filterActions(buildActions({ session, device }), q), [session, device, q]);
+  const results = searching ? state.data?.results || [] : [];
+  const items = arrange({ actions, results, only });
+  // Until the results for what is typed have arrived, Enter must not run the action that happens to be first.
+  const waiting = searching && !state.error && (state.loading || state.query !== text);
+  const shown = focused || !!text;
+  useEffect(() => { set({ searchOpen: shown }); return () => set({ searchOpen: false }); }, [shown]);
 
   useEffect(() => {
     const focus = () => { input.current?.focus(); input.current?.select(); };
@@ -57,7 +73,7 @@ export function SearchBox({ onOpen }) {
     return () => removeEventListener('sutra-search', focus);
   }, []);
   useEffect(() => {
-    if (text.length < 2) { setState({ loading: false, data: null, error: '' }); return; }
+    if (!searching) { setState({ loading: false, data: null, error: '' }); return; }
     const controller = new AbortController();
     const timer = setTimeout(async () => {
       setState(previous => ({ ...previous, loading: true, error: '' }));
@@ -65,58 +81,72 @@ export function SearchBox({ onOpen }) {
         const response = await fetch('/api/search?q=' + encodeURIComponent(text), { signal: controller.signal });
         const data = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(data.error || 'The search failed (' + response.status + ').');
-        setState({ loading: false, data, error: '' });
+        setState({ loading: false, data, error: '', query: text });
         setActive(0);
       } catch (error) {
         if (error.name !== 'AbortError') setState({ loading: false, data: null, error: error instanceof TypeError ? 'AgentSutra is not responding. Is it still running in your terminal?' : error.message });
       }
     }, 220);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [text]);
+  }, [text, searching]);
+  useEffect(() => { setActive(0); }, [session?.id]);
   useEffect(() => { document.getElementById('search-option-' + active)?.scrollIntoView({ block: 'nearest' }); }, [active, state.data]);
 
+  const close = () => { set({ searchQuery: '' }); input.current?.blur(); setFocused(false); onOpen?.(); };
   const open = result => {
     set({ searchQuery: '', scrollTo: { sessionId: result.id, itemId: result.snippets[0]?.itemId || null } });
     go('s/' + result.id);
-    input.current?.blur();
-    onOpen?.();
+    close();
+  };
+  const choose = item => {
+    if (item.kind === 'result') return open(item.result);
+    close();
+    import('/views/palette-run.mjs').then(module => module.runAction(item.action.run));
   };
   const onKey = event => {
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-      if (!results.length) return;
+      if (!items.length) return;
       event.preventDefault();
-      setActive((active + (event.key === 'ArrowDown' ? 1 : -1) + results.length) % results.length);
+      setActive((active + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length);
     } else if (event.key === 'Enter') {
-      if (results[active]) { event.preventDefault(); open(results[active]); }
+      if (waiting) { event.preventDefault(); return; }
+      if (items[active]) { event.preventDefault(); choose(items[active]); }
     } else if (event.key === 'Escape') {
-      if (q) set({ searchQuery: '' }); else input.current?.blur();
+      if (q) set({ searchQuery: '' }); else { input.current?.blur(); setFocused(false); }
     }
   };
-  const listing = results.length > 0;
+  const listing = shown && items.length > 0;
 
-  return html`<div class="search">
+  return html`<div class="search" ref=${box}
+      onFocusCapture=${() => setFocused(true)} onBlurCapture=${event => { if (!box.current?.contains(event.relatedTarget)) setFocused(false); }}>
     <div class="search-field">
       <${Icon} name="search" size=${14} />
-      <input ref=${input} type="search" class="search-input" placeholder="Search sessions" value=${q} autocomplete="off" spellcheck="false"
-        role="combobox" aria-label="Search sessions" aria-expanded=${listing} aria-controls="search-results" aria-activedescendant=${listing ? 'search-option-' + active : undefined}
-        onInput=${event => set({ searchQuery: event.target.value })} onKeyDown=${onKey} />
+      <input ref=${input} type="search" class="search-input" placeholder=${device ? 'Actions' : 'Search, or type > for actions'} value=${q} autocomplete="off" spellcheck="false"
+        role="combobox" aria-label=${device ? 'Actions' : 'Search sessions and run actions'} aria-expanded=${shown} aria-controls="search-results" aria-autocomplete="list"
+        aria-activedescendant=${listing ? 'search-option-' + active : undefined}
+        onInput=${event => { setActive(0); set({ searchQuery: event.target.value }); }} onKeyDown=${onKey} />
       ${q ? html`<button class="icon-btn search-clear" aria-label="Clear search" onClick=${() => { set({ searchQuery: '' }); input.current?.focus(); }}><${Icon} name="x" size=${13} /></button>`
         : html`<kbd class="search-key" aria-hidden="true">/</kbd>`}
     </div>
-    ${text && html`<div class="nav-scroll search-results" id="search-results" role="listbox" aria-label="Search results">
-      ${text.length < 2 && html`<p class="nav-empty">Type at least 2 characters.</p>`}
+    ${shown && html`<div class="nav-scroll search-results" id="search-results" role="listbox" aria-label=${device ? 'Actions' : 'Actions and search results'} onMouseDown=${event => { if (event.target !== input.current) event.preventDefault(); }}>
+      ${items.map((item, index) => item.kind === 'action'
+        ? html`<div key=${item.action.id} id=${'search-option-' + index} role="option" aria-selected=${index === active} class=${'palette-action' + (index === active ? ' active' : '')}
+            onClick=${() => choose(item)} onMouseMove=${() => active !== index && setActive(index)}>
+            <span class="palette-label">${item.action.label}</span><span class="palette-section">${item.action.section}</span></div>`
+        : html`<a key=${item.result.id} id=${'search-option-' + index} role="option" aria-selected=${index === active}
+            class=${'hit' + (index === active ? ' active' : '')} href=${'#/s/' + item.result.id}
+            onClick=${event => { event.preventDefault(); open(item.result); }} onMouseMove=${() => active !== index && setActive(index)}>
+            <span class="hit-title"><${Marked} text=${item.result.title} marks=${item.result.titleMarks} /></span>
+            <span class="hit-meta">${[item.result.project, item.result.agent, ago(item.result.updatedAt)].filter(Boolean).join(' · ')}${item.result.archived ? ' · archived' : ''}</span>
+            ${item.result.snippets.map(snippet => html`<span class="hit-snippet"><span class="hit-kind">${KIND[snippet.kind] || ''}</span>
+              ${snippet.before ? '…' : ''}<${Marked} text=${snippet.text} marks=${snippet.marks} />${snippet.after ? '…' : ''}</span>`)}
+          </a>`)}
+      ${!actions.length && only && html`<p class="nav-empty">No action matches “${q.trim().replace(/^>\s*/, '')}”.</p>`}
+      ${searching && text.length < 2 && html`<p class="nav-empty">Type at least 2 characters.</p>`}
       ${state.error && html`<p class="search-note bad" role="alert">${state.error}</p>`}
-      ${state.loading && !state.data && html`<p class="nav-empty">Searching…</p>`}
-      ${state.data && !results.length && html`<p class="nav-empty">No sessions match “${state.data.query}”.</p>`}
-      ${results.map((result, index) => html`<a key=${result.id} id=${'search-option-' + index} role="option" aria-selected=${index === active}
-        class=${'hit' + (index === active ? ' active' : '')} href=${'#/s/' + result.id}
-        onClick=${event => { event.preventDefault(); open(result); }} onMouseMove=${() => active !== index && setActive(index)}>
-        <span class="hit-title"><${Marked} text=${result.title} marks=${result.titleMarks} /></span>
-        <span class="hit-meta">${[result.project, result.agent, ago(result.updatedAt)].filter(Boolean).join(' · ')}${result.archived ? ' · archived' : ''}</span>
-        ${result.snippets.map(snippet => html`<span class="hit-snippet"><span class="hit-kind">${KIND[snippet.kind] || ''}</span>
-          ${snippet.before ? '…' : ''}<${Marked} text=${snippet.text} marks=${snippet.marks} />${snippet.after ? '…' : ''}</span>`)}
-      </a>`)}
-      ${notice(state.data) && html`<p class="search-note">${notice(state.data)}</p>`}
+      ${searching && state.loading && !state.data && html`<p class="nav-empty">Searching…</p>`}
+      ${searching && state.data && !results.length && html`<p class="nav-empty">No sessions match “${state.data.query}”.</p>`}
+      ${searching && notice(state.data) && html`<p class="search-note">${notice(state.data)}</p>`}
     </div>`}
   </div>`;
 }

@@ -1,0 +1,10 @@
+/* Actions listed in the search box (the command palette), and the microphone button in the message box. */
+.palette-action { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 7px 8px; border-radius: 6px; font-size: 13px; cursor: pointer; color: var(--text); }
+.palette-action:hover, .palette-action.active { background: var(--hover); }
+.palette-action.active { box-shadow: inset 2px 0 0 var(--accent); }
+.palette-label { font-weight: 600; overflow-wrap: anywhere; }
+.palette-section { font-size: 10px; text-transform: uppercase; letter-spacing: .05em; color: var(--faint); white-space: nowrap; }
+.icon-btn.is-listening { color: var(--bad, #c0392b); background: var(--hover); animation: listening 1.4s ease-in-out infinite; }
+@keyframes listening { 50% { opacity: .55; } }
+@media (prefers-reduced-motion: reduce) { .icon-btn.is-listening { animation: none; } }
+.radio-group { display: grid; gap: 8px; }

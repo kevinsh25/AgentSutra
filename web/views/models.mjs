@@ -11,6 +11,7 @@ const hostOf = url => { try { return new URL(url.replace(/\{[^{}]*\}/g, 'x')).ho
 
 function keyLine(connection) {
   if (connection.auth === 'none') return 'No key needed';
+  if (connection.keyUnreadable) return 'Saved key could not be read from the keychain';
   if (connection.keySource === 'saved') return 'Key saved in AgentSutra';
   if (connection.keySource === 'env') return 'Using $' + connection.keyVar + ' from the environment';
   if (connection.ambient) return 'Using your Anthropic CLI sign-in';

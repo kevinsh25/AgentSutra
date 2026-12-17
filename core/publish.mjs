@@ -1,6 +1,5 @@
-import { commitAll } from './git.mjs';
+import { assertSafeRemoteConfig, commitAll, git as gitIn } from './git.mjs';
 import { describeRemote, hideCredentials, pullRequestUrl, validBranch, validRemoteName } from './forge.mjs';
-import { run } from './proc.mjs';
 import { HttpError, clip, isDirectory, now } from './util.mjs';
 
 const PUSH_SECONDS = 120, MAX_FILES = 200;
@@ -8,19 +7,17 @@ export const PUBLISHING = 'This session\'s branch is being published. Wait for i
 const bad = (message, status = 409) => new HttpError(status, message);
 
 // Git must never wait for a person: no prompt on the terminal, no credential window, no ssh question.
-function quietEnv() {
-  const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', SSH_ASKPASS_REQUIRE: 'never' };
-  delete env.GIT_ASKPASS; delete env.SSH_ASKPASS;
-  return env;
-}
 // ssh must not ask a question either, unless the person chose how ssh runs: the environment or `core.sshCommand`
-// (repository or global) then decides, and the time limit still ends a prompt.
-async function pushEnv(cwd) {
-  const env = quietEnv();
-  if (env.GIT_SSH_COMMAND || env.GIT_SSH || (await git(cwd, ['config', '--get', 'core.sshCommand'])).stdout.trim()) return env;
+// (repository or global) then decides, and the time limit still ends a prompt. Only the variables to add are returned;
+// core/git.mjs builds the rest of the environment. assertSafeRemoteConfig says which repository settings are refused.
+export async function pushEnv(cwd) {
+  const env = { GCM_INTERACTIVE: 'never', SSH_ASKPASS_REQUIRE: 'never' };
+  await assertSafeRemoteConfig(cwd);
+  if (process.env.GIT_SSH_COMMAND || process.env.GIT_SSH || (await git(cwd, ['config', '--get', 'core.sshCommand'])).stdout.trim()) return env;
   return { ...env, GIT_SSH_COMMAND: 'ssh -o BatchMode=yes' };
 }
-export const git = (cwd, args, options) => run('git', args, { cwd, env: quietEnv(), ...options });
+// Every Git call goes through core/git.mjs. `network: true` only for the push itself.
+export const git = (cwd, args, options) => gitIn(cwd, args, options);
 
 // The folder holding the session's branch, or a refusal that says why there is none.
 export function publishable(session) {
@@ -47,7 +44,7 @@ async function remotesOf(cwd) {
 
 // What `git add -A` would commit: a path and a status each, from `git status`.
 async function pending(cwd) {
-  const parts = (await git(cwd, ['status', '--porcelain=v1', '-z', '--untracked-files=all'])).stdout.split('\0');
+  const parts = (await git(cwd, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=all'])).stdout.split('\0');
   const files = [];
   for (let i = 0; i < parts.length; i++) {
     const entry = parts[i], codes = entry.slice(0, 2);
@@ -127,10 +124,11 @@ export function createPublish({ get, leaving, checks, touch, note, diff, pushSec
       if (!validRemoteName(name)) throw bad('That is not a valid remote name.', 400);
       const remote = remotes.find(entry => entry.name === name);
       if (!remote) throw bad('This project has no remote named ' + name + '. Its remotes are: ' + remotes.map(entry => entry.name).join(', ') + '.');
+      await assertSafeRemoteConfig(tree.path);   // before anything is committed
 
       const [ahead, status, head0] = await Promise.all([
         git(tree.path, ['rev-list', '--count', tree.base + '..HEAD']),
-        git(tree.path, ['status', '--porcelain', '--untracked-files=all']),
+        git(tree.path, ['status', '--porcelain', '--untracked-files=all', '--ignore-submodules=all']),
         git(tree.path, ['rev-parse', 'HEAD'])
       ]);
       const dirty = status.stdout.split('\n').some(Boolean);
@@ -151,7 +149,7 @@ export function createPublish({ get, leaving, checks, touch, note, diff, pushSec
       // Spelled out in full: this branch to the same name, never forced, never anything else.
       // Config must not widen it: no tags that follow the branch, no submodules. The group lets the time limit end Git's helpers too.
       const result = await git(tree.path, ['push', '--no-follow-tags', '--recurse-submodules=no', '--', name, 'refs/heads/' + branch + ':refs/heads/' + branch],
-        { timeout: pushSeconds * 1000, group: true, env: await pushEnv(tree.path) });
+        { timeout: pushSeconds * 1000, group: true, network: true, env: await pushEnv(tree.path) });
       if (result.code !== 0) throw bad((committed ? 'The changes were committed, but not pushed. ' : '') + explain(result, name, branch, tree.path, pushSeconds));
 
       const url = pullRequestUrl(remote.raw, branch);

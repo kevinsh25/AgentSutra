@@ -1,0 +1,12 @@
+/* Checkpoints under a message and on the "files restored" notice (web/views/checkpoints.mjs). */
+.turn-actions { display: grid; justify-items: end; gap: 6px; max-width: 100%; }
+.turn-line { display: flex; gap: 12px; flex-wrap: wrap; justify-content: flex-end; }
+.turn-note { text-align: right; }
+.link-btn { background: none; border: 0; padding: 0; color: var(--muted); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; font: inherit; }
+.link-btn:hover:not(:disabled) { color: var(--text, inherit); }
+.link-btn:disabled { opacity: .5; cursor: default; }
+.turn-diff { width: 100%; display: grid; gap: 6px; text-align: left; }
+.notice.restored { gap: 14px; align-items: center; justify-content: center; }
+.notice.restored .small { opacity: .8; }
+.restore-failed { margin: 4px 0 0; padding-left: 18px; max-height: 12em; overflow: auto; }
+.notice.restored.partial { border-color: var(--warn, currentColor); }

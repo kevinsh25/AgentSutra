@@ -121,6 +121,7 @@ async function main([action, file, arg, ...extras]) {
   if (action === 'ui' || action === 'serve') return ui([file, arg, ...extras].filter(value => value !== undefined), action === 'serve');
   if (action === 'link') return link([file, arg, ...extras].filter(value => value !== undefined));
   if (action === 'service') return service([arg, ...extras].filter(value => value !== undefined), file);
+  if (action === 'team-mcp' && !file) return (await import('./cli/team-mcp.mjs')).main();   // started by the app for a team's lead, see docs/team.md
   if (action === 'catalogue') return (await import('./cli/catalogue.mjs')).run(process.argv.slice(3));
   if (action === 'studio') {
     const { launch } = await import('./studio/server.mjs');

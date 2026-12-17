@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,9 +29,30 @@ export function cleanup(t, step, { folder = false } = {}) {
   steps.get(t)[folder ? 'folders' : 'steps'].push(step);
 }
 
+// Programs whose working folder is inside `dir` (Linux only: it reads /proc). A folder in use cannot be removed on Windows, so a
+// program the app left running there shows up as EBUSY on that system; this shows it by name on any Linux machine.
+export function programsIn(dir) {
+  if (process.platform !== 'linux') return [];
+  const found = [];
+  for (const pid of readdirSync('/proc').filter(name => /^\d+$/.test(name))) {
+    try {
+      const cwd = readlinkSync('/proc/' + pid + '/cwd');
+      if (cwd === dir || cwd.startsWith(dir + '/')) found.push(pid + ' ' + readFileSync('/proc/' + pid + '/cmdline', 'utf8').split('\0').join(' ').trim());
+    } catch { /* gone, or not ours to read */ }
+  }
+  return found;
+}
+async function removeFolder(dir) {
+  // The app has closed by now, so nothing may still be running in the folder. A moment is allowed for a program that was just ended.
+  let left = programsIn(dir);
+  for (let i = 0; left.length && i < 40; i++) { await new Promise(resolve => setTimeout(resolve, 50)); left = programsIn(dir); }
+  rmSync(dir, { force: true, recursive: true, maxRetries: 10, retryDelay: 100 });
+  if (left.length) assert.fail('programs were still running in ' + dir + ' when the test ended: ' + left.join('; '));
+}
+
 export function tempDir(t, prefix = 'sutra-test-') {
   const dir = mkdtempSync(join(tmpdir(), prefix));
-  cleanup(t, () => rmSync(dir, { force: true, recursive: true, maxRetries: 10, retryDelay: 100 }), { folder: true });
+  cleanup(t, () => removeFolder(dir), { folder: true });
   return dir;
 }
 

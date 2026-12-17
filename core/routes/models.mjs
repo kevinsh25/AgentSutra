@@ -20,7 +20,21 @@ export async function modelRoutes(ctx) {
   const secrets = createSecrets(store.root);
   const list = () => (store.state.settings.models ??= []);
   const reply = (status, payload) => ({ status, body: payload });
+  // What the browser sees of a connection. A saved key that could not be read from the keychain is said so, and the
+  // connection is not shown as ready, whatever else it could fall back on.
+  const shown = connection => {
+    const view = publicConnection(connection, secrets);
+    return secrets.unreadable(connection.id) && connection.auth !== 'none' ? { ...view, available: false, reason: 'Key could not be read from the keychain', keyUnreadable: true } : view;
+  };
   const changed = async () => { store.save(); await providers.detect(); hub.broadcast({ type: 'state' }); };
+  // Remove a saved key and wait until the store has really let go of it. Throws, changing nothing, when it did not.
+  const removeKey = async (id, then) => {
+    const had = secrets.remove(id);
+    try { await secrets.flush(); } catch (error) {
+      throw new HttpError(500, 'The saved key could not be removed from the keychain, so it is still saved. ' + then + '. ' + (error.message || error));
+    }
+    return had;
+  };
   const find = id => {
     if (!ID_PATTERN.test(id || '')) throw new HttpError(404, 'No such model connection.');
     const connection = list().find(entry => entry.id === id);
@@ -53,13 +67,13 @@ export async function modelRoutes(ctx) {
   const id = parts[1];
   if (parts.length === 1) {
     if (method === 'GET') {
-      return reply(200, { groups: GROUPS, catalog: CATALOG, connections: list().map(entry => publicConnection(entry, secrets)) });
+      return reply(200, { groups: GROUPS, catalog: CATALOG, connections: list().map(entry => shown(entry)) });
     }
     if (method === 'POST') {
       const connection = createConnection(body, list());
       list().push(connection);
       await changed();
-      return reply(201, publicConnection(connection, secrets));
+      return reply(201, shown(connection));
     }
     return undefined;
   }
@@ -67,17 +81,22 @@ export async function modelRoutes(ctx) {
     if (method === 'PATCH') {
       const connection = find(id);
       const before = originOf(connection.baseUrl);
-      Object.assign(connection, updateConnection(connection, body));
-      // A saved key belongs to the service it was saved for. Moving the address to another
-      // service would send it there, so it is removed and the person adds one for the new service.
-      const moved = !!before && originOf(connection.baseUrl) !== before && secrets.remove(id);
+      const patch = updateConnection(connection, body);
+      // A saved key belongs to the service it was saved for. Moving the address to another service would send it
+      // there, so the key is removed first, and the address is changed only once the removal has happened. If the
+      // keychain refuses the removal nothing changes: the connection keeps its address and its key.
+      const moves = !!before && originOf(patch.baseUrl ?? connection.baseUrl) !== before;
+      const moved = moves ? await removeKey(id, 'The address was not changed') : false;
+      Object.assign(connection, patch);
       await changed();
-      return reply(200, { ...publicConnection(connection, secrets), ...(moved ? { keyRemoved: true } : {}) });
+      return reply(200, { ...shown(connection), ...(moved ? { keyRemoved: true } : {}) });
     }
     if (method === 'DELETE') {
       find(id);
+      // The key goes first: if it cannot be removed the connection stays, with its key, instead of leaving a key
+      // behind under an id nobody lists.
+      await removeKey(id, 'The connection was not deleted');
       store.state.settings.models = list().filter(entry => entry.id !== id);
-      secrets.remove(id);
       delete store.state.settings.agents?.[id];
       await changed();
       return reply(200, { ok: true });
@@ -88,13 +107,15 @@ export async function modelRoutes(ctx) {
     const connection = find(id);
     if (method === 'PUT') {
       secrets.set(id, checkKey(record(body) ? body.key : undefined));
+      await secrets.flush();
       await changed();
-      return reply(200, publicConnection(connection, secrets));
+      return reply(200, shown(connection));
     }
     if (method === 'DELETE') {
       secrets.remove(id);
+      await secrets.flush();
       await changed();
-      return reply(200, publicConnection(connection, secrets));
+      return reply(200, shown(connection));
     }
     return undefined;
   }

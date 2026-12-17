@@ -2,6 +2,7 @@ import { html, useEffect, useState } from '/vendor/preact-htm.mjs';
 import { api, attempt, useStore } from '/store.mjs';
 import { Button, Confirm, Empty, Icon } from '/ui.mjs';
 import { ReviewRows, ReviewTop, useReview } from '/views/review.mjs';
+import { UpdatePanel } from '/views/update.mjs';
 
 // Line diff of two texts as rows of { type: ' ' | '+' | '-', text }.
 export function lineDiff(before, after) {
@@ -75,9 +76,13 @@ function patchRows(patch) {
   return rows;
 }
 
-function FileDiff({ file, open, onToggle, review }) {
+// The files panel asks for one file's diff to be shown: the path waits here until the changes panel has it listed.
+let wanted = null;
+export const showDiff = path => { wanted = path; dispatchEvent(new Event('sutra-show-diff')); };
+
+export function FileDiff({ file, open, onToggle, review }) {
   const label = { added: 'A', deleted: 'D', renamed: 'R', modified: 'M' }[file.status] || 'M';
-  return html`<section class="file">
+  return html`<section class="file" data-path=${file.path}>
     <button class="file-head" onClick=${onToggle} aria-expanded=${open}>
       <${Icon} name="chevron" size=${14} class=${open ? 'turn' : ''} />
       <span class=${'badge badge-' + file.status}>${label}</span>
@@ -85,10 +90,14 @@ function FileDiff({ file, open, onToggle, review }) {
       <span class="stat"><span class="plus">+${file.additions}</span> <span class="minus">−${file.deletions}</span></span>
     </button>
     ${open && (file.binary ? html`<p class="muted pad">Binary file.</p>`
+      : file.linked ? html`<p class="muted pad">This file has more than one name (a hard link), so it is not shown.</p>`
       : file.truncated || !file.patch ? html`<p class="muted pad">Too large to show here.</p>`
       : html`<div class="diff-wrap"><${review ? ReviewRows : Rows} rows=${patchRows(file.patch)} path=${file.path} review=${review} /></div>`)}
   </section>`;
 }
+
+// Commit, merge or discard. The Changes panel's buttons and the command palette both call this.
+export const gitAction = (sessionId, action, message = '', success) => attempt(() => api('POST', 'sessions/' + sessionId + '/git', { action, message }), success);
 
 export function ChangesPanel({ session, edits, onClose }) {
   const turn = useStore(s => s.turns[session.id] || 0);
@@ -98,9 +107,19 @@ export function ChangesPanel({ session, edits, onClose }) {
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState('');
   const review = useReview(session, data);
+  const [look, setLook] = useState(0);
+  useEffect(() => { const ask = () => setLook(n => n + 1); addEventListener('sutra-show-diff', ask); return () => removeEventListener('sutra-show-diff', ask); }, []);
+  useEffect(() => {   // open the file asked for and bring it into view, once the list has it
+    if (!wanted || !data?.files) return;
+    const path = wanted;
+    if (!data.files.some(file => file.path === path)) { wanted = null; return; }
+    wanted = null;
+    setClosed(current => ({ ...current, [path]: false }));
+    setTimeout(() => [...document.querySelectorAll('.changes .file')].find(node => node.dataset.path === path)?.scrollIntoView({ block: 'start' }), 50);
+  }, [look, data]);
   const load = () => api('GET', 'sessions/' + session.id + '/diff').then(setData, () => setData({ git: false, files: [] }));
   // Reload when a turn ends, when the worktree changes state, and shortly after each finished tool call.
-  useEffect(() => { load(); }, [session.id, turn, session.worktree?.merged, session.worktree?.removed]);
+  useEffect(() => { load(); }, [session.id, turn, session.worktree?.merged, session.worktree?.removed, session.worktree?.base]);
   useEffect(() => {
     if (!edits) return;
     const timer = setTimeout(load, 300);
@@ -109,7 +128,7 @@ export function ChangesPanel({ session, edits, onClose }) {
 
   const act = async (action, success) => {
     setBusy(action);
-    await attempt(() => api('POST', 'sessions/' + session.id + '/git', { action, message }), success);
+    await gitAction(session.id, action, message, success);
     setBusy('');
     setMessage('');
     load();
@@ -130,11 +149,12 @@ export function ChangesPanel({ session, edits, onClose }) {
     ${tree && !tree.removed && html`<div class="tree-info"><${Icon} name="branch" size=${14} />
       <span class="mono">${tree.branch}</span><span class="muted">from ${tree.baseBranch || 'HEAD'}</span>
       ${tree.merged && html`<span class="chip chip-ok">merged</span>`}</div>`}
+    ${tree && !tree.removed && html`<${UpdatePanel} session=${session} data=${data} onChange=${load} />`}
     <div class="changes-body">
       <${ReviewTop} session=${session} review=${review} />
       ${!data ? html`<p class="muted pad">Loading…</p>`
         : data.removed ? html`<${Empty} icon="archive" title="Worktree removed">This session's files are gone. The transcript is kept.<//>`
-        : !data.git ? html`<${Empty} icon="diff" title="Not a Git repository">Changes are tracked through Git. Run <code>git init</code> in the project to see diffs here.<//>`
+        : !data.git ? html`<${Empty} icon="diff" title="Not a Git repository">${data.note || html`Changes are tracked through Git. To see diffs here, run <code>git init</code> in the project, then remove the project and add it again.`}<//>`
         : !hasChanges ? html`<${Empty} icon="diff" title="No changes yet">Edits the agent makes will show up here as a diff.<//>`
         : data.files.map(file => html`<${FileDiff} key=${file.path} file=${file} open=${!closed[file.path]}
             onToggle=${() => setClosed({ ...closed, [file.path]: !closed[file.path] })} review=${review} />`)}

@@ -1,0 +1,18 @@
+/* Forked history and the agent-change line (web/views/fork.mjs). */
+.tr-item.history > * { opacity: .62; }
+.tr-item.history .bubble { border-style: dashed; }
+.tr-item.history .turn-actions { display: none; }
+
+/* The session menu sits last in the title row. With the Changes panel open or on a narrow screen that row is wider than the room, so
+   it wraps instead of pushing the menu button out of sight. */
+.session-title { flex-wrap: wrap; row-gap: 6px; }
+.session-title h1 { flex: 1 1 140px; }
+.session-title .spacer { display: none; }
+.session-title .menu-wrap { margin-left: auto; }
+/* Below 1100px the Changes panel takes the whole page and used to hide the conversation and its header with it, so the session menu
+   (rename, export, Continue with…, delete) could not be reached. The header stays, above the panel; the Changes button closes it. */
+@media (max-width: 1100px) {
+  .session.with-changes { grid-template-rows: auto minmax(0, 1fr); }
+  .session.with-changes .session-main { display: block; }
+  .session.with-changes .session-main > :not(.session-head) { display: none; }
+}
