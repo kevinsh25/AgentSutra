@@ -1,11 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createPublicKey, verify } from 'node:crypto';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, request as httpRequest } from 'node:http';
+import { sameKey } from '../web/push-logic.mjs';
 import { join } from 'node:path';
 import { cleanup, tempDir, tempRepo } from './helpers.mjs';
-import { PUSH_PER_HOUR, pushEndpoint } from '../core/push.mjs';
+import { PUSH_PER_HOUR, TURN_PUSH_PER_HOUR, createPush, pushEndpoint } from '../core/push.mjs';
 
 process.env.NODE_ENV = 'test';   // the stand-in push service is accepted only then (core/push.mjs)
 const { startServer } = await import('../core/server.mjs');
@@ -94,9 +95,15 @@ test('the VAPID key is made on first use, kept at mode 0600, and never in state.
   const { app, home, devices } = await appWithDevices(t);
   const file = join(home, 'push-vapid.json');
   assert.throws(() => statSync(file), 'nothing is made until a device asks');
-  const answer = await asDevice(app, devices.phone, '/api/push');
+  // Opening the page reads and makes nothing.
+  const looked = await asDevice(app, devices.phone, '/api/push');
+  assert.equal(looked.status, 200);
+  assert.equal(looked.json.publicKey, null);
+  assert.throws(() => statSync(file), 'a page that is only opened makes no key');
+  assert.equal((await asDevice(app, devices.phone, '/api/push', { method: 'PUT', body: { endpoint: 'https://fcm.googleapis.com/x' } })).status, 409, 'no subscription without a key');
+  // Turning notifications on makes it.
+  const answer = await asDevice(app, devices.phone, '/api/push', { method: 'POST', body: {} });
   assert.equal(answer.status, 200);
-  assert.equal(answer.json.enabled, false);
   assert.equal(statSync(file).mode & 0o777, 0o600);
   const saved = JSON.parse(readFileSync(file, 'utf8'));
   assert.ok(saved.d);
@@ -104,13 +111,36 @@ test('the VAPID key is made on first use, kept at mode 0600, and never in state.
   for (const text of [answer.text, (await asDevice(app, devices.phone, '/api/state')).text, (await send(app, '/api/state', { host: '127.0.0.1:' + app.port, cookie: 'agentsutra_session=' + app.token })).text,
     read(join(home, 'state.json')), readFileSync(join(home, 'devices.json'), 'utf8')]) assert.ok(!text.includes(saved.d), 'the private key is not there');
   assert.equal(answer.json.publicKey.length, 87);   // a 65 byte point in base64url
-  // It is the same key after a restart.
-  assert.equal(app.remote.push.publicKey(), answer.json.publicKey);
+  assert.equal((await asDevice(app, devices.phone, '/api/push')).json.publicKey, answer.json.publicKey);
+});
+
+test('after a real restart the same key is used and a subscription keeps working', async t => {
+  const service = await standIn(t);
+  const home = tempDir(t, 'sutra-home-');
+  const boot = async () => {
+    const app = await startServer({ port: 0, home, demo: true, remote: { publicHost: PUBLIC }, recheckMs: 100 });
+    cleanup(t, () => app.close());
+    return { app, owner: { host: '127.0.0.1:' + app.port, cookie: 'agentsutra_session=' + app.token } };
+  };
+  const first = await boot();
+  const code = (await send(first.app, '/api/devices/pairing', { method: 'POST', body: {}, ...first.owner })).json.code;
+  const claimed = await send(first.app, '/pair/claim', { method: 'POST', host: PUBLIC, origin: ORIGIN, body: { code, name: 'phone' } });
+  const phone = { cookie: 'agentsutra_device=' + /agentsutra_device=([^;]+)/.exec(claimed.headers['set-cookie'][0])[1] };
+  assert.equal((await subscribe(first.app, phone, service.endpoint('r'))).status, 200);
+  const key = first.app.remote.push.publicKey();
+  await first.app.close();
+  const second = await boot();
+  assert.notEqual(second.app, first.app);
+  assert.equal(second.app.remote.push.publicKey(), key, 'the key on disk is read, not made again');
+  await second.app.remote.push.notify('approval');
+  assert.equal(service.received.length, 1);
+  assert.equal(service.received[0].headers.authorization.split(', k=')[1], key);
+  assert.equal(second.app.remote.list()[0].notifications, true);
 });
 
 test('the signed token verifies with the public key, names the push service and is short lived', async t => {
   const { app, devices } = await appWithDevices(t);
-  const { publicKey } = (await asDevice(app, devices.phone, '/api/push')).json;
+  const { publicKey } = (await asDevice(app, devices.phone, '/api/push', { method: 'POST', body: {} })).json;
   const audience = 'https://fcm.googleapis.com';
   const now = Date.now();
   const jwt = app.remote.push.token(audience, now);
@@ -127,7 +157,11 @@ test('the signed token verifies with the public key, names the push service and 
   assert.equal(verify('sha256', Buffer.from(head + '.' + claims + 'x'), { key, dsaEncoding: 'ieee-p1363' }, Buffer.from(signature, 'base64url')), false);
 });
 
-const subscribe = (app, device, endpoint) => asDevice(app, device, '/api/push', { method: 'PUT', body: { endpoint } });
+// What the page does: ask the computer to make the key if there is none, then give it the subscription's address.
+const subscribe = async (app, device, endpoint) => {
+  assert.equal((await asDevice(app, device, '/api/push', { method: 'POST', body: {} })).status, 200);
+  return asDevice(app, device, '/api/push', { method: 'PUT', body: { endpoint } });
+};
 
 test('a device turns notifications on with a push service address, and the app refuses any other', async t => {
   const { app, api, devices } = await appWithDevices(t);
@@ -173,7 +207,7 @@ test('a push is an empty, signed request that carries nothing about the session'
   assert.equal(request.headers['content-length'], '0');
   assert.equal(request.headers.topic, 'needs-you');
   assert.equal(request.headers.urgency, 'high');
-  assert.ok(Number(request.headers.ttl) > 0);
+  assert.equal(request.headers.ttl, '3600');
   const [, jwt, key] = /^vapid t=([\w.-]+), k=([\w-]+)$/.exec(request.headers.authorization) ?? [];
   assert.equal(key, app.remote.push.publicKey());
   assert.equal(JSON.parse(Buffer.from(jwt.split('.')[1], 'base64url')).aud, service.origin);
@@ -221,7 +255,7 @@ test('a push service that answers 404 or 410 ends the subscription; other failur
   const service = await standIn(t);
   const { app, api, devices } = await appWithDevices(t);
   assert.equal((await subscribe(app, devices.phone, service.endpoint(1))).status, 200);
-  for (const status of [500, 429, 403]) {
+  for (const status of [500, 429, 400]) {
     service.state.status = status;
     await app.remote.push.notify('turn');
     assert.equal((await api('GET', 'devices')).json.devices[0].notifications, true, String(status));
@@ -269,13 +303,19 @@ test('a push service that does not answer is dropped after a short time', { time
   assert.ok(Date.now() - started < 10000);
 });
 
-test('at most a fixed number of pushes go to one device in an hour', async t => {
+test('turn-end pushes have a lower cap that cannot use up the budget for pushes that need the person', async t => {
   const service = await standIn(t);
   const { app, api, devices } = await appWithDevices(t, ['phone', 'tablet']);
   assert.equal((await subscribe(app, devices.phone, service.endpoint('p'))).status, 200);
-  for (let i = 0; i < PUSH_PER_HOUR + 10; i++) await app.remote.push.notify('turn');
-  assert.equal(service.received.length, PUSH_PER_HOUR);
+  assert.equal(TURN_PUSH_PER_HOUR, 10);
+  for (let i = 0; i < TURN_PUSH_PER_HOUR + 10; i++) await app.remote.push.notify('turn');
+  assert.equal(service.received.length, TURN_PUSH_PER_HOUR);
+  assert.ok(service.received.every(r => r.headers.topic === 'turn-done' && r.headers.urgency === 'normal' && r.headers.ttl === '900'));
   assert.ok((await api('GET', 'devices')).json.log.some(entry => entry.event === 'push-limited'));
+  // Every one of the pushes that need the person still goes, up to its own cap.
+  service.received.length = 0;
+  for (let i = 0; i < PUSH_PER_HOUR + 5; i++) await app.remote.push.notify('approval');
+  assert.equal(service.received.length, PUSH_PER_HOUR);
   // The cap is per device: another device still gets its pushes.
   assert.equal((await subscribe(app, devices.tablet, service.endpoint('t'))).status, 200);
   await app.remote.push.notify('turn');
@@ -309,4 +349,190 @@ test('without --remote the push routes answer like unknown routes', async t => {
   cleanup(t, () => app.close());
   const response = await send(app, '/api/push', { host: '127.0.0.1:' + app.port, cookie: 'agentsutra_session=' + app.token });
   assert.equal(response.status, 404);
+});
+
+// ---- review fixes ---------------------------------------------------------------------------------------
+
+test('an expired device is not sent to, and is removed with its address by the periodic check', async t => {
+  const service = await standIn(t);
+  const { app, home, devices } = await appWithDevices(t);
+  assert.equal((await subscribe(app, devices.phone, service.endpoint('old'))).status, 200);
+  await app.close();
+  const file = join(home, 'devices.json');
+  const saved = JSON.parse(readFileSync(file, 'utf8'));
+  saved.devices[0].expiresAt = Date.now() - 10 * 86400000;
+  writeFileSync(file, JSON.stringify(saved));
+  const app2 = await startServer({ port: 0, home, demo: true, remote: { publicHost: PUBLIC }, recheckMs: 50 });
+  cleanup(t, () => app2.close());
+  assert.equal(app2.remote.list().some(d => d.notifications), false, 'an expired device is not shown as having notifications on');
+  await app2.remote.push.notify('approval');
+  assert.equal(service.received.length, 0, 'nothing is sent to an expired device');
+  await poll(() => app2.remote.list().length === 0);
+  assert.ok(!readFileSync(file, 'utf8').includes('subscription-old'), 'its address is deleted with it');
+});
+
+test('a turn end is pushed only for a session the person is waiting on; a team worker or automation session pushes only when it needs the person', async t => {
+  const service = await standIn(t);
+  const root = tempDir(t, 'sutra-push-');
+  let listener;
+  const hub = { sessions: () => [], subscribe: fn => { listener = fn; }, addSecret() {} };
+  const device = { id: 'd_x', name: 'phone', push: { endpoint: service.endpoint('w'), keyId: '' } };
+  const push = createPush({ root, targets: () => [device], drop() {}, markBroken() {} });
+  device.push.keyId = push.ensureKey().id;
+  push.watch(hub);
+  const meta = (id, extra = {}) => ({ id, status: 'idle', pending: 0, ...extra });
+  for (const m of [meta('s_team', { teamId: 't_1' }), meta('s_auto', { automationId: 'a_1' }), meta('s_plain')]) listener({ type: 'session', session: m });
+  listener({ type: 'turn', sessionId: 's_team', ok: true });
+  listener({ type: 'turn', sessionId: 's_auto', ok: true });
+  listener({ type: 'turn', sessionId: 's_unknown', ok: true });
+  listener({ type: 'turn', sessionId: 's_plain', ok: true });
+  await poll(() => service.received.length >= 1);
+  await new Promise(resolve => setTimeout(resolve, 150));
+  assert.deepEqual(service.received.map(r => r.headers.topic), ['turn-done'], 'only the plain session');
+  service.received.length = 0;
+  // Needing the person is news whoever started the session.
+  listener({ type: 'session', session: meta('s_team', { teamId: 't_1', status: 'waiting', pending: 1 }) });
+  listener({ type: 'session', session: meta('s_auto', { automationId: 'a_1', status: 'waiting', pending: 1 }) });
+  await poll(() => service.received.length >= 2);
+  assert.ok(service.received.every(r => r.headers.topic === 'needs-you'));
+  push.close();
+});
+
+test('the service worker always shows a notification, silently and replacing the last when a page of the app is in front', async () => {
+  const vm = await import('node:vm');
+  const source = readFileSync(new URL('../web/sw.js', import.meta.url), 'utf8');
+  async function run(clients) {
+    const listeners = {}, shown = [];
+    const self = { addEventListener: (name, fn) => { listeners[name] = fn; }, skipWaiting() {}, location: { origin: 'https://x.test' },
+      clients: { claim() {}, matchAll: async () => clients, openWindow() {} }, registration: { showNotification: async (title, options) => { shown.push({ title, ...options }); } } };
+    vm.runInNewContext(source, { self, URL });
+    let work; listeners.push({ waitUntil: p => { work = p; } });
+    await work;
+    return shown;
+  }
+  const away = await run([]);
+  assert.equal(away.length, 1);
+  assert.equal(away[0].body, 'A session needs you');
+  assert.equal(away[0].silent, undefined);
+  const hidden = await run([{ visibilityState: 'hidden', focused: false, url: 'https://x.test/' }]);
+  assert.equal(hidden.length, 1);
+  const looking = await run([{ visibilityState: 'visible', focused: true, url: 'https://x.test/' }]);
+  assert.equal(looking.length, 1, 'still shown: Safari ends a subscription whose pushes show nothing');
+  assert.equal(looking[0].silent, true);
+  assert.equal(looking[0].tag, away[0].tag, 'the same tag replaces the earlier one');
+  assert.ok(!looking[0].renotify, 'a silent notification cannot also renotify');
+});
+
+test('shutdown stops requests in flight, and a late answer does not touch the files', async t => {
+  const late = createServer((request, response) => { setTimeout(() => { try { response.writeHead(410); response.end(); } catch { /* the request was cut */ } }, 600); });
+  await new Promise(resolve => late.listen(0, '127.0.0.1', resolve));
+  cleanup(t, () => new Promise(resolve => { late.closeAllConnections(); late.close(resolve); }));
+  process.env.AGENTSUTRA_PUSH_TEST_ORIGIN = 'http://127.0.0.1:' + late.address().port;
+  cleanup(t, () => { delete process.env.AGENTSUTRA_PUSH_TEST_ORIGIN; });
+  const { app, home, devices } = await appWithDevices(t);
+  assert.equal((await subscribe(app, devices.phone, process.env.AGENTSUTRA_PUSH_TEST_ORIGIN + '/late')).status, 200);
+  const file = join(home, 'devices.json');
+  const before = readFileSync(file, 'utf8');
+  const pending = app.remote.push.notify('approval');
+  await new Promise(resolve => setTimeout(resolve, 100));   // the request is on its way
+  await app.close();
+  await pending;
+  await new Promise(resolve => setTimeout(resolve, 800));   // the late 410 would have arrived by now
+  assert.equal(readFileSync(file, 'utf8'), before, 'devices.json was not rewritten after close');
+});
+
+test('a service that keeps trickling an answer is cut off at a total deadline', { timeout: 30000 }, async t => {
+  const sockets = new Set();
+  const slow = createServer((request, response) => {
+    response.writeHead(200, { 'transfer-encoding': 'chunked' });
+    const timer = setInterval(() => { try { response.write(' '); } catch { /* gone */ } }, 500);   // never idle for 5 seconds
+    response.on('close', () => clearInterval(timer));
+  });
+  slow.on('connection', socket => sockets.add(socket));
+  await new Promise(resolve => slow.listen(0, '127.0.0.1', resolve));
+  cleanup(t, () => new Promise(resolve => { for (const socket of sockets) socket.destroy(); slow.close(resolve); }));
+  process.env.AGENTSUTRA_PUSH_TEST_ORIGIN = 'http://127.0.0.1:' + slow.address().port;
+  cleanup(t, () => { delete process.env.AGENTSUTRA_PUSH_TEST_ORIGIN; });
+  const root = tempDir(t, 'sutra-push-');
+  const device = { id: 'd_s', name: 'phone', push: { endpoint: process.env.AGENTSUTRA_PUSH_TEST_ORIGIN + '/slow', keyId: '' } };
+  const push = createPush({ root, targets: () => [device], drop() {}, markBroken() {} });
+  device.push.keyId = push.ensureKey().id;
+  const started = Date.now();
+  await push.notify('approval');
+  assert.ok(Date.now() - started < 9000, 'gave up after about five seconds');
+});
+
+test('a key file that exists but cannot be understood is never replaced, and nothing is sent', async t => {
+  const service = await standIn(t);
+  const { app, home, api, devices } = await appWithDevices(t);
+  assert.equal((await subscribe(app, devices.phone, service.endpoint('k'))).status, 200);
+  await app.close();
+  const keyFile = join(home, 'push-vapid.json');
+  writeFileSync(keyFile, '{ this is not json');
+  const app2 = await startServer({ port: 0, home, demo: true, remote: { publicHost: PUBLIC }, recheckMs: 100 });
+  cleanup(t, () => app2.close());
+  await app2.remote.push.notify('approval');
+  assert.equal(service.received.length, 0);
+  assert.equal(readFileSync(keyFile, 'utf8'), '{ this is not json', 'the file was left alone');
+  assert.equal(app2.remote.list()[0].notifications, true, 'the subscription is kept so that fixing the file brings it back');
+  const owner = { host: '127.0.0.1:' + app2.port, cookie: 'agentsutra_session=' + app2.token };
+  assert.equal((await send(app2, '/api/devices', owner)).json.pushKey, 'unreadable');
+  const code = (await send(app2, '/api/devices/pairing', { method: 'POST', body: {}, ...owner })).json.code;
+  const claimed = await send(app2, '/pair/claim', { method: 'POST', host: PUBLIC, origin: ORIGIN, body: { code, name: 'tablet' } });
+  const tablet = { cookie: 'agentsutra_device=' + /agentsutra_device=([^;]+)/.exec(claimed.headers['set-cookie'][0])[1] };
+  const refused = await asDevice(app2, tablet, '/api/push', { method: 'POST', body: {} });
+  assert.equal(refused.status, 409);
+  assert.match(refused.json.error, /push-vapid\.json/);
+  assert.equal(readFileSync(keyFile, 'utf8'), '{ this is not json');
+});
+
+test('a subscription made under another key is dropped, not sent to', async t => {
+  const service = await standIn(t);
+  const { app, home, devices } = await appWithDevices(t);
+  assert.equal((await subscribe(app, devices.phone, service.endpoint('old-key'))).status, 200);
+  await app.close();
+  writeFileSync(join(home, 'push-vapid.json'), '', { flag: 'w' });
+  const { generateKeyPairSync } = await import('node:crypto');
+  const other = generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).privateKey.export({ format: 'jwk' });
+  writeFileSync(join(home, 'push-vapid.json'), JSON.stringify({ kty: other.kty, crv: other.crv, x: other.x, y: other.y, d: other.d }), { mode: 0o600 });
+  const app2 = await startServer({ port: 0, home, demo: true, remote: { publicHost: PUBLIC }, recheckMs: 100 });
+  cleanup(t, () => app2.close());
+  await app2.remote.push.notify('approval');
+  assert.equal(service.received.length, 0);
+  assert.equal(app2.remote.list()[0].notifications, false);
+  assert.ok(!readFileSync(join(home, 'devices.json'), 'utf8').includes('old-key'));
+});
+
+test('a push service that answers 401 or 403 marks the subscription broken until the device turns it on again', async t => {
+  const service = await standIn(t);
+  const { app, api, devices } = await appWithDevices(t);
+  assert.equal((await subscribe(app, devices.phone, service.endpoint('b'))).status, 200);
+  service.state.status = 403;
+  await app.remote.push.notify('approval');
+  const [listed] = (await api('GET', 'devices')).json.devices;
+  assert.equal(listed.notifications, false, 'not "on"');
+  assert.equal(listed.notificationsBroken, true);
+  const page = (await asDevice(app, devices.phone, '/api/push')).json;
+  assert.deepEqual([page.enabled, page.broken], [false, true], 'the phone page can say "turn on again"');
+  const count = service.received.length;
+  await app.remote.push.notify('approval');
+  assert.equal(service.received.length, count, 'a broken subscription is not sent to');
+  service.state.status = 201;
+  assert.equal((await subscribe(app, devices.phone, service.endpoint('b'))).status, 200);
+  assert.equal((await api('GET', 'devices')).json.devices[0].notificationsBroken, false);
+  await app.remote.push.notify('approval');
+  assert.equal(service.received.length, count + 1);
+  service.state.status = 401;
+  await app.remote.push.notify('approval');
+  assert.equal((await api('GET', 'devices')).json.devices[0].notificationsBroken, true);
+});
+
+test('the page tells whether its browser subscription was made with the computer\'s key', () => {
+  const key = Buffer.from(Array.from({ length: 65 }, (_, i) => i + 1)).toString('base64url');
+  const same = Uint8Array.from(Buffer.from(key, 'base64url')).buffer;
+  const other = Uint8Array.from(Buffer.from(key, 'base64url').map(b => b ^ 1)).buffer;
+  assert.equal(sameKey(same, key), true);
+  assert.equal(sameKey(other, key), false);
+  assert.equal(sameKey(same.slice(1), key), false);
+  assert.equal(sameKey(null, key), false);
 });

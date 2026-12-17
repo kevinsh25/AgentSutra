@@ -268,6 +268,7 @@ test('every route a device may use, and the event stream, leave out commands, ar
     await note('POST sessions/:id/permissions/:id', s + '/permissions/p_none', { method: 'POST', body: { decision: 'allow' } });
     await note('GET sessions/:id/attachments/:id', s + '/attachments/a_none');
     await note('GET push', '/api/push');
+    await note('POST push', '/api/push', { method: 'POST', body: {} });
     await note('PUT push', '/api/push', { method: 'PUT', body: { endpoint: 'https://example.invalid/refused' } });
     await note('DELETE push', '/api/push', { method: 'DELETE' });
     for (const [route, text] of Object.entries(replies)) {

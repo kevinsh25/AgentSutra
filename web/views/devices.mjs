@@ -3,7 +3,7 @@ import { api, attempt, loadSession, useStore } from '/store.mjs';
 import { disablePush, enablePush, pushState } from '/push.mjs';
 import { Button, Confirm, Empty, Icon, Modal, ProviderMark, ago } from '/ui.mjs';
 
-const EVENTS = { 'code-created': 'Pairing code created', paired: 'Paired', 'pair-failed': 'Wrong pairing code', removed: 'Removed', 'push-on': 'Notifications turned on', 'push-off': 'Notifications turned off', 'push-expired': 'Notifications ended by the push service', 'push-refused': 'Notifications address refused', 'removed-all': 'Removed all devices', expired: 'Expired' };
+const EVENTS = { 'code-created': 'Pairing code created', paired: 'Paired', 'pair-failed': 'Wrong pairing code', removed: 'Removed', 'push-on': 'Notifications turned on', 'push-off': 'Notifications turned off', 'push-expired': 'Notifications ended by the push service', 'push-refused': 'Notifications address refused', 'push-limited': 'Push skipped: hourly limit reached', 'push-broken': 'Push service stopped accepting this device', 'push-key-changed': 'Notifications ended: the notification key changed', 'push-key-unreadable': 'Notification key file cannot be read', 'push-failed': 'Push failed', 'removed-all': 'Removed all devices', expired: 'Expired' };
 const when = ts => new Date(ts).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 
 function PairDialog({ onClose }) {
@@ -45,13 +45,15 @@ export function DevicesPanel() {
     <p class="muted small">A phone or tablet can see sessions, answer approvals, send messages and stop agents. It cannot change settings, connections, projects or paired devices, and it cannot delete anything.
       A device stays signed in for ${data?.days || 30} days after it was last used.</p>
     <div><${Button} kind="primary" icon="plus" onClick=${() => setDialog('pair')}>Pair a device<//></div>
+    ${data?.pushKey === 'unreadable' && html`<p class="hint warn">The notification key file (push-vapid.json) in the data folder cannot be read, so no notification is sent. Fix its permissions or remove it, then turn notifications on again on each device.</p>`}
     ${data && !data.devices.length && html`<p class="muted">No device is paired.</p>`}
     ${data?.devices.length > 0 && html`<ul class="plain device-list">${data.devices.map(device => html`<li class="row" key=${device.id}>
       <${Icon} name="shield" size=${15} />
       <div class="grow"><strong>${device.name}</strong>
         <div class="muted small">Paired ${when(device.createdAt)} · last seen ${ago(device.lastSeen) === 'now' ? 'just now' : ago(device.lastSeen) + ' ago'}${device.lastAddr ? ' · ' + device.lastAddr : ''}</div>
+        ${device.notificationsBroken && html`<div class="small warn">Notifications stopped working: the push service no longer accepts this device. Open the page on the device and turn them on again.</div>`}
         ${device.notifications && html`<div class="small">Notifications on: this device is told only that a session needs it, never which one.</div>`}</div>
-      ${device.notifications && html`<${Button} size="sm" onClick=${() => stopPush(device.id)} aria-label=${'Turn off notifications for ' + device.name}>Turn off notifications<//>`}
+      ${(device.notifications || device.notificationsBroken) && html`<${Button} size="sm" onClick=${() => stopPush(device.id)} aria-label=${'Turn off notifications for ' + device.name}>Turn off notifications<//>`}
       <${Button} size="sm" onClick=${() => setDialog({ remove: device })} aria-label=${'Remove ' + device.name}>Remove<//></li>`)}</ul>
       <div><${Button} size="sm" kind="danger" onClick=${() => setDialog('all')}>Remove all<//></div>`}
     ${data?.log.length > 0 && html`<details><summary class="small">Recent activity</summary>
@@ -100,7 +102,7 @@ function PushControl() {
   useEffect(() => { refresh(); }, []);
   const toggle = async () => {
     setBusy(true);
-    await attempt(() => state === 'on' ? disablePush() : enablePush());
+    await attempt(() => state === 'on' ? disablePush() : enablePush());   // 'broken' and 'off' both turn on
     await refresh();
     setBusy(false);
   };
@@ -109,8 +111,8 @@ function PushControl() {
     <h2 class="phone-h">Notifications</h2>
     ${state === 'unsupported' ? html`<p class="muted small">This browser cannot show notifications while the page is closed. On an iPhone or iPad, add this page to the Home Screen and open it from there.</p>`
       : state === 'blocked' ? html`<p class="muted small">Notifications are blocked for this site. Allow them in the browser's site settings, then come back.</p>`
-      : html`<p class="muted small">${state === 'on' ? 'On. This device is told only that a session needs you, never which one or what it says, and then loads the details here.' : 'Off. Turn on to be told when a session needs you while this page is closed.'}</p>
-        <${Button} busy=${busy} onClick=${toggle}>${state === 'on' ? 'Turn off notifications' : 'Turn on notifications'}<//>`}
+      : html`<p class="muted small">${state === 'broken' ? 'Notifications stopped working: the push service no longer accepts this device. Turn notifications on again.' : state === 'on' ? 'On. This device is told only that a session needs you, never which one or what it says, and then loads the details here.' : 'Off. Turn on to be told when a session needs you while this page is closed.'}</p>
+        <${Button} busy=${busy} onClick=${toggle}>${state === 'on' ? 'Turn off notifications' : state === 'broken' ? 'Turn notifications on again' : 'Turn on notifications'}<//>`}
   </section>`;
 }
 

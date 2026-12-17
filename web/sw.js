@@ -6,10 +6,11 @@ self.addEventListener('activate', event => event.waitUntil(self.clients.claim())
 
 self.addEventListener('push', event => {
   event.waitUntil((async () => {
-    // A page the person is looking at already shows what is waiting.
+    // Every push shows something: Safari ends the subscription of a site whose pushes show nothing. When a page of the app is in front,
+    // the notification is silent and has the same tag, so it replaces the one before it instead of adding another.
     const open = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-    if (open.some(client => client.visibilityState === 'visible' && client.focused)) return;
-    await self.registration.showNotification('AgentSutra', { body: 'A session needs you', tag: 'agentsutra-needs-you', icon: '/icons/icon-192.png', renotify: true });
+    const looking = open.some(client => client.visibilityState === 'visible' && client.focused);
+    await self.registration.showNotification('AgentSutra', { body: 'A session needs you', tag: 'agentsutra-needs-you', icon: '/icons/icon-192.png', ...(looking ? { silent: true } : { renotify: true }) });
   })());
 });
 
