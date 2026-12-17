@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as gitOps from '../core/git.mjs';
 import { engineArgs, mounts, parseSandbox, unmountable, ROOT_REFUSED } from '../core/sandbox.mjs';
@@ -187,7 +187,7 @@ test('Git runs only for folders the app recorded, and a folder recorded without 
   // A saved record is used as it is, without looking again.
   const saved = { path: plain, git: true, repo: project.repo };
   await gitOps.adoptProject(saved);
-  assert.equal((await gitOps.repoInfo(plain)).root, realpathSync.native(repo));
+  assert.equal(resolve((await gitOps.repoInfo(plain)).root), realpathSync.native(repo)); // the saved record keeps Git's own spelling of the folder
   await gitOps.adoptProject({ path: plain, git: false });
 });
 

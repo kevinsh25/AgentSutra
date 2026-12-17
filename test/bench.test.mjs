@@ -341,7 +341,9 @@ test('restoring the protected files does not follow a link the agent put in thei
 
 test('a run whose agent has not stopped after the wait is recorded as such and its check is not run', { timeout: 120000 }, async t => {
   const out = join(tempDir(t), 'out');
-  const result = await runBenchmark({ agents: ['sim-hang'], tasks: 'off-by-one', mode: 'auto-edit', out, timeLimit: 1 }, { startServer: simulated(t, ['hang']), stopWaitMs: 1500 });
+  // The limit leaves time for the agent to start and take the prompt on a slow machine: a stop that lands while it is still
+  // starting ends the turn cleanly, which is not what this test is about.
+  const result = await runBenchmark({ agents: ['sim-hang'], tasks: 'off-by-one', mode: 'auto-edit', out, timeLimit: 5 }, { startServer: simulated(t, ['hang']), stopWaitMs: 1500 });
   const [record] = result.records;
   assert.equal(record.status, 'timed_out');
   assert.equal(record.stopFailed, true);

@@ -359,7 +359,8 @@ test('macOS: refusals leave the app untouched and remove the temp folder', async
   await refuse({ entries: ['AgentSutra.app', '__MACOSX'] }, /exactly AgentSutra\.app/);
   await refuse({ entries: ['agentsutra.app'] }, /exactly AgentSutra\.app/);
   await refuse({ entries: [] }, /exactly AgentSutra\.app/);
-  await refuse({ entries: ['AgentSutra.app\nTeamIdentifier=ABCDE12345.app'] }, /exactly AgentSutra\.app/);
+  // Windows cannot make a folder whose name has a line break, so the test's own fake archive cannot hold this one there.
+  if (process.platform !== 'win32') await refuse({ entries: ['AgentSutra.app\nTeamIdentifier=ABCDE12345.app'] }, /exactly AgentSutra\.app/);
 });
 
 test('macOS: a symlink named AgentSutra.app is refused', { skip: process.platform === 'win32' && 'creating symlinks needs a privilege on Windows' }, async t => {

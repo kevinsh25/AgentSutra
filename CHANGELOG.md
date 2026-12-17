@@ -75,6 +75,7 @@ AgentSutra becomes an app for running coding agents, not only a manager for thei
 
 ### Fixed
 
+- A refused webhook upload is now answered before the connection closes, so the sender sees the answer on macOS. Stop pressed while an agent is still starting now ends the turn. Closing the app waits for follow-up rounds and for an agent that is starting. Line endings are kept as LF through `.gitattributes`.
 - The check settings dialog did not open, because of a bare `<` in its help text. A message that was still queued when the app closed is shown as not sent after a restart.
 - On Windows, deleting or discarding a session whose agent had just been stopped could leave its worktree folder behind, because the agent's process was still using it. Stopping an agent now ends everything it started, and the app waits for it to go before removing the folder. The app's tests pass on Windows and are required in CI.
 - The desktop package left out `login-path.mjs`, which `main.mjs` imports, so a packaged app could not start.

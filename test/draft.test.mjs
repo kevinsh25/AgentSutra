@@ -374,7 +374,8 @@ test('requests made together do not all run, and too many in a minute are refuse
   const hold = new Promise(resolve => { release = resolve; });
   const { api, draft, connection } = await setup(t, [{ ...openaiText('Held one'), hold }, ...Array.from({ length: 8 }, () => openaiText('Next'))]);
   const results = Array.from({ length: 5 }, () => draft({ connection: connection.id }).then(value => ({ value }), error => ({ error })));
-  await new Promise(resolve => setTimeout(resolve, 400));
+  for (const end = Date.now() + 15000; !api.chats().length && Date.now() < end;) await new Promise(resolve => setTimeout(resolve, 20));
+  await new Promise(resolve => setTimeout(resolve, 400)); // time for any other request to arrive, if one were let through
   assert.equal(api.chats().length, 1, 'one request reached the model while the first was running');
   release();
   const done = await Promise.all(results);
