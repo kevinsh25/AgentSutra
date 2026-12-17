@@ -28,6 +28,7 @@ import { importRoutes } from './routes/import.mjs';
 import { issueRoutes } from './routes/issues.mjs';
 import { createRemote, deviceDecision, eventForDevice } from './remote.mjs';
 import { sessionRoutes } from './routes/sessions.mjs';
+import { draftRoutes } from './routes/draft.mjs';
 import { reviewRoutes } from './routes/review.mjs';
 import { teamRoutes } from './routes/teams.mjs';
 import { sandboxRoutes } from './routes/sandbox.mjs';
@@ -204,7 +205,7 @@ async function run({ port = 4517, host = '127.0.0.1', demo = false, token = rand
     const shown = reply => device ? remote.replyForDevice(reply) : reply;
 
     // Feature areas keep their routes in their own modules.
-    for (const handle of [automationRoutes, importRoutes, issueRoutes, dashboardRoutes, modelRoutes, keysRoutes, compareRoutes, actionsRoutes, commandsRoutes, checkpointRoutes, filesRoutes, terminalRoutes, sessionRoutes, reviewRoutes, remoteRoutes, teamRoutes, sandboxRoutes]) {
+    for (const handle of [automationRoutes, importRoutes, issueRoutes, dashboardRoutes, modelRoutes, keysRoutes, compareRoutes, actionsRoutes, commandsRoutes, checkpointRoutes, filesRoutes, terminalRoutes, sessionRoutes, draftRoutes, reviewRoutes, remoteRoutes, teamRoutes, sandboxRoutes]) {
       const answer = await handle({ route, method, parts, id, sub, body, url, store, hub, providers, scheduler, remote, device, request, response, teams });
       if (answer?.stream) return;   // the route wrote the reply itself
       if (answer?.bytes) {   // a file download

@@ -28,6 +28,7 @@ export function NewSession() {
   const [actioning, setActioning] = useState(false);
   const [busy, setBusy] = useState(false);
   const [fill, setFill] = useState(null);
+  const [issue, setIssue] = useState(null);   // the issue picked under "From an issue": the session remembers where it came from
   const [importing, setImporting] = useState(false);
   const [team, setTeam] = useState(() => remembered('team') === true);   // a lead agent that starts and directs workers, see views/team.mjs
 
@@ -36,7 +37,7 @@ export function NewSession() {
   const chosen = agents.length ? agents : available.some(p => p.id === settings.defaultProvider) ? [settings.defaultProvider] : available.slice(0, 1).map(p => p.id);
   const several = chosen.length > 1;
   const canIsolate = project?.git !== false;
-  useEffect(() => { if (project) remember('project', project.id); }, [project?.id]);
+  useEffect(() => { if (project) remember('project', project.id); setIssue(null); }, [project?.id]);
   // A worktree starts from the last commit, so say when the project has work that the agent would not see.
   const [dirty, setDirty] = useState(0);
   useEffect(() => {
@@ -61,7 +62,7 @@ export function NewSession() {
     if (!chosen.length) return false;
     setBusy(true);
     const result = await attempt(() => api('POST', 'sessions', {
-      projectId: project.id, mode, isolate: several || (isolate && canIsolate), prompt,
+      projectId: project.id, mode, isolate: several || (isolate && canIsolate), prompt, ...(issue ? { issue } : {}),
       agents: chosen.map(provider => ({ provider, model: several ? '' : model.trim() }))
     }));
     setBusy(false);
@@ -107,7 +108,8 @@ export function NewSession() {
       </div>
       ${!available.length && html`<div class="notice notice-error"><${Icon} name="alert" size=${15} /><span>No agent is ready on this machine. Open <a href="#/agents">Agents</a> to see how to install one, or restart with <code>--demo</code> to try the offline demo agent.</span></div>`}
 
-      ${project && html`<${IssuePicker} project=${project} onPick=${text => setFill({ text, append: true })} />`}
+      ${project && html`<${IssuePicker} project=${project} onPick=${(text, picked) => { setFill({ text, append: true }); setIssue(picked); }} />`}
+      ${issue && html`<p class="hint"><${Icon} name="branch" size=${13} /> The session will remember that it came from ${issue.ref}. <button type="button" class="link-btn" onClick=${() => setIssue(null)}>Forget it</button></p>`}
 
       <${Composer} autofocus fill=${fill} placeholder=${project ? 'Describe the task for ' + (several ? chosen.length + ' agents' : single?.label || 'the agent') + '…' : 'Add a project folder first, then describe the task…'}
         sendLabel=${several ? 'Start ' + chosen.length + ' agents' : 'Start'} disabled=${busy || !available.length} onSend=${start}>

@@ -1,6 +1,8 @@
 import { html, useEffect, useState } from '/vendor/preact-htm.mjs';
 import { api, attempt } from '/store.mjs';
 import { Button, Icon, Modal } from '/ui.mjs';
+import { hasClosing, withClosing } from '/draft-logic.mjs';
+import { DraftButton, IssueLink } from '/views/draft.mjs';
 
 // Writing to GitHub from the pull request panel: create, merge, and the optional follow-up.
 // Each of these happens only when the person clicks; none is offered to a paired device (the panel is not shown there).
@@ -27,8 +29,10 @@ export function CreatePullForm({ session, onDone }) {
     ${form.previous && html`<p class="small">Pull request #${form.previous.number} for this branch is ${form.previous.state}. This creates a new one.</p>`}
     <p class="small muted">This creates a pull request in <strong>${form.repo}</strong> on GitHub (the remote <code>${form.remote}</code>) from <code>${form.branch}</code>. Nothing is merged.</p>
     ${error && html`<div class="notice notice-error" role="alert"><${Icon} name="alert" /><span>${error}</span></div>`}
+    <${DraftButton} session=${session} kind="pull" onDraft=${result => set({ title: result.title, body: session.issue && hasClosing(form.body, session.issue.ref) ? withClosing(result.body, session.issue.ref, true) : result.body })} />
     <label>Title<input class="input" value=${form.title} maxlength="256" onInput=${event => set({ title: event.target.value })} /></label>
     <label>Description<textarea class="input" rows="5" maxlength="60000" value=${form.body} onInput=${event => set({ body: event.target.value })}></textarea></label>
+    <${IssueLink} session=${session} form=${form} set=${set} />
     <label>Base branch<input class="input" value=${form.base} onInput=${event => set({ base: event.target.value })} /></label>
     <label class="check"><input type="checkbox" checked=${!!form.draft} onChange=${event => set({ draft: event.target.checked })} /><span>Create as a draft</span></label>
     <div class="row wrap"><${Button} type="submit" size="sm" kind="primary" busy=${busy} disabled=${!form.title.trim() || !form.base.trim()}>Create pull request<//></div>

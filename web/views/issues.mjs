@@ -26,7 +26,7 @@ export function IssuePicker({ project, onPick }) {
       ${state.error && html`<p class="hint warn"><${Icon} name="alert" size=${13} /> <span>${state.error}${/Settings/.test(state.error) ? html` <a href="#/settings">Open Settings</a>` : ''}</span></p>`}
       ${state.issues && !state.issues.length && !state.error && html`<p class="muted small">No open issues found.</p>`}
       ${state.issues?.length > 0 && html`<ul class="issue-list" aria-label="Issues">${state.issues.map(issue => html`<li key=${issue.ref + issue.title}>
-        <button type="button" class="issue-row" onClick=${() => { onPick(issue.prompt); setOpen(false); }} title="Add this issue to the prompt box, below what is there">
+        <button type="button" class="issue-row" onClick=${() => { onPick(issue.prompt, { source, ref: issue.ref, title: issue.title, url: issue.url }); setOpen(false); }} title="Add this issue to the prompt box, below what is there">
           <span class="issue-ref mono">${issue.ref}</span>
           <span class="issue-title">${issue.title}</span>
           <span class="issue-meta muted small">${[issue.author && 'by ' + issue.author, issue.status].filter(Boolean).join(' · ')}</span>

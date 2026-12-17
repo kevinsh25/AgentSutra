@@ -9,6 +9,7 @@ import { FilesButton, FilesPanel } from '/views/files.mjs';
 import { TerminalButton, TerminalPanel } from '/views/terminal.mjs';
 import { CandidateActions, CheckChip, CheckOutput, ParentLine, PickButton } from '/views/candidate.mjs';
 import { setupUnsettled } from '/views/setup.mjs';
+import { IssueChip } from '/views/draft.mjs';
 import { Button, Confirm, Empty, Icon, ModeSelect, ProviderMark, StatusDot, tokens, useProvider } from '/ui.mjs';
 
 export function useSessionItems(id) {
@@ -115,6 +116,7 @@ export function SessionView({ id }) {
           ${project?.sandbox && html`<span class="chip" title=${'Checks, setup, actions, the Commands panel and the built-in agent\'s shell tool run in ' + project.sandbox.image + '. External agents and the terminal do not.'}><${Icon} name="shield" size=${13} /> Sandboxed commands</span>`}
           ${session.groupId && (session.teamId ? !device && html`<a class="chip link" href=${'#/t/' + session.teamId}><${Icon} name="branch" size=${13} /> Team</a>`
             : html`<a class="chip link" href=${'#/g/' + session.groupId}><${Icon} name="columns" size=${13} /> Compare</a>`)}
+          <${IssueChip} session=${session} />
           <${CheckChip} session=${session} onClick=${() => setOutput(true)} />
           <${PickButton} session=${session} />
           <${ParentLine} session=${session} />

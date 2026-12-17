@@ -82,11 +82,23 @@ The server runs `gh pr create --repo github.com/OWNER/REPO --head BRANCH --base 
 - the title or the description contains a key or credential saved in the app (the message names the field);
 - an **open** pull request already exists for the branch, or `gh` is missing or not signed in.
 
+If the session was started from an issue, the form also offers to link back to it; see [Starting a session from an issue](issues.md#linking-the-pull-request-back-to-the-issue).
+
 A pull request that is closed or merged does not count: the panel shows it with **Create a new pull request…**, and the form says "Pull request #N for this branch is closed. This creates a new one."
 
 The form names the repository the pull request will be created in, for example `me/widget` and the remote `fork`. That is the repository of the remote you published to, which for a fork is the fork, not the project it came from. AgentSutra does not create pull requests across repositories, so a pull request from a fork into the original project is opened on GitHub. The merge dialog names the same repository.
 
 On Windows a fake or real `gh.cmd` cannot be given `%`, `!` or line breaks in an argument; a title with those fails with a message saying so. A real `gh.exe` has no such limit.
+
+## Draft the commit message or the pull request text with a model
+
+The **Publish branch** dialog (commit message) and the **Create pull request** form (title and description) have a **Draft** button. It asks one of your model connections (the ones on the **Models** page) to write the text from this session's changes. The answer goes into the fields, which stay editable: nothing is committed, published or created until you press **Publish branch** or **Create pull request** yourself.
+
+- **Your choice of connection.** The first time, you pick which connection to use; it is remembered as a setting (`draftConnection` in `state.json`, an id and never a key) and can be changed in the list next to the button. The button's tooltip names the connection that will be used. With none set up, the button says so and links to the Models page. A connection that is turned off or has no key is not offered.
+- **What is sent.** The list of changed files, the diff cut to about 24,000 characters (at most 4,000 for one file, with a note to the model when anything was cut, and a line in the page saying the draft may miss changes), and the first and the latest few messages you typed in the session, each cut to 1,200 characters. Messages that quote outside material (an issue, a review) are sent only up to the quoted block. Saved keys are removed from all of it first. It never sends keys, the environment, folders outside the worktree, other sessions or the agent's replies. It goes only to the address the connection was saved for, with the key that was saved for that address, and a redirect is not followed.
+- **What comes back is untrusted.** The model reads text an agent wrote, so its answer is treated as a stranger's: escape sequences and hidden or direction-changing characters are removed, anything that looks like a saved key or a token (`sk-`, `ghp_`, `xox…`, and so on) is replaced with `[key hidden]`, the length is capped (a commit message at 72 characters for the first line and about 1,800 in all; a pull request title at 200 and the description at 8,000), and it is put in the fields as text, never as HTML.
+- **It costs money, and only on a click.** One request per press. Its tokens are added to the session's usage, and its cost too when the connection reports one (OpenRouter does; most services do not, and then only tokens are counted). It is not a turn. Nothing drafts on its own: no automation, trigger, team or follow-up uses it, and a paired phone or tablet cannot (the buttons say so, and the routes are closed to devices).
+- **Limits.** A request that takes longer than 90 seconds is stopped. The built-in agent's model formats are used (Messages API and Chat Completions); a service that is not compatible fails with the message it sent. A draft is as good as the model and the diff it saw: read it before you use it.
 
 ## Merge the pull request
 
@@ -130,4 +142,4 @@ Without it, the panel says the agent's commits are waiting to be published.
 
 ## What is written to GitHub
 
-AgentSutra writes to GitHub only when you click **Create pull request** or **Merge pull request**, or when you have turned on **Push the branch after each follow-up** for a session (a push, through Git, under the rules above). It posts no comments, approves nothing and never changes a pull request's settings. Creating, merging and both follow-up settings are closed to paired devices.
+**Draft** sends a request to your model connection, not to GitHub. AgentSutra writes to GitHub only when you click **Create pull request** or **Merge pull request**, or when you have turned on **Push the branch after each follow-up** for a session (a push, through Git, under the rules above). It posts no comments, approves nothing and never changes a pull request's settings. Creating, merging and both follow-up settings are closed to paired devices.

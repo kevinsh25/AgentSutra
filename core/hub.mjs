@@ -15,6 +15,8 @@ import { enabledServers } from './mcp.mjs';
 import { applyPatch, patchName, sha256, snapshotPatch } from './patch.mjs';
 import { createPublish, PUBLISHING } from './publish.mjs';
 import { createPull, quotesOthers } from './pull.mjs';
+import { createDraft } from './draft.mjs';
+import { checkIssue } from './issue-link.mjs';
 import { createPullWrite } from './pull-write.mjs';
 import { liveSecrets, redact, redactDeep } from './secrets.mjs';
 import { createSetups, parseSetup, setupUnsettled } from './setup.mjs';
@@ -622,8 +624,9 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     return target;
   }
 
-  async function createSessions({ projectId, agents, mode, isolate, prompt, title, automationId }) {
+  async function createSessions({ projectId, agents, mode, isolate, prompt, title, automationId, issue }) {
     const target = project(projectId);
+    const linked = checkIssue(issue, { jiraSite: store.state.settings.integrations?.jira?.site });   // the issue the session was started from, if any
     if (!Array.isArray(agents) || !agents.length || agents.length > 8) throw new HttpError(400, 'Choose between one and eight agents.');
     if (!MODES.includes(mode)) throw new HttpError(400, 'Unknown permission mode.');
     if (!isDirectory(target.path)) throw new HttpError(409, 'The project folder is missing.');
@@ -646,7 +649,7 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
       const id = newId('s_');
       const meta = {
         id, projectId, title: label, titled: !!(title || prompt), provider: agent.provider, model: agent.model || '',
-        mode, status: 'idle', cwd: target.path, groupId, automationId, createdAt: now(), updatedAt: now(),
+        mode, status: 'idle', cwd: target.path, groupId, automationId, ...(linked ? { issue: linked } : {}), createdAt: now(), updatedAt: now(),
         usage: { inputTokens: 0, outputTokens: 0, costUsd: 0, turns: 0 }
       };
       if (wantIsolation) {
@@ -941,6 +944,8 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
   };
   // Creating and merging the pull request, and the optional follow-up; see core/pull-write.mjs.
   Object.assign(review, createPullWrite({ store, get, leaving, touch, pull: review.pull, publish: review.publish, send, followMs, note: (session, text) => emitter(session).info(text) }));
+  // Draft a commit message or pull request text with a model connection, on a click; see core/draft.mjs.
+  Object.assign(review, createDraft({ store, get, items: id => load(get(id)), diff: sessionDiff, touch }));
   review.followStart(() => sessions.values());
 
   return {

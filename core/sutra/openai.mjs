@@ -53,7 +53,7 @@ export function openaiBackend({ model, baseUrl, keyVar, getKey, auth = 'bearer',
         try { event = JSON.parse(data); } catch { continue; }
         seen++;
         if (event.error) throw new Error('The model API reported an error: ' + hide(event.error.message || 'unknown'));
-        if (event.usage) { usage.inputTokens = event.usage.prompt_tokens || 0; usage.outputTokens = event.usage.completion_tokens || 0; }
+        if (event.usage) { usage.inputTokens = event.usage.prompt_tokens || 0; usage.outputTokens = event.usage.completion_tokens || 0; if (Number.isFinite(event.usage.cost) && event.usage.cost >= 0) usage.costUsd = event.usage.cost; }
         const choice = event.choices?.[0];
         if (!choice) continue;
         const delta = choice.delta || {};
