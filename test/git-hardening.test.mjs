@@ -96,6 +96,10 @@ async function everyGitAction(r) {
   await ask('POST', 'sessions/' + id + '/publish', {});
   await ask('POST', 'sessions/' + id + '/handoff', { provider: 'demo' });
   await ask('GET', 'sessions/' + id + '/patch');
+  // Updating from the base branch, its conflict actions and the revert: each is refused or runs through core/git.mjs only.
+  await ask('GET', 'sessions/' + id + '/update');
+  for (const step of ['', '/abort', '/ask', '/resolve', '/finish']) await ask('POST', 'sessions/' + id + '/update' + step, {});
+  await ask('POST', 'sessions/' + id + '/revert', {});
   return seen.join('\n');
 }
 

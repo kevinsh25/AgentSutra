@@ -18,6 +18,7 @@ import { createPull, quotesOthers } from './pull.mjs';
 import { createPullWrite } from './pull-write.mjs';
 import { liveSecrets, redact, redactDeep } from './secrets.mjs';
 import { createSetups, parseSetup, setupUnsettled } from './setup.mjs';
+import { createUpdate } from './update.mjs';
 import { createTerminals } from './terminal.mjs';
 import { HttpError, clip, isDirectory, newId, now, record, slug, titleFrom } from './util.mjs';
 
@@ -331,6 +332,7 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
   function leaving(session) {
     if (session.removing || session.gone) throw new HttpError(409, 'This session is being removed.');
     if (session.restoring) throw new HttpError(409, 'Files are being restored in this session. Try again when that is done.');   // nothing may write to the folder meanwhile
+    if (session.updating || session.reverting) throw new HttpError(409, 'An update from the base branch, or a revert, is running for this session. Try again when it is done.');
   }
 
   // While a branch is being published nothing else may touch it: Git is committing and pushing it.
@@ -351,7 +353,7 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     if (tree && !tree.removed && isDirectory(tree.path)) {
       try { digest = sha256((await snapshotPatch(tree.path, tree.base, tree.repo)).bytes); } catch { /* unknown: a brief will then call the result outdated */ }
     }
-    if (session.busy || session.publishing || session.restoring || session.removing || session.gone || session.meta.closed || checks.running(session) || !isDirectory(session.meta.cwd)) return false;
+    if (session.busy || session.publishing || session.restoring || session.updating || session.reverting || session.removing || session.gone || session.meta.closed || checks.running(session) || !isDirectory(session.meta.cwd)) return false;
     checks.start(session, check, { digest });
     return true;
   }
@@ -746,7 +748,7 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     const { meta } = get(id);
     if (meta.worktree?.removed || !isDirectory(meta.cwd)) return { git: false, files: [], additions: 0, deletions: 0, removed: true };
     const result = await git.diff(meta.worktree ? meta.worktree.path : meta.cwd, meta.worktree?.base || meta.baseHead);
-    return { ...result, worktree: meta.worktree ? { branch: meta.worktree.branch, baseBranch: meta.worktree.baseBranch, merged: !!meta.worktree.merged } : null };
+    return { ...result, worktree: meta.worktree ? { branch: meta.worktree.branch, baseBranch: meta.worktree.baseBranch, merged: !!meta.worktree.merged, update: await update.summary(get(id)) } : null };
   }
 
   async function gitAction(id, { action, message }) {
@@ -759,6 +761,7 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     if (action !== 'discard' && checks.running(session)) throw new HttpError(409, 'Wait for the check to finish, or stop it first.');
     if (action !== 'discard' && commands.running(session)) throw new HttpError(409, COMMAND_WAIT);
     if (action !== 'discard' && actions.writing(session)) throw new HttpError(409, ACTION_WAIT);
+    if (action !== 'discard') update.unfinished(session);   // a merge from the base branch has stopped on conflicts
     const tree = meta.worktree;
     const note = typeof message === 'string' && message.trim() ? message.trim().slice(0, 2000) : meta.title;
     if (tree?.removed) throw new HttpError(409, 'This session is closed because its worktree was removed.');
@@ -776,12 +779,18 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
           throw new HttpError(409, 'The project is on ' + current + ' now. Switch it back to ' + tree.baseBranch + ' to merge this session, or merge ' + tree.branch + ' by hand.');
         }
         await git.commitAll(tree.path, note);
-        const result = await git.mergeBranch(tree.repo, tree.branch);
-        // Remember where the branch stood, so work done after the merge can be told apart from what was merged.
-        const mergedAt = (await git.repoInfo(tree.path)).head || undefined;
-        touch(session, { worktree: { ...tree, merged: true, mergedAt } });
-        emitter(session).info('Merged ' + tree.branch + ' into ' + (tree.baseBranch || 'the project') + '.');
-        return result;
+        const release = update.lockRepo(tree.repo);   // a revert, or another session's merge, is not running in the project at the same time
+        try {
+          const headBefore = (await git.repoInfo(tree.repo)).head;
+          const result = await git.mergeBranch(tree.repo, tree.branch);
+          // Remember where the branch stood, so work done after the merge can be told apart from what was merged.
+          const mergedAt = (await git.repoInfo(tree.path)).head || undefined;
+          // "Revert this merge" needs the merge commit; "Already up to date" makes none, and the head is then somebody else's.
+          const mergeCommit = await update.mergeCommitOf(tree.repo, headBefore, result.head, mergedAt);
+          touch(session, { worktree: { ...tree, merged: true, mergedAt, ...(mergeCommit ? { mergeCommit, mergedTip: mergedAt, reverted: undefined } : {}) } });
+          emitter(session).info('Merged ' + tree.branch + ' into ' + (tree.baseBranch || 'the project') + '.');
+          return result;
+        } finally { release(); }
       }
       if (action === 'discard') {
         session.removing = true;
@@ -827,6 +836,7 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
   async function patchOf(id) {
     const session = get(id);
     const tree = changesOf(session);
+    update.unfinished(session);   // the files hold conflict markers
     const patch = await snapshotPatch(tree.path, tree.base, tree.repo);
     return { session, tree, ...patch, name: patchName(session.meta) };
   }
@@ -855,6 +865,7 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     const meta = source.meta;
     publishing(source);
     resting(source);
+    update.unfinished(source);
     if (commands.running(source)) throw new HttpError(409, COMMAND_WAIT);   // the snapshot of the worktree would take half-written files
     if (actions.writing(source)) throw new HttpError(409, ACTION_WAIT);
     const tree = changesOf(source);
@@ -935,17 +946,33 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
   };
   const publish = review.publish;   // publish.mjs only knows about checks
   review.publish = async (id, body) => {
+    update.unfinished(get(id));
     if (commands.running(get(id))) throw new HttpError(409, COMMAND_WAIT);
     if (actions.writing(get(id))) throw new HttpError(409, ACTION_WAIT);
     return publish(id, body);
   };
   // Creating and merging the pull request, and the optional follow-up; see core/pull-write.mjs.
   Object.assign(review, createPullWrite({ store, get, leaving, touch, pull: review.pull, publish: review.publish, send, followMs, note: (session, text) => emitter(session).info(text) }));
+  for (const name of ['pullCreate', 'pullMerge']) { const inner = review[name]; review[name] = (id, body) => { update.unfinished(get(id)); return inner(id, body); }; }
   review.followStart(() => sessions.values());
+  // Updating the session's branch from the base branch, resolving conflicts, and undoing a merge; see core/update.mjs.
+  // It writes to the session's folder, so it is refused whenever a commit or a merge would be.
+  const update = createUpdate({
+    store, get, leaving, touch, checkpoints, send: (id, text) => send(id, text), note: (session, text) => emitter(session).info(text),
+    rest(session) {
+      leaving(session);
+      publishing(session);
+      resting(session);
+      if (checks.running(session)) throw new HttpError(409, 'Wait for the check to finish, or stop it first.');
+      if (commands.running(session)) throw new HttpError(409, COMMAND_WAIT);
+      if (actions.writing(session)) throw new HttpError(409, ACTION_WAIT);
+    }
+  });
 
   return {
     sandbox,
     commandRunning: id => { const found = sessions.get(id); return !!found && commands.running(found); },
+    update: { status: update.status, start: update.start, abort: update.abort, ask: update.ask, resolve: update.resolve, finish: update.finish, revert: update.revert, lockRepo: update.lockRepo },
     checkpoints: { overview: checkpoints.overview, diff: checkpoints.diff, restore: checkpoints.restore },
     review, terminals, files, commands: { start: (id, line) => { if (get(id).publishing) throw new HttpError(409, 'This session\'s branch is being published. Wait for it to finish.'); return commands.start(id, line); }, state: commands.state, stop: id => commands.stop(get(id)).then(() => commands.state(id)) },
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },

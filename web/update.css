@@ -1,0 +1,10 @@
+/* Updating a session's branch from its base, conflicts, and reverting a merge. Colours come from the tokens in styles.css. */
+.update-panel { display: grid; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); min-width: 0; }
+.update-panel:empty { display: none; }
+.update-panel > * { min-width: 0; }
+.update-panel p { margin: 0; }
+.update-behind, .update-revert { align-items: center; gap: 8px; }
+.update-conflict { display: grid; gap: 8px; padding: 8px 10px; border: 1px solid var(--line-strong); border-left: 3px solid var(--warn, var(--accent)); border-radius: 6px; background: var(--panel); }
+.update-files { margin: 0; padding-left: 18px; max-height: 140px; overflow: auto; overflow-wrap: anywhere; }
+.update-manual ul, .update-others ul { margin: 0; padding-left: 18px; }
+.update-manual li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; overflow-wrap: anywhere; }
