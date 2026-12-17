@@ -3,9 +3,9 @@
 // each refuses a device by itself as well.
 import { HttpError } from '../util.mjs';
 
-const ACTIONS = new Set(['abort', 'ask', 'finish']);
+const ACTIONS = new Set(['abort', 'ask', 'finish', 'resolve']);
 
-export async function updateRoutes({ route, id, sub, hub, device }) {
+export async function updateRoutes({ route, id, sub, body, hub, device }) {
   const closed = () => { if (device) throw new HttpError(403, 'Updating a branch and undoing a merge are done at the computer, not from a paired device.'); };
   switch (route) {
     case 'GET sessions/:id/update': closed(); return { body: await hub.update.status(id) };
@@ -13,6 +13,8 @@ export async function updateRoutes({ route, id, sub, hub, device }) {
     case 'POST sessions/:id/update/:id':
       closed();
       if (!ACTIONS.has(sub)) throw new HttpError(404, 'Unknown update action.');
+      if (sub === 'resolve') return { body: await hub.update.resolve(id, body.file) };
+      if (sub === 'finish') return { body: await hub.update.finish(id, { includeOthers: body.includeOthers === true }) };
       return { body: await hub.update[sub](id) };
     case 'POST sessions/:id/revert': closed(); return { body: await hub.update.revert(id) };
     default: return undefined;

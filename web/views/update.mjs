@@ -31,9 +31,9 @@ export function UpdatePanel({ session, data, onChange }) {
   }
   if (!status) return null;
 
-  const run = async (name, path, success) => {
+  const run = async (name, path, success, body = {}) => {
     setBusy(name);
-    const result = await attempt(() => api('POST', 'sessions/' + session.id + path, {}), success);
+    const result = await attempt(() => api('POST', 'sessions/' + session.id + path, body), success);
     setBusy('');
     if (result && result !== true) setStatus(result); else await load();
     // The files changed: the Changes panel and the counts under each message read them again, as after a turn.
@@ -47,14 +47,21 @@ export function UpdatePanel({ session, data, onChange }) {
   return html`<div class="update-panel">
     ${status.state === 'conflicted' ? html`<div class="update-conflict" role="alert">
         <p class="small"><strong>Updating from ${base} stopped on conflicts.</strong> The files below are left as Git wrote them, with conflict markers.</p>
-        <ul class="update-files small">${names(status.files)}${status.moreFiles > 0 && html`<li>and ${status.moreFiles} more</li>`}</ul>
-        <p class="muted small">A file leaves this list when its markers are gone and it is marked resolved with <code>git add</code>.</p>
+        <ul class="update-files small">${status.files.length === 0 ? html`<li>No file is left to resolve.</li>` : names(status.files.filter(name => !status.manual.some(entry => entry.name === name)))}${status.moreFiles > 0 && html`<li>and ${status.moreFiles} more</li>`}</ul>
+        <p class="muted small">A file leaves this list when its conflict markers are gone. AgentSutra stages it when you finish.</p>
+        ${status.manual.length > 0 && html`<div class="update-manual"><p class="small">These conflicts have no markers, so you decide:</p>
+          <ul class="small">${status.manual.map(entry => html`<li key=${entry.file}><span class="mono">${entry.name}</span>
+            <span class="muted"> ${entry.will === 'deletion' ? 'is deleted now, and its deletion will be committed' : 'will be committed as it is now'}</span>
+            <${Button} size="sm" busy=${busy === 'resolve:' + entry.file} disabled=${working} onClick=${() => run('resolve:' + entry.file, '/update/resolve', '', { file: entry.file })}>Mark resolved<//></li>`)}</ul></div>`}
+        ${status.othersCount > 0 && html`<div class="update-others"><p class="small">${status.othersCount === 1 ? '1 other tracked file was' : status.othersCount + ' other tracked files were'} changed while the update was open. They are not part of the merge unless you include them:</p>
+          <ul class="update-files small">${names(status.others)}${status.othersCount > status.others.length && html`<li>and ${status.othersCount - status.others.length} more</li>`}</ul></div>`}
         ${status.markers.length > 0 && html`<p class="muted small">Conflict markers are still in ${plural(status.markers.length, 'file')}.</p>`}
         
         ${working && html`<p class="muted small">${WAIT}</p>`}
         <div class="row wrap">
-          ${status.ready && html`<${Button} size="sm" kind="primary" icon="check" busy=${busy === 'finish'} disabled=${working} onClick=${() => run('finish', '/update/finish', 'Update finished.')}>Finish update<//>`}
-          <${Button} size="sm" kind="primary" icon="send" busy=${busy === 'ask'} disabled=${working || status.ready} title=${working ? WAIT : ''} onClick=${() => run('ask', '/update/ask')}>Ask the agent to resolve<//>
+          ${status.ready && !status.othersCount && html`<${Button} size="sm" kind="primary" icon="check" busy=${busy === 'finish'} disabled=${working} onClick=${() => run('finish', '/update/finish', 'Update finished.')}>Finish update<//>`}
+          ${status.ready && status.othersCount > 0 && html`<${Button} size="sm" kind="primary" icon="check" busy=${busy === 'finish'} disabled=${working} onClick=${() => run('finish', '/update/finish', 'Update finished.', { includeOthers: true })}>Include these ${status.othersCount} other changed ${status.othersCount === 1 ? 'file' : 'files'}<//>`}
+          <${Button} size="sm" kind="primary" icon="send" busy=${busy === 'ask'} disabled=${working || status.markers.length === 0} title=${working ? WAIT : status.markers.length === 0 ? 'No file has conflict markers left' : ''} onClick=${() => run('ask', '/update/ask')}>Ask the agent to resolve<//>
           <${Button} size="sm" kind="ghost-danger" busy=${busy === 'abort'} disabled=${working} title=${working ? WAIT : 'Go back to how the branch was before the update'} onClick=${() => run('abort', '/update/abort', 'Update aborted.')}>Abort update<//>
         </div></div>`
       : status.behind > 0 && html`<div class="update-behind row wrap">
