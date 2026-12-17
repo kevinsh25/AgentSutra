@@ -612,7 +612,7 @@ test('a session of a project does not get a port that another of its sessions ha
   const queue = [41300, 41300, 41301];
   const touch = (session, patch) => Object.assign(session.meta, patch);
   const actions = createActions({ store: env.app.store, touch, sandbox: null, env: extra => ({ ...process.env, ...extra }), pickPort: async () => queue.shift() ?? 41300 });
-  t.after(() => actions.stopAll());
+  cleanup(t, () => actions.stopAll()); // before the folder goes: the programs run in it
   const make = id => ({ gone: false, meta: { id, projectId: project.id, cwd: dir } });
   const first = make('s_ports_a');
   assert.equal((await actions.start(first, 'dev')).action.port, 41300);
