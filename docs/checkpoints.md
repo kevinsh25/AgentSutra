@@ -76,3 +76,10 @@ The restore writes files itself. Each file is written to a new temporary name be
 - None of the three is in `DEVICE_ROUTES`, so a paired device is refused with 403.
 - `POST .../restore` returns `{ ok, partial, written, removed, failed: [{ path, reason }], failedCount, undo }`; the transcript notice carries `partial`, the first 50 of `failed`, and `failedCount` when there are more.
 - The limits can be set when starting the server in code (`checkpointLimits: { ms, files, bytes, restoreMs, keep }`); tests use this, and `pause`, a function a restore waits for before it writes.
+
+## Fork from a message
+
+A checkpoint can also start a new session: **Fork from here**, beside **Restore files to before this message**, makes a new session in a new worktree whose files are that checkpoint, with the conversation above the message as read-only history and the message in the message box. Nothing is restored in the session you forked from, and it is not changed. See "Fork a conversation from a message, and continue with another agent" in [sessions.md](sessions.md) for what the new agent is told, the limits, and how setup and permissions behave.
+
+The files are written with the same code as a restore, into a fresh worktree at the session's starting commit, so a file Git ignores is not in the fork, and a folder that is another Git repository is not either. If any file cannot be written, nothing is made. A message whose checkpoint is not kept (the oldest, beyond 50) cannot be forked. A paired device cannot fork.
+

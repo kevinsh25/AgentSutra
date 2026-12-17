@@ -10,6 +10,7 @@ import { TerminalButton, TerminalPanel } from '/views/terminal.mjs';
 import { CandidateActions, CheckChip, CheckOutput, ParentLine, PickButton } from '/views/candidate.mjs';
 import { setupUnsettled } from '/views/setup.mjs';
 import { IssueChip } from '/views/draft.mjs';
+import { ContinueDialog, ForkLine, useForkDraft } from '/views/fork.mjs';
 import { Button, Confirm, Empty, Icon, ModeSelect, ProviderMark, StatusDot, tokens, useProvider } from '/ui.mjs';
 
 export function useSessionItems(id) {
@@ -38,6 +39,7 @@ export const setSessionMode = (id, mode) => attempt(() => api('PATCH', 'sessions
 export function SessionMenu({ session }) {
   const [open, setOpen] = useState(false);
   const [dialog, setDialog] = useState(null);
+  const device = useStore(s => s.remote?.device);
   const ref = useRef();
   useEffect(() => {
     if (!open) return;
@@ -57,8 +59,10 @@ export function SessionMenu({ session }) {
       <button role="menuitem" onClick=${() => attempt(() => api('PATCH', 'sessions/' + session.id, { archived: !session.archived }))}>
         <${Icon} name="archive" size=${14} /> ${session.archived ? 'Unarchive' : 'Archive'}</button>
       <button role="menuitem" onClick=${() => exportSession(session.id)}><${Icon} name="download" size=${14} /> Export as Markdown</button>
+      ${!device && !session.closed && !session.teamRole && !session.groupId && html`<button role="menuitem" onClick=${() => setDialog('continue')}><${Icon} name="bot" size=${14} /> Continue with…</button>`}
       <button role="menuitem" class="danger" onClick=${() => setDialog('delete')}><${Icon} name="trash" size=${14} /> Delete…</button>
     </div>`}
+    ${dialog === 'continue' && html`<${ContinueDialog} session=${session} onClose=${() => setDialog(null)} />`}
     ${dialog === 'delete' && html`<${Confirm} title="Delete this session?" danger action="Delete session"
       body=${'The transcript is deleted.' + (tree ? ' Its worktree and the branch ' + tree.branch + ' are removed too' + (tree.merged ? '.' : ', including any work that was not merged.') : ' Files the agent changed in your project stay as they are.') + ' This cannot be undone.'}
       onConfirm=${async () => { const ok = await attempt(() => api('DELETE', 'sessions/' + session.id)); if (ok) go('new'); }}
@@ -76,6 +80,7 @@ export function SessionView({ id }) {
   const [files, setFiles] = useState(false);
   const [terminal, setTerminal] = useState(false);
   const project = useStore(state => state.projects.find(entry => entry.id === session?.projectId));
+  const draft = useForkDraft(session, items);   // a fork's message waits in the box until the person sends something
   const [changes, setChanges] = useState(() => localStorage.getItem('sutra.changes') !== '0');
   useEffect(() => { try { localStorage.setItem('sutra.changes', changes ? '1' : '0'); } catch { /* private mode */ } }, [changes]);
   useEffect(() => {
@@ -120,6 +125,7 @@ export function SessionView({ id }) {
           <${CheckChip} session=${session} onClick=${() => setOutput(true)} />
           <${PickButton} session=${session} />
           <${ParentLine} session=${session} />
+          <${ForkLine} session=${session} />
         </div>
       </header>
       <${ActionsStrip} session=${session} />
@@ -129,7 +135,7 @@ export function SessionView({ id }) {
       ${commands && html`<${CommandsPanel} session=${session} onClose=${() => setCommands(false)} />`}
       <div class="composer-dock">
         ${session.closed ? html`<div class="notice notice-info">This session is closed because its worktree was removed. The transcript is kept for reference.</div>`
-          : html`<${Composer} autofocus busy=${working} placeholder=${working && setupUnsettled(session) ? 'Add a message; it is sent once setup is done…' : working ? 'Add a follow-up; it is sent when the agent finishes. Ctrl or Cmd+Enter sends it now…' : 'Reply to ' + provider.label + '…'}
+          : html`<${Composer} autofocus fill=${draft} busy=${working} placeholder=${working && setupUnsettled(session) ? 'Add a message; it is sent once setup is done…' : working ? 'Add a follow-up; it is sent when the agent finishes. Ctrl or Cmd+Enter sends it now…' : 'Reply to ' + provider.label + '…'}
               attach=${provider.kind === 'sutra' ? { sessionId: id } : { unsupported: provider.label }}
               onSend=${(text, attachments) => sendMessage(id, text, attachments)} onSendNow=${device ? undefined : (text, attachments) => sendNow(id, text, attachments)}
               sendNowLabel=${steerOf(provider) === 'inject' ? 'Send now' : 'Stop and send'} onStop=${() => interruptSession(id)}>

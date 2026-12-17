@@ -11,6 +11,16 @@ export const startOfDay = ts => { const d = new Date(ts); d.setHours(0, 0, 0, 0)
 export const daysAgo = (ts, n) => { const d = new Date(ts); d.setDate(d.getDate() - n); d.setHours(0, 0, 0, 0); return d.getTime(); };
 export const startOfMonth = ts => { const d = new Date(ts); d.setDate(1); d.setHours(0, 0, 0, 0); return d.getTime(); };
 
+// What each agent has spent in a session: the agents that were replaced (kept in meta.agents when the agent was changed), then the
+// one that works now (the total less what they spent). A session that never changed agent is one entry.
+export function usageByAgent(meta) {
+  const sum = { inputTokens: 0, outputTokens: 0, costUsd: 0, turns: 0 };
+  const list = (Array.isArray(meta.agents) ? meta.agents : []).map(entry => { for (const key of Object.keys(sum)) sum[key] += count(entry.usage?.[key]); return entry; });
+  const total = meta.usage || sum;
+  const current = Object.fromEntries(Object.keys(sum).map(key => [key, Math.max(0, +(count(total[key]) - sum[key]).toFixed(6))]));
+  return [...list.map(entry => ({ provider: entry.provider, model: entry.model, usage: entry.usage })), { provider: meta.provider, model: meta.activeModel || meta.model, usage: current, current: true }];
+}
+
 const empty = () => ({ sessions: 0, inputTokens: 0, outputTokens: 0, costUsd: 0, noCost: 0 });
 function add(total, meta) {
   total.sessions++;
@@ -38,7 +48,7 @@ export function usageSummary(metas, { days = 30, now = Date.now(), projectName =
     const bucket = perDay.get(dayKey(meta.createdAt));
     if (!bucket) continue;
     add(bucket, meta);
-    add(agents[meta.provider || 'unknown'] ||= empty(), meta);
+    for (const slice of usageByAgent(meta)) add(agents[slice.provider || 'unknown'] ||= empty(), { usage: slice.usage });   // each agent gets what it spent, not the whole session
     add(projects[meta.projectId || 'unknown'] ||= empty(), meta);
     add(total, meta);
   }

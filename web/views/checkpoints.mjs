@@ -4,6 +4,7 @@ import { html, useEffect, useState } from '/vendor/preact-htm.mjs';
 import { FileDiff } from '/diff.mjs';
 import { api, attempt, getState, set, useStore } from '/store.mjs';
 import { Button, Confirm } from '/ui.mjs';
+import { ForkButton } from '/views/fork.mjs';
 
 // One overview per session, shared by every message under it, fetched again when a turn ends or files were restored.
 const cache = new Map();   // sessionId -> { key, promise }
@@ -61,6 +62,7 @@ export function TurnActions({ item, sessionId }) {
     <div class="turn-line">
       ${row?.available && row.files !== null && html`<button class="link-btn small" aria-expanded=${open} onClick=${() => setOpen(!open)}>${row.files === 0 ? 'No files changed in this turn' : plural(row.files, 'file') + ' changed in this turn'}</button>`}
       ${!device && row?.available && html`<button class="link-btn small" disabled=${!idle} title=${idle ? '' : 'Wait for the agent to finish first'} onClick=${() => setAsking(true)}>Restore files to before this message</button>`}
+      ${!device && row?.available && html`<${ForkButton} item=${item} sessionId=${sessionId} />`}
       ${row && !row.available && html`<span class="muted small">Older than the newest 50 checkpoints</span>`}
     </div>
     ${open && row.files > 0 && html`<${TurnDiff} sessionId=${sessionId} id=${item.checkpoint} />`}
