@@ -252,8 +252,12 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
   }
 
   // ---- turns --------------------------------------------------------------
+  // An agent that was closed (the session moved to another agent or model) can still say something while it goes away. What it says
+  // reaches neither the transcript nor the session: not a resume id, not a model, not what it cost.
+  const guarded = (live, emit) => Object.fromEntries(Object.entries(emit).map(([name, fn]) => [name, (...args) => live() ? fn(...args) : undefined]));
   function context(session) {
     const meta = session.meta;
+    const generation = session.generation || 0, live = () => generation === (session.generation || 0);
     const mcpServers = store.state.settings.shareMcp ? enabledServers(store.manifestPath) : new Map();
     const team = teamServer(meta);
     if (team) mcpServers.set(team.name, team);
@@ -267,8 +271,8 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
       home: store.root,
       sandbox: () => { const config = sandbox.configFor(meta); return config ? { image: config.image, launch: command => sandbox.launch(meta, { shell: command }) } : null; },
       mcpServers,
-      emit: emitter(session),
-      requestPermission: (request, tag) => requestPermission(session, request, tag),
+      emit: guarded(live, emitter(session)),
+      requestPermission: (request, tag) => live() ? requestPermission(session, request, tag) : Promise.resolve({ allow: false, cancelled: true }),
       cancelPermission(toolId, tag) {
         for (const [id, pending] of session.permissions) {
           if (tag !== undefined ? pending.tag === tag : pending.item.toolId === toolId) settlePermission(session, id, { decision: 'deny', cancelled: true });
@@ -282,7 +286,7 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     session.stopping = false;
     touch(session, { status: 'running', note: undefined, lastError: undefined, stopped: undefined });
     if (userItemId) place(session, userItemId, {});   // a message that waited is shown where it was sent, not where it was typed
-    let failed = null;
+    let failed = null, carry = null;
     try {
       await checks.stop(session);   // the agent is about to change the files the check is reading
       leaving(session);
@@ -298,8 +302,9 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
       const marks = await checkpoints.before(session, itemId);
       if (marks && itemId) upsert(session, { id: itemId, ...marks });
       const lead = checkpoints.takeNote(session, text);   // after a restore, the first message says so
-      const carried = fork.takeCarry(session, text);      // after a fork or a change of agent, the earlier conversation, quoted
-      await session.driver.send([lead, carried, text].filter(Boolean).join('\n\n'), files);
+      carry = fork.prepareCarry(session, text);   // after a fork or a change of agent, the earlier conversation, quoted; used up only once the agent has taken the message
+      await session.driver.send([lead, carry?.text, text].filter(Boolean).join('\n\n'), files);
+      if (!session.stopping) carry?.commit(itemId);
     } catch (error) {
       if (!session.stopping) failed = error;
     }
@@ -503,7 +508,9 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     const itemId = newId('u_');
     const extra = files.length ? { attachments: files } : {};
     if (!session.meta.titled) touch(session, { title: titleFrom(text || files[0].name), titled: true });
-    typed = typed && !quotesOthers(text);   // text that quotes other people is never the person's own words, whatever the caller says
+    // Text that quotes other people is never the person's own words, whatever the caller says. Nor is a message that will go out with
+    // the earlier conversation quoted in front of it (session.meta.carry, see core/fork.mjs): it cannot be sent now.
+    typed = typed && !quotesOthers(text) && !session.meta.carry;
     const hold = !session.busy && setupUnsettled(session.meta);   // an earlier setup still needs the person's answer
     if (session.busy || hold) {
       upsert(session, { id: itemId, type: 'user', text, queued: true, ...(typed ? { typed: true } : {}), ...(hold || session.preparing ? { heldFor: 'setup' } : {}), ...extra });
@@ -581,6 +588,7 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
   function closeDriver(session) {
     const driver = session.driver;
     session.driver = null;
+    session.generation = (session.generation || 0) + 1;
     let closing;
     try { closing = driver?.close(); } catch { /* nothing left to close */ }
     return Promise.race([Promise.resolve(closing).catch(() => {}), new Promise(done => { setTimeout(done, 4000).unref?.(); })]);

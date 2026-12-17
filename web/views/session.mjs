@@ -58,7 +58,7 @@ export function SessionMenu({ session }) {
       <button role="menuitem" onClick=${() => attempt(() => api('PATCH', 'sessions/' + session.id, { archived: !session.archived }))}>
         <${Icon} name="archive" size=${14} /> ${session.archived ? 'Unarchive' : 'Archive'}</button>
       <button role="menuitem" onClick=${() => exportSession(session.id)}><${Icon} name="download" size=${14} /> Export as Markdown</button>
-      ${!device && !session.closed && !session.teamRole && html`<button role="menuitem" onClick=${() => setDialog('continue')}><${Icon} name="bot" size=${14} /> Continue with…</button>`}
+      ${!device && !session.closed && !session.teamRole && !session.groupId && html`<button role="menuitem" onClick=${() => setDialog('continue')}><${Icon} name="bot" size=${14} /> Continue with…</button>`}
       <button role="menuitem" class="danger" onClick=${() => setDialog('delete')}><${Icon} name="trash" size=${14} /> Delete…</button>
     </div>`}
     ${dialog === 'continue' && html`<${ContinueDialog} session=${session} onClose=${() => setDialog(null)} />`}
