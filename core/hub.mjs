@@ -513,7 +513,6 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     const extra = files.length ? { attachments: files } : {};
     if (!session.meta.titled) touch(session, { title: titleFrom(text || files[0].name), titled: true });
     own = own && !quotesOthers(text);
-    typed = typed && !quotesOthers(text);   // text that quotes other people is never the person's own words, whatever the caller says
     // Text that quotes other people is never the person's own words, whatever the caller says. Nor is a message that will go out with
     // the earlier conversation quoted in front of it (session.meta.carry, see core/fork.mjs): it cannot be sent now.
     typed = typed && !quotesOthers(text) && !session.meta.carry;
