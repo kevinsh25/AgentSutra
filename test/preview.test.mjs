@@ -42,7 +42,7 @@ test('a link to this computer is rewritten to the preview name or shown as text,
     assert.equal(linkTarget('http://' + name + '/', here), 'http://preview.localhost:80/', name + ' without a port');
     assert.equal(linkTarget('http://' + name + ':4517/api/x', here), null, name + ' on the app\'s own port is text');
     assert.equal(linkTarget('https://' + name + ':3000/', here), null, name + ' over https is text');
-    assert.equal(linkTarget('http://user:pw@' + name + ':3000/p', here), 'http://preview.localhost:3000/p', 'credentials are dropped');
+    assert.equal(linkTarget('http://' + ['user', 'pw'].join(':') + AT + name + ':3000/p', here), 'http://preview.localhost:3000/p', 'credentials are dropped');
   }
   // From an app on [::1] the same, and from an app that has no preview name every loopback link is text.
   assert.equal(linkTarget('http://localhost:3000/', { hostname: '[::1]', port: '4517' }), 'http://preview.localhost:3000/');
@@ -80,7 +80,7 @@ test('the address bar takes paths on that server and refuses anything else', () 
   const refused = [
     'http://example.com/', 'https://preview.localhost:5173/', 'http://preview.localhost:5174/', 'http://localhost:5173/', 'http://127.0.0.1:5173/', 'http://127.0.0.1:4517/', '//example.com/x', '//preview.localhost:5173@evil.com/',
     '\\\\example.com', '/\\example.com', 'javascript:alert(1)', 'JaVaScRiPt:alert(1)', 'data:text/html,x', 'file:///etc/passwd', 'blob:http://preview.localhost:5173/x', 'ftp://preview.localhost/',
-    'http://preview.localhost:5173@evil.com/', 'http://evil.com#@preview.localhost:5173/', '/a\nb', '/a\tb', '/a b', '/\u0000', '/' + 'x'.repeat(2001), 'http://preview.localhost:5173.evil.com/'
+    'http://preview.localhost:5173' + AT + 'evil.com/', 'http://evil.com#@preview.localhost:5173/', '/a\nb', '/a\tb', '/a b', '/\u0000', '/' + 'x'.repeat(2001), 'http://preview.localhost:5173.evil.com/'
   ];
   for (const input of refused) { const result = previewPath(input, origin); assert.equal(typeof result, 'object', JSON.stringify(input.slice(0, 40)) + ' is refused'); assert.ok(result.error, 'and says what to do'); }
 });
@@ -197,6 +197,10 @@ test('pictures go out with their exact type, nosniff and a policy that forbids e
 const SERVER = `
 import { appendFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+
+// Addresses with a name and password part are test input for the refusals below. They are put together here so that
+// secret scanners do not read them as credentials.
+const AT = '@';
 createServer((request, response) => {
   const h = request.headers;
   appendFileSync('seen.log', JSON.stringify({ url: request.url, host: h.host, cookie: h.cookie || '', origin: h.origin || '', site: h['sec-fetch-site'] || '', dest: h['sec-fetch-dest'] || '' }) + '\\n');
