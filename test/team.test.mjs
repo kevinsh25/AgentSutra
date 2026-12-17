@@ -598,11 +598,13 @@ test('limits on what the lead can make workers do: messages, spending, and the e
   assert.equal(kit.app.teams.hasKey(three.team.id), false);
 
   // The person closing the lead ends it too, without stopping the workers.
-  const four = await kit.begin([], {}, { hold: false });
-  await kit.until(four.team.leadId, idle);
-  await kit.call('POST', 'sessions/' + four.team.leadId + '/git', { action: 'discard' });
-  await until(async () => (await kit.team(four.team.id)).status === 'finished', 'the team to end when its lead is closed');
-  assert.match((await kit.team(four.team.id)).note, /lead's session was closed/);
+  // In an app with a long settle time, so that a slow machine cannot end the team by the rule above before the lead is closed.
+  const calm = await teamKit(t, { teamOptions: { settleMs: 60000 } });
+  const four = await calm.begin([], {}, { hold: false });
+  await calm.until(four.team.leadId, idle);
+  await calm.call('POST', 'sessions/' + four.team.leadId + '/git', { action: 'discard' });
+  await until(async () => (await calm.team(four.team.id)).status === 'finished', 'the team to end when its lead is closed');
+  assert.match((await calm.team(four.team.id)).note, /lead's session was closed/);
 });
 
 test('guards on the team routes: each one refuses a request that is otherwise valid', async t => {
@@ -794,7 +796,7 @@ test('a worker cannot make the app run what it wrote by replacing its folder\'s 
   assert.ok((await snapshotPatch(tree.path, tree.base, tree.repo)).bytes.length > 0);
   // A .git file that points at a repository the worker wrote inside its own folder, with a program to run as the file
   // watcher and as a content filter.
-  const { mkdirSync } = await import('node:fs');
+  const { mkdirSync, rmSync } = await import('node:fs');
   const evil = join(tree.path, 'evil');
   mkdirSync(join(evil, 'objects', 'info'), { recursive: true });
   mkdirSync(join(evil, 'refs'), { recursive: true });
@@ -802,6 +804,7 @@ test('a worker cannot make the app run what it wrote by replacing its folder\'s 
   writeFileSync(join(evil, 'objects', 'info', 'alternates'), join(tree.repo, '.git', 'objects') + '\n');
   writeFileSync(join(evil, 'config'), '[core]\n\trepositoryformatversion = 0\n\tfsmonitor = ' + hook.replace(/\\/g, '/') + '\n[filter "x"]\n\tclean = ' + hook.replace(/\\/g, '/') + '\n');
   writeFileSync(join(tree.path, '.gitattributes'), '*.md filter=x\n');
+  rmSync(join(tree.path, '.git'));   // removed first: Git hides this file on Windows, and a hidden file cannot be written over there
   writeFileSync(join(tree.path, '.git'), 'gitdir: ./evil\n');
   await assert.rejects(snapshotPatch(tree.path, tree.base, tree.repo), /does not point to the project's repository/);
   assert.equal(existsSync(marker), false, 'the hostile configuration was run');
@@ -812,7 +815,7 @@ test('a worker cannot make the app run what it wrote by replacing its folder\'s 
   assert.equal((await send(kit.app.port, '/api/sessions/' + worker.id + '/handoff', { headers: { cookie: kit.cookie }, body: { provider: 'demo' } })).status, 409);
   assert.equal(existsSync(marker), false);
   // A .git folder of its own, or a link, is refused too.
-  const { rmSync, symlinkSync } = await import('node:fs');
+  const { symlinkSync } = await import('node:fs');
   rmSync(join(tree.path, '.git'));
   mkdirSync(join(tree.path, '.git'));
   await assert.rejects(snapshotPatch(tree.path, tree.base, tree.repo), /does not point/);
