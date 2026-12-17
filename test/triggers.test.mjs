@@ -552,6 +552,31 @@ test('a body past the limit is answered 413 and not read on: a chunked upload an
   assert.equal((await r.signed('{"ok":1}')).status, 202);
 });
 
+test('a sender that is still uploading and reads late still gets the 413: the connection is not reset under the answer', async t => {
+  // macOS and BSD throw away unread data when a reset arrives, so a server that closes with data still on its way (a reset) loses the
+  // answer there. Linux also shows it when the sender is slow to read, which is what this does.
+  const { connect } = await import('node:net');
+  const r = await webhookRig(t);
+  const port = Number(new URL(r.base).port);
+  const socket = connect(port, '127.0.0.1');
+  socket.on('error', () => {});
+  cleanup(t, () => socket.destroy());
+  socket.pause();   // reads nothing for now
+  await new Promise(resolve => socket.once('connect', resolve));
+  socket.write('POST /hooks/' + r.made.id + ' HTTP/1.1\r\nHost: 127.0.0.1:' + port + '\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n');
+  const piece = Buffer.concat([Buffer.from('10000\r\n'), Buffer.alloc(65536, 120), Buffer.from('\r\n')]);
+  let sending = true;
+  (async () => { while (sending && !socket.destroyed) { if (!socket.write(piece)) await new Promise(resolve => socket.once('drain', resolve)); } })();
+  await new Promise(resolve => setTimeout(resolve, 300));
+  let answer = '';
+  socket.on('data', chunk => { answer += chunk; });
+  socket.resume();
+  await new Promise(resolve => setTimeout(resolve, 300));
+  sending = false;
+  assert.match(answer, /^HTTP\/1\.1 413 /);
+  assert.match(answer, /connection: close/i);
+});
+
 test('a body that arrives too slowly is cut off', async t => {
   const root = tempDir(t, 'sutra-slow-');
   const { createHooks } = await import('../core/hooks.mjs');
