@@ -13,6 +13,9 @@ import { DEVICE_ROUTES } from '../core/remote.mjs';
 import { cleanup, git, startApp, tempDir, tempRepo } from './helpers.mjs';
 import { mockApi } from './mock-api.mjs';
 import { claude, sutraApp } from './sutra-kit.mjs';
+// Addresses with a name and password part are test input for the refusals below. They are put together here so that
+// secret scanners do not read them as credentials.
+const AT = '@';
 
 const win = process.platform === 'win32';
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -198,9 +201,6 @@ const SERVER = `
 import { appendFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 
-// Addresses with a name and password part are test input for the refusals below. They are put together here so that
-// secret scanners do not read them as credentials.
-const AT = '@';
 createServer((request, response) => {
   const h = request.headers;
   appendFileSync('seen.log', JSON.stringify({ url: request.url, host: h.host, cookie: h.cookie || '', origin: h.origin || '', site: h['sec-fetch-site'] || '', dest: h['sec-fetch-dest'] || '' }) + '\\n');
