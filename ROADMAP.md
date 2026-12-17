@@ -48,7 +48,7 @@ In December 2026 we compared the app again with T3 Code, Hermes Agent, Agent Orc
 1. **Publishing and certificates.** The npm package, the Homebrew formula, the winget manifest, signing and notarising are prepared and wait for the owner's accounts.
 2. **Running external agents in a container, and remote sandboxes.** The sandbox covers the commands the app runs, not Claude Code or Codex themselves. SSH, Modal and Daytona are not planned.
 3. **A terminal on Windows**, which needs a native module.
-4. **Linking a session's result back to its issue**, and a planning board with dependencies between tasks beyond what a team's page shows.
+4. **A planning board** with dependencies between tasks beyond what a team's page shows. (Linking a pull request back to its issue is done.)
 5. **Native phone apps.** T3 Code has iOS and Android apps. AgentSutra has the paired web view and no plan for native apps.
 6. **Verifying the new features against the real thing.** Real GitHub, Linear and Jira accounts, real keychains, Podman, a signed build, a real Codex, and macOS and Windows for everything added in this round.
 
@@ -59,12 +59,12 @@ Some differences are deliberate. AgentSutra has no telemetry, no account, no rel
 While those were being built we looked again, this time also at Paradev (formerly Superset), Sculptor, Opcode, Happy, Omnara, CCManager, Nimbalyst (formerly Crystal), Zed's agent panel and the hosted agents (Codex, Claude Code on the web, Cursor, Copilot, Jules, Devin). Most of this comes from their READMEs; Conductor's site and the Codex app documentation could not be reached, and the hosted agents are described from search results or memory. This is what would still be missing, in the order we think people would miss it.
 
 1. **A live preview of the worktree's app.** Each workspace gets its own dev-server port, the running app shows in a pane, and you can click an element to send it to the agent. Vibe Kanban, Paradev, Orca and Paseo have this. A preview pane is not a general browser, so the "no built-in browser" line below needs another look.
-2. **The rest of the Git lifecycle.** Rebasing a worktree onto its base branch, handing merge conflicts to the agent, a drafted commit message and pull request text, stacked pull requests, reverting.
-3. **Notifications on the phone.** The paired web view hears nothing while it is closed. Web Push to the installed web app would do it without a relay of ours, opt-in and with no content in the push itself.
+2. **The rest of the Git lifecycle.** Done, except stacked pull requests: updating a session's branch from its base (a merge, not a rebase), handing conflicts to the agent, drafted commit and pull request text, and reverting a merge.
+3. **Notifications on the phone.** Built as opt-in Web Push with no content in the push. Not yet tried against real push services or a real phone.
 4. **A terminal mode for any command-line agent.** Running an agent's own terminal interface in the app, for agents that speak no structured protocol (Cursor Agent, Copilot CLI, Amp, Droid, Kiro, Pi).
 5. **More agents, and installing them from the ACP registry.** Others list ten to twenty-three agents; AgentSutra has six presets.
-6. **Changing agent or model in the middle of a conversation.** AgentSutra hands over a patch, not a transcript, on purpose. A summary could be an option.
-7. **Forking a conversation from any message into a new worktree.** Possible once checkpoints exist.
+6. **Changing agent or model in the middle of a conversation.** Done: *Continue with…* gives the new agent the earlier conversation as quoted background.
+7. **Forking a conversation from any message into a new worktree.** Done.
 8. **Subscription limits.** People on a subscription hit five-hour and weekly windows, not a dollar amount. AgentSutra only counts the cost an agent reports.
 9. **A reviewer agent.** When a session finishes, hand its change to another agent for review before a person reads it.
 10. **A command line and a documented API for scripts.** `agentsutra run` exists for the benchmark kit; the HTTP API is not documented for others to build on.
