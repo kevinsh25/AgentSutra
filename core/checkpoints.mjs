@@ -649,6 +649,20 @@ export function createCheckpoints({ store, get, leaving, publishing, upsert, tou
     } finally { session.restoring = false; }
   }
 
+  // For a fork (core/fork.mjs): the checkpoint taken right before the person's message `itemId`, and its files written into `cwd`,
+  // a fresh worktree of the same repository. The session being forked is only read.
+  function recordOf(id, itemId) {
+    const entry = load(id).records.find(found => found.kind === 'turn' && found.itemId === itemId);
+    if (!entry) throw new HttpError(409, 'This message has no checkpoint, so there are no files to fork from. Only a message that shows "Restore files to before this message" can be forked.');
+    if (entry.gone) throw new HttpError(409, 'The checkpoint of this message was removed to keep the newest ' + cap.keep + '. It cannot be forked.');
+    return entry;
+  }
+  async function materialize(entry, cwd) {
+    const g = runner(cwd, Date.now() + 15000);
+    if (!await treeExists(g, entry.tree)) throw new HttpError(409, 'Git no longer has the files of that checkpoint, so nothing was forked.');
+    return apply(cwd, entry.tree);
+  }
+
   // Delete the session's refs, in the repository that holds them. `forget` also stops anything more being saved for it.
   function drop(meta, { forget = false } = {}) {
     const state = load(meta.id);
@@ -658,5 +672,5 @@ export function createCheckpoints({ store, get, leaving, publishing, upsert, tou
     return serial(meta.id, () => dropRefs(dir, meta.id, store.root));
   }
 
-  return { take, before, takeNote, overview, diff: diffOf, restore, drop, limits: cap };
+  return { take, before, takeNote, overview, diff: diffOf, restore, drop, recordOf, materialize, limits: cap };
 }

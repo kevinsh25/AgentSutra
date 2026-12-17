@@ -223,7 +223,7 @@ export function Transcript({ items, session, compact }) {
     <div class="transcript-inner">
       ${session.setup && html`<${SetupBlock} session=${session} />`}
       ${items === undefined ? html`<p class="muted pad">Loading…</p>`
-        : items.map(item => html`<div class="tr-item" key=${item.id} data-item=${item.id}><${Item} item=${item} sessionId=${session.id} steer=${steer} /></div>`)}
+        : items.map(item => html`<div class=${'tr-item' + (item.forked ? ' history' : '')} key=${item.id} data-item=${item.id}><${Item} item=${item} sessionId=${session.id} steer=${steer} /></div>`)}
       ${session.note && html`<div class="notice notice-info">${session.note}</div>`}
       ${quiet && html`<div class="working"><span class="spinner" /> Working…</div>`}
     </div>

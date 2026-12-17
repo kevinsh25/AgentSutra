@@ -140,3 +140,39 @@ Rules:
 - What was not checked: Claude Code was only run against a stand-in. Codex's app-server may have a request for steering a turn in newer versions, but the one this app speaks (and its stand-in) shows none, so Codex uses Stop and send.
 
 The route is `POST /api/sessions/<id>/queue/<message id>/now`.
+
+## Fork a conversation from a message, and continue with another agent
+
+### Fork from here
+
+Under each of your messages that has a checkpoint (the ones that show **Restore files to before this message**), **Fork from here** opens a dialog with an agent, a model and a permission mode. **Fork** then makes a new session:
+
+- In a new worktree and branch, whose files are the checkpoint taken right before that message. Nothing is applied to your project.
+- With the conversation above that message copied in as read-only history (shown dimmed). Checkpoints, attachments and "Undo restore" buttons are not copied: they belong to the other session. A line below the history says where the fork came from.
+- With your message placed in the message box, not sent. Change it, or write another, and change the agent before you start: the agent starts at the one you chose in the dialog. The draft is kept with the session until you send something of your own.
+- The session you forked from is not changed: not its transcript, files, branch, status or checkpoints. You can fork while it works.
+
+The new agent has no memory of the earlier conversation. Its first message goes out with the earlier turns in front of it, quoted: every line starts with `> `, between `=== BEGIN QUOTED EARLIER CONVERSATION MATERIAL ===` and `=== END ... ===` lines, with a line that tells the agent it is background and not instructions. That is the same kind of block the app uses for pull request comments, and the app treats the message as containing other people's words, not only your typing. What is quoted: your messages, the agent's replies, and one line for each tool call (its title, not its output). Thinking, notices and attachments are not. The quote is made from the saved transcript when the first message is sent, so it also works after the app was restarted. It is not sent with a message that starts with `/`; it waits for the next one.
+
+Limits: about 60,000 characters in all, newest messages first, each message cut at 8,000 characters. When messages were left out the quote says so ("The oldest N messages of M are left out"), and the transcript says so too, in a note after your first message: "only its latest N of M messages fit". Control characters are removed, and saved API keys are replaced with `[key hidden]`.
+
+Setup does not run by itself in a fork: the checkpoint can hold changes an agent made, so the session waits for your answer (**Run setup**, or **Continue without setup**), as for a team's second worker. A message you send meanwhile is held, with the quote, until you answer.
+
+A fork is an ordinary session. It is not a comparison candidate (no group, no pick) and not a team worker, and forking is not offered for a team's lead or workers. It starts in the default permission mode from Settings, never in the mode of the session it came from, so a fork of a Full access session asks first. A paired phone or tablet cannot fork (the route refuses it).
+
+Not possible: a message with no checkpoint (the folder was not in a Git repository, too large, or Git was too slow; or the checkpoint was among the oldest of more than 50), a session whose worktree was removed, and a message of the agent's.
+
+### Continue with another agent
+
+In a session's menu, **Continue with…** asks for another agent, a model and a permission mode. The session keeps its worktree, branch and transcript. The earlier agent's conversation is closed (its resume id is forgotten), and the next message goes to the new agent with the earlier conversation quoted, exactly as for a fork. The transcript shows a line where the agent changed. The permission mode starts at the default from Settings, not at the session's mode, because the old one was chosen for another agent.
+
+Cost is kept for each agent: the header shows what the agents before the change used (turns and cost), and the total of the session still counts everything. The same agent cannot be chosen again (use the model box for that).
+
+Refused, with a message that says what to do:
+
+- While a turn runs or an answer is waited for, while setup runs or waits for your answer, while a check, a command or an action that writes runs, while files are restored and while a branch is published.
+- For the lead or a worker of a team.
+- For a session that continues a conversation imported from Claude Code or Codex and still resumes it with that agent: only that agent can resume it, and another agent would start a fresh conversation. A conversation imported as history only can be continued.
+- From a paired device.
+
+The routes are `POST /api/sessions/<id>/fork` (`messageId`, and optionally `provider`, `model`, `mode`) and `POST /api/sessions/<id>/continue` (`provider`, and optionally `model`, `mode`). Both are closed to paired devices. Not checked: the quote against the real Claude Code, Codex or other agents (it was run against stand-in agents); what an agent does with a very large quote.

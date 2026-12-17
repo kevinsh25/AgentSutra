@@ -1,0 +1,4 @@
+/* Forked history and the agent-change line (web/views/fork.mjs). */
+.tr-item.history > * { opacity: .62; }
+.tr-item.history .bubble { border-style: dashed; }
+.tr-item.history .turn-actions { display: none; }

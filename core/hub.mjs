@@ -10,6 +10,7 @@ import { cleanEnv } from './proc.mjs';
 import { createSandbox, parseSandbox } from './sandbox.mjs';
 import { createComments } from './comments.mjs';
 import { createFiles } from './files.mjs';
+import { createFork } from './fork.mjs';
 import * as git from './git.mjs';
 import { enabledServers } from './mcp.mjs';
 import { applyPatch, patchName, sha256, snapshotPatch } from './patch.mjs';
@@ -127,6 +128,12 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
       : commands.running(session) ? COMMAND_WAIT : checks.running(session) ? 'Wait for the check to finish, or stop it first.'
       : terminals.running(session.meta.id) ? 'Close the session\'s terminals first: a program running there may be writing to these files.'
       : actions.anyRunning(session) ? 'Stop the session\'s actions first: a program running there may be writing to these files.' : null
+  });
+  // Forking from a message and continuing with another agent; see core/fork.mjs.
+  const fork = createFork({
+    store, providers, get, sessions, creating, runtime, project, within, leaving, publishing, resting, closeDriver, touch, upsert, load, broadcast, holdSetup, checkpoints,
+    refuse: session => session.permissions.size || session.meta.status === 'waiting' ? 'The agent is waiting for an answer. Answer or decline it first.'
+      : commands.running(session) ? COMMAND_WAIT : checks.running(session) ? 'Wait for the check to finish, or stop it first.' : actions.writing(session) ? ACTION_WAIT : null
   });
   function project(id) {
     const found = store.state.projects.find(p => p.id === id);
@@ -291,7 +298,8 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
       const marks = await checkpoints.before(session, itemId);
       if (marks && itemId) upsert(session, { id: itemId, ...marks });
       const lead = checkpoints.takeNote(session, text);   // after a restore, the first message says so
-      await session.driver.send(lead ? lead + '\n\n' + text : text, files);
+      const carried = fork.takeCarry(session, text);      // after a fork or a change of agent, the earlier conversation, quoted
+      await session.driver.send([lead, carried, text].filter(Boolean).join('\n\n'), files);
     } catch (error) {
       if (!session.stopping) failed = error;
     }
@@ -959,6 +967,7 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     answer(id, permissionId, decision) { settlePermission(get(id), permissionId, decision); },
     diff: sessionDiff, gitAction,
     pick, handoff, patch, brief, branchSession,
+    fork: fork.fork, switchAgent: fork.switchAgent,
     setTeamServer(fn) { teamServer = fn; },
     startCheck, stopCheck, checkOutput: id => { const session = get(id); return { check: session.meta.check || null, output: checks.output(session) }; },
     actions: { list: id => actions.list(get(id)), one: (id, actionId) => actions.one(get(id), actionId), start: startAction, stop: stopAction },
