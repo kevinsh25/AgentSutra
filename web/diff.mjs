@@ -2,6 +2,7 @@ import { html, useEffect, useState } from '/vendor/preact-htm.mjs';
 import { api, attempt, useStore } from '/store.mjs';
 import { Button, Confirm, Empty, Icon } from '/ui.mjs';
 import { ReviewRows, ReviewTop, useReview } from '/views/review.mjs';
+import { UpdatePanel } from '/views/update.mjs';
 
 // Line diff of two texts as rows of { type: ' ' | '+' | '-', text }.
 export function lineDiff(before, after) {
@@ -117,7 +118,7 @@ export function ChangesPanel({ session, edits, onClose }) {
   }, [look, data]);
   const load = () => api('GET', 'sessions/' + session.id + '/diff').then(setData, () => setData({ git: false, files: [] }));
   // Reload when a turn ends, when the worktree changes state, and shortly after each finished tool call.
-  useEffect(() => { load(); }, [session.id, turn, session.worktree?.merged, session.worktree?.removed]);
+  useEffect(() => { load(); }, [session.id, turn, session.worktree?.merged, session.worktree?.removed, session.worktree?.base]);
   useEffect(() => {
     if (!edits) return;
     const timer = setTimeout(load, 300);
@@ -147,6 +148,7 @@ export function ChangesPanel({ session, edits, onClose }) {
     ${tree && !tree.removed && html`<div class="tree-info"><${Icon} name="branch" size=${14} />
       <span class="mono">${tree.branch}</span><span class="muted">from ${tree.baseBranch || 'HEAD'}</span>
       ${tree.merged && html`<span class="chip chip-ok">merged</span>`}</div>`}
+    ${tree && !tree.removed && html`<${UpdatePanel} session=${session} data=${data} onChange=${load} />`}
     <div class="changes-body">
       <${ReviewTop} session=${session} review=${review} />
       ${!data ? html`<p class="muted pad">Loading…</p>`

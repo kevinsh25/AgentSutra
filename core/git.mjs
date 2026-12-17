@@ -494,3 +494,80 @@ export function repoOfWorktree(path) {
 export async function pruneWorktrees(repo) {
   return (await git(repo, ['worktree', 'prune'])).code === 0;
 }
+
+// ---- bringing a session's branch up to date, and undoing a merge --------------------------------------------------------
+// Updating merges the base branch into the session's branch: a merge, never a rebase, because the branch may already be
+// published and the app never rewrites history or force-pushes. See core/update.mjs and docs/review.md.
+
+const COMMIT = /^[0-9a-f]{40}$/;
+const lines = text => text.split('\n').filter(Boolean);
+export const commitOf = async (cwd, ref) => {
+  const result = await git(cwd, ['rev-parse', '--verify', '-q', ref + '^{commit}']);
+  const sha = result.code === 0 ? result.stdout.trim() : '';
+  return COMMIT.test(sha) ? sha : null;
+};
+// The commit a branch of the project points to now, or null when there is no such branch.
+export const branchTip = (repo, branch) => typeof branch === 'string' && branch && !branch.startsWith('-') ? commitOf(repo, 'refs/heads/' + branch) : Promise.resolve(null);
+export const headOf = cwd => commitOf(cwd, 'HEAD');
+// How many commits `sha` has that the checkout's HEAD does not.
+export async function behindCount(cwd, sha) {
+  const result = await git(cwd, ['rev-list', '--count', 'HEAD..' + sha, '--']);
+  return result.code === 0 ? Number(result.stdout.trim()) || 0 : 0;
+}
+export async function isAncestor(cwd, ancestor, descendant) {
+  return (await git(cwd, ['merge-base', '--is-ancestor', ancestor, descendant])).code === 0;
+}
+// The parents of a commit, or null when it cannot be read.
+export async function parentsOf(cwd, sha) {
+  const result = await git(cwd, ['rev-list', '--parents', '-n', '1', sha, '--']);
+  return result.code === 0 ? result.stdout.trim().split(/\s+/).slice(1) : null;
+}
+export const hasChanges = async cwd => !!await trackedChanges(cwd);
+const trackedChanges = async cwd => (await must(cwd, ['status', '--porcelain', '--untracked-files=no', '--ignore-submodules=all'])).trim();
+
+// Whether a merge is under way in this checkout, and which paths are still unmerged.
+export async function mergeState(cwd) {
+  const [head, unmerged] = await Promise.all([
+    git(cwd, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']),
+    git(cwd, ['-c', 'core.quotepath=off', 'diff', '--name-only', '-z', '--no-ext-diff', '--no-textconv', '--diff-filter=U'])
+  ]);
+  return { merging: head.code === 0, unmerged: unmerged.stdout.split('\0').filter(Boolean) };
+}
+
+// Merges commit `sha` into the session's branch. Resolves { state: 'clean', head } or { state: 'conflict', files }; in the second
+// case the merge is left as it stopped, for the person or the agent to finish or abort. Refuses uncommitted changes.
+export async function startUpdate(cwd, sha, message) {
+  if (!COMMIT.test(sha)) throw new Error('That is not a commit.');
+  if (await trackedChanges(cwd)) throw new Error('This session has uncommitted changes. Commit them first, then update.');
+  const result = await git(cwd, [...(await identity(cwd)), 'merge', '--no-edit', '-m', message, sha]);
+  if (result.code === 0) return { state: 'clean', head: await headOf(cwd) };
+  const now = await mergeState(cwd);
+  if (now.merging && now.unmerged.length) return { state: 'conflict', files: now.unmerged };
+  if (now.merging) await git(cwd, ['merge', '--abort']);
+  throw new Error('Git could not update the branch: ' + ((result.stderr || result.stdout).trim().split('\n').find(line => /error|fatal|would be overwritten|abort/i.test(line)) || 'unknown error').slice(0, 300));
+}
+export async function abortMerge(cwd) {
+  const result = await git(cwd, ['merge', '--abort']);
+  if (result.code !== 0) throw new Error('Git could not abort the merge: ' + (result.stderr || result.stdout).trim().split('\n')[0]);
+}
+// The merge commit, from what the person or the agent resolved. Hooks do not run, as for every commit the app makes.
+export async function finishMerge(cwd, message) {
+  const state = await mergeState(cwd);
+  if (!state.merging) throw new Error('No merge is under way in this session.');
+  await must(cwd, ['add', '-u']);
+  await must(cwd, [...(await identity(cwd)), 'commit', '-m', message]);
+  return headOf(cwd);
+}
+// A revert commit on the project's checked-out branch for a merge commit the app made. Refuses uncommitted changes.
+export async function revertMerge(repo, sha) {
+  if (!COMMIT.test(sha)) throw new Error('That is not a commit.');
+  if (await trackedChanges(repo)) throw new Error('The project has uncommitted changes. Commit or stash them, then revert again.');
+  const result = await git(repo, [...(await identity(repo)), 'revert', '-m', '1', '--no-edit', sha]);
+  if (result.code !== 0) {
+    const conflicted = lines((await git(repo, ['diff', '--name-only', '--no-ext-diff', '--no-textconv', '--diff-filter=U'])).stdout);
+    await git(repo, ['revert', '--abort']);
+    if (conflicted.length) throw new Error('The revert stopped on conflicts in ' + conflicted.slice(0, 3).join(', ') + ' and was rolled back. The base branch has changed since this merge; revert it by hand.');
+    throw new Error('Git could not revert the merge: ' + ((result.stderr || result.stdout).trim().split('\n')[0] || 'unknown error'));
+  }
+  return headOf(repo);
+}

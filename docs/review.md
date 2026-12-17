@@ -128,6 +128,36 @@ A second setting, **Push the branch after each follow-up** (off by default), pub
 
 Without it, the panel says the agent's commits are waiting to be published.
 
+## Update the branch from its base
+
+A session's worktree is made from the project's base branch once. When that branch moves on, the Changes panel says how many commits the session is behind (for example "3 commits behind main") and shows **Update from main**. The button merges the base branch into the session's branch. It is always a merge and never a rebase: the branch may already be published, and AgentSutra never rewrites history or force-pushes.
+
+- **Before it starts**, AgentSutra saves a checkpoint of the folder (see [checkpoints](checkpoints.md)). A folder too large to save does not stop the update; the transcript says no checkpoint was taken. A checkpoint puts files back but does not undo a commit: to go back from a merge that stopped on conflicts, use **Abort update**.
+- **Refused** while the agent is working, setup, an action that writes, a check, a command or a restore is running, while the branch is being published, and when the session has uncommitted changes (commit them first, so nothing of yours is in the way of the merge). The message says which.
+- After an update the Changes panel compares your work with the new base, so the diff shows only what the session itself changed.
+
+### When the merge stops on conflicts
+
+The worktree is left as Git wrote it, with conflict markers, and the panel lists the conflicted files. File names come from Git and are shown as text. Two buttons:
+
+- **Abort update** runs `git merge --abort`. The branch is exactly as it was before.
+- **Ask the agent to resolve** sends the session's agent a message written by AgentSutra, with fixed wording and the list of file names (cleaned as text, at most 40). It is not marked as something you typed, so it cannot be sent ahead of the queue with "Send now". It tells the agent to edit each file, remove the markers, run `git add` on the file, and not to commit or abort.
+
+**Finish update** appears when no conflict is left: no unmerged path, and no conflicted file that still holds both a `<<<<<<<` line and a `>>>>>>>` line. (A file that really contains both, such as a guide about merging, keeps the update open: abort, then update by hand.) Finishing makes the merge commit through Git, with hooks turned off like every commit the app makes. If the agent finishes or aborts the merge with Git itself, the panel notices and cleans up.
+
+While an update is unfinished, **Commit**, **Merge into base**, **Publish branch**, creating or merging a pull request and **Hand over** are refused with a message that says why. The state is saved with the session, so it survives a restart of AgentSutra: the files are still conflicted and the buttons are still there.
+
+A paired device sees that an update is waiting ("3 commits behind main", or that one stopped on conflicts) but cannot start, abort, finish, ask or revert. Those are done at the computer.
+
+## Undo a merge
+
+After you merge a session into the base branch with **Merge into main**, the Changes panel shows **Revert this merge** for as long as that merge commit is still on the base branch. It adds a revert commit (`git revert -m 1`) on the base branch in the project folder. Nothing is removed from history.
+
+- It is refused when the project folder has uncommitted changes to tracked files, when the project is on another branch than the base, and when the revert would conflict with later work on the base branch (it is rolled back and says so).
+- Only a real merge commit is covered. When the merge was a fast-forward, or the branch was already merged, there is no merge commit to revert and the button is hidden. Reverting a range of fast-forwarded commits is not supported. Sessions merged by an older version of AgentSutra do not show the button either.
+- After a revert the button is replaced by a note. To merge the same branch again, revert the revert first: Git treats the reverted changes as already merged.
+- Stacked pull requests are not part of this.
+
 ## What is written to GitHub
 
 AgentSutra writes to GitHub only when you click **Create pull request** or **Merge pull request**, or when you have turned on **Push the branch after each follow-up** for a session (a push, through Git, under the rules above). It posts no comments, approves nothing and never changes a pull request's settings. Creating, merging and both follow-up settings are closed to paired devices.

@@ -18,6 +18,7 @@ import { createPull, quotesOthers } from './pull.mjs';
 import { createPullWrite } from './pull-write.mjs';
 import { liveSecrets, redact, redactDeep } from './secrets.mjs';
 import { createSetups, parseSetup, setupUnsettled } from './setup.mjs';
+import { createUpdate } from './update.mjs';
 import { createTerminals } from './terminal.mjs';
 import { HttpError, clip, isDirectory, newId, now, record, slug, titleFrom } from './util.mjs';
 
@@ -746,7 +747,7 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     const { meta } = get(id);
     if (meta.worktree?.removed || !isDirectory(meta.cwd)) return { git: false, files: [], additions: 0, deletions: 0, removed: true };
     const result = await git.diff(meta.worktree ? meta.worktree.path : meta.cwd, meta.worktree?.base || meta.baseHead);
-    return { ...result, worktree: meta.worktree ? { branch: meta.worktree.branch, baseBranch: meta.worktree.baseBranch, merged: !!meta.worktree.merged } : null };
+    return { ...result, worktree: meta.worktree ? { branch: meta.worktree.branch, baseBranch: meta.worktree.baseBranch, merged: !!meta.worktree.merged, update: await update.summary(get(id)) } : null };
   }
 
   async function gitAction(id, { action, message }) {
@@ -759,6 +760,7 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     if (action !== 'discard' && checks.running(session)) throw new HttpError(409, 'Wait for the check to finish, or stop it first.');
     if (action !== 'discard' && commands.running(session)) throw new HttpError(409, COMMAND_WAIT);
     if (action !== 'discard' && actions.writing(session)) throw new HttpError(409, ACTION_WAIT);
+    if (action !== 'discard') update.unfinished(session);   // a merge from the base branch has stopped on conflicts
     const tree = meta.worktree;
     const note = typeof message === 'string' && message.trim() ? message.trim().slice(0, 2000) : meta.title;
     if (tree?.removed) throw new HttpError(409, 'This session is closed because its worktree was removed.');
@@ -779,7 +781,7 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
         const result = await git.mergeBranch(tree.repo, tree.branch);
         // Remember where the branch stood, so work done after the merge can be told apart from what was merged.
         const mergedAt = (await git.repoInfo(tree.path)).head || undefined;
-        touch(session, { worktree: { ...tree, merged: true, mergedAt } });
+        touch(session, { worktree: { ...tree, merged: true, mergedAt, mergeCommit: result.head, reverted: undefined } });   // the merge commit is what "Revert this merge" undoes
         emitter(session).info('Merged ' + tree.branch + ' into ' + (tree.baseBranch || 'the project') + '.');
         return result;
       }
@@ -855,6 +857,7 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     const meta = source.meta;
     publishing(source);
     resting(source);
+    update.unfinished(source);
     if (commands.running(source)) throw new HttpError(409, COMMAND_WAIT);   // the snapshot of the worktree would take half-written files
     if (actions.writing(source)) throw new HttpError(409, ACTION_WAIT);
     const tree = changesOf(source);
@@ -935,17 +938,33 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
   };
   const publish = review.publish;   // publish.mjs only knows about checks
   review.publish = async (id, body) => {
+    update.unfinished(get(id));
     if (commands.running(get(id))) throw new HttpError(409, COMMAND_WAIT);
     if (actions.writing(get(id))) throw new HttpError(409, ACTION_WAIT);
     return publish(id, body);
   };
   // Creating and merging the pull request, and the optional follow-up; see core/pull-write.mjs.
   Object.assign(review, createPullWrite({ store, get, leaving, touch, pull: review.pull, publish: review.publish, send, followMs, note: (session, text) => emitter(session).info(text) }));
+  for (const name of ['pullCreate', 'pullMerge']) { const inner = review[name]; review[name] = (id, body) => { update.unfinished(get(id)); return inner(id, body); }; }
   review.followStart(() => sessions.values());
+  // Updating the session's branch from the base branch, resolving conflicts, and undoing a merge; see core/update.mjs.
+  // It writes to the session's folder, so it is refused whenever a commit or a merge would be.
+  const update = createUpdate({
+    get, leaving, touch, checkpoints, send: (id, text) => send(id, text), note: (session, text) => emitter(session).info(text),
+    rest(session) {
+      leaving(session);
+      publishing(session);
+      resting(session);
+      if (checks.running(session)) throw new HttpError(409, 'Wait for the check to finish, or stop it first.');
+      if (commands.running(session)) throw new HttpError(409, COMMAND_WAIT);
+      if (actions.writing(session)) throw new HttpError(409, ACTION_WAIT);
+    }
+  });
 
   return {
     sandbox,
     commandRunning: id => { const found = sessions.get(id); return !!found && commands.running(found); },
+    update: { status: update.status, start: update.start, abort: update.abort, ask: update.ask, finish: update.finish, revert: update.revert },
     checkpoints: { overview: checkpoints.overview, diff: checkpoints.diff, restore: checkpoints.restore },
     review, terminals, files, commands: { start: (id, line) => { if (get(id).publishing) throw new HttpError(409, 'This session\'s branch is being published. Wait for it to finish.'); return commands.start(id, line); }, state: commands.state, stop: id => commands.stop(get(id)).then(() => commands.state(id)) },
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
