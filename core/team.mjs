@@ -555,7 +555,7 @@ export function createTeams({ store, hub, providers, address, settleMs = SETTLE_
     }
     if (response.destroyed) return;
     const text = JSON.stringify(result);
-    response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', 'content-length': Buffer.byteLength(text) });
+    response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-frame-options': 'DENY', 'content-length': Buffer.byteLength(text) });
     response.end(text);
   }
 

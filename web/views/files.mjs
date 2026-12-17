@@ -1,6 +1,7 @@
 import { html, useEffect, useRef, useState } from '/vendor/preact-htm.mjs';
 import { api, useStore } from '/store.mjs';
 import { Button, Icon } from '/ui.mjs';
+import { MarkdownView, ViewSwitch, canRender, isMarkdown } from '/views/file-preview.mjs';
 
 // The files panel: a read-only tree of the session's folder, loaded one folder at a time, and the file you pick.
 // Text is shown as text with line numbers; a picture is shown from a route that sends it with a fixed type; anything
@@ -17,12 +18,19 @@ export function FilesButton({ open, onClick }) {
 }
 
 function Viewer({ session, file, changed, onShowDiff }) {
+  const [rendered, setRendered] = useState(true);   // a Markdown file opens rendered; the switch shows its source
+  const [failed, setFailed] = useState(false);
+  const preview = canRender(file) && rendered && !failed;
   const lines = file.kind === 'text' ? file.text.split('\n') : [];
   if (lines.length > 1 && lines.at(-1) === '') lines.pop();
   return html`<div class="files-view">
     <div class="files-view-head"><span class="mono files-view-path">${file.pathLabel ?? file.path}</span><span class="muted small">${bytes(file.size)}</span>
+      ${canRender(file) && html`<${ViewSwitch} rendered=${rendered} onChange=${setRendered} />`}
       ${changed && html`<${Button} size="sm" icon="diff" onClick=${() => onShowDiff(file.path)}>Show diff<//>`}</div>
-    ${file.kind === 'text' && html`<div class="files-code" tabindex="0" aria-label=${'Contents of ' + (file.label ?? file.name)}>
+    ${preview && html`<${MarkdownView} file=${file} onFail=${() => setFailed(true)} />`}
+    ${failed && html`<p class="muted small files-note">This file could not be drawn, so its source is shown.</p>`}
+    ${isMarkdown(file) && !canRender(file) && html`<p class="muted small files-note">This Markdown file is too long to render here, so its source is shown.</p>`}
+    ${file.kind === 'text' && !preview && html`<div class="files-code" tabindex="0" aria-label=${'Contents of ' + (file.label ?? file.name)}>
       <pre class="files-gutter mono" aria-hidden="true">${lines.map((_, index) => index + 1).join('\n')}</pre><pre class="files-text mono">${file.text}</pre></div>
       ${file.truncated && html`<p class="muted small files-note">Showing the first part of this file (the first ${bytes(file.limit)} of ${bytes(file.size)}).</p>`}`}
     ${file.kind === 'image' && html`<div class="files-image"><img alt=${'Picture: ' + (file.label ?? file.name)} src=${'/api/sessions/' + session.id + '/file' + query(file.path) + '&raw=1'} /></div>`}
@@ -87,7 +95,7 @@ export function FilesPanel({ session, onClose, onShowDiff }) {
       <div class="files-main">${!file ? html`<p class="muted files-note">Pick a file to read it.</p>`
         : file.loading ? html`<p class="muted files-note">Loading…</p>`
         : file.error ? html`<p class="files-note">${file.error}</p>`
-        : html`<${Viewer} session=${session} file=${file} changed=${changed.has(file.path)} onShowDiff=${onShowDiff} />`}</div>
+        : html`<${Viewer} key=${file.path} session=${session} file=${file} changed=${changed.has(file.path)} onShowDiff=${onShowDiff} />`}</div>
     </div>
   </section>`;
 }

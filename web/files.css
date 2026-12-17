@@ -24,3 +24,5 @@
 .files-image img { max-width: 100%; height: auto; image-rendering: auto; }
 @media (max-width: 700px) { .files-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: 40% 60%; } .files-tree { border-right: 0; border-bottom: 1px solid var(--line); } }
 .files-row .muted, .files-dead .muted { white-space: nowrap; }
+.files-switch { display: inline-flex; gap: 2px; }
+.files-md { flex: 1; min-height: 0; overflow: auto; padding: 12px 16px; background: var(--bg); font-size: 13px; }

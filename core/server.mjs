@@ -12,6 +12,7 @@ import { createHub } from './hub.mjs';
 import { enabledServers, probeAll, readManifest, writeManifest } from './mcp.mjs';
 import { createProviders } from './providers/index.mjs';
 import { actionsRoutes } from './routes/actions.mjs';
+import { frameSource, wrongName } from './preview.mjs';
 import { checkpointRoutes } from './routes/checkpoints.mjs';
 import { forkRoutes } from './routes/fork.mjs';
 import { commandsRoutes } from './routes/commands.mjs';
@@ -103,7 +104,7 @@ async function run({ port = 4517, host = '127.0.0.1', demo = false, token = rand
 
   const json = (response, status, body) => {
     const text = JSON.stringify(body);
-    response.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', 'content-length': Buffer.byteLength(text) });
+    response.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-frame-options': 'DENY', 'content-length': Buffer.byteLength(text) });
     response.end(text);
   };
 
@@ -212,7 +213,7 @@ async function run({ port = 4517, host = '127.0.0.1', demo = false, token = rand
       const answer = await handle({ route, method, parts, id, sub, body, url, store, hub, providers, scheduler, remote, device, request, response, teams });
       if (answer?.stream) return;   // the route wrote the reply itself
       if (answer?.bytes) {   // a file download
-        response.writeHead(answer.status || 200, { ...answer.headers, 'cache-control': 'no-store', 'content-length': answer.bytes.length });
+        response.writeHead(answer.status || 200, { ...answer.headers, 'x-frame-options': 'DENY', 'cache-control': 'no-store', 'content-length': answer.bytes.length });
         return response.end(answer.bytes);
       }
       if (answer !== undefined) return json(response, answer.status || 200, answer.body);
@@ -274,13 +275,13 @@ async function run({ port = 4517, host = '127.0.0.1', demo = false, token = rand
     const name = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
     const file = normalize(join(webRoot, name));
     if (!file.startsWith(webRoot) || !statSync(file, { throwIfNoEntry: false })?.isFile()) {
-      response.writeHead(404, { 'content-type': 'text/plain' });
+      response.writeHead(404, { 'content-type': 'text/plain', 'x-frame-options': 'DENY' });
       return response.end('Not found');
     }
     response.writeHead(200, {
       'content-type': TYPES[extname(file)] || 'application/octet-stream', 'cache-control': 'no-cache',
       'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY',
-      'content-security-policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+      'content-security-policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' " + frameSource(request.headers.host) + "; frame-src " + frameSource(request.headers.host) + "; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
     });
     createReadStream(file).pipe(response);
   }
@@ -302,10 +303,18 @@ async function run({ port = 4517, host = '127.0.0.1', demo = false, token = rand
       // A team lead's tools carry their own capability and reach only these routes; see core/team.mjs.
       if (url.pathname.startsWith('/api/team-mcp/')) return await teams.serve(request, response, url, { owner: owner && !device, port: actualPort, readBody });
 
+      // One loopback name per run: the one it prints. Under another one nothing is served, no cookie is set and none is accepted, so a
+      // server on the other name (the preview's) cannot be sent one. A page is sent to the printed name, with its ?token= for a first open.
+      const printed = remote ? null : wrongName(host, request.headers.host);
+      if (printed) {
+        if (url.pathname.startsWith('/api/') || request.method !== 'GET') throw new HttpError(403, 'Open AgentSutra at http://' + printed + ':' + actualPort + ', the address it printed at startup.');
+        response.writeHead(302, { 'x-frame-options': 'DENY', location: 'http://' + printed + ':' + actualPort + request.url, 'cache-control': 'no-store' });
+        return response.end();
+      }
       // The launch link carries the token once; it becomes a cookie and leaves the address bar.
       if (url.pathname === '/' && url.searchParams.has('token')) {
         if (!sameToken(url.searchParams.get('token'))) throw new HttpError(403, 'That link has expired. Use the address AgentSutra printed at startup.');
-        response.writeHead(302, { location: '/', 'set-cookie': COOKIE + '=' + token + '; HttpOnly; SameSite=Strict; Path=/' + (remote?.ownerCookieFlags(request) || ''), 'cache-control': 'no-store' });
+        response.writeHead(302, { location: '/', 'x-frame-options': 'DENY', 'set-cookie': COOKIE + '=' + token + '; HttpOnly; SameSite=Strict; Path=/' + (remote?.ownerCookieFlags(request) || ''), 'cache-control': 'no-store' });
         return response.end();
       }
       const authed = owner && sameToken(cookieOf(request));
@@ -313,7 +322,7 @@ async function run({ port = 4517, host = '127.0.0.1', demo = false, token = rand
       if (!url.pathname.startsWith('/api/')) {
         // With remote access on, nothing but the manifest and icons is served to a visitor who is not signed in.
         if (!signedIn && (remote ? !remote.publicAsset(url.pathname) : url.pathname === '/' || url.pathname === '/index.html')) {
-          response.writeHead(401, { 'content-type': 'text/html; charset=utf-8' });
+          response.writeHead(401, { 'content-type': 'text/html; charset=utf-8', 'x-frame-options': 'DENY', 'content-security-policy': "frame-ancestors 'none'" });
           return response.end('<!doctype html><meta charset="utf-8"><title>AgentSutra</title><body style="font:16px system-ui;max-width:34rem;margin:15vh auto;padding:0 1.5rem;line-height:1.5"><h1 style="font-size:1.3rem">Open AgentSutra from your terminal</h1><p>This page needs the private link that AgentSutra printed when it started. Copy that link into this browser, or run <code>node agentsutra.mjs ui</code> again.</p>' + (remote && !owner ? '<p><a href="/pair">Pair this device</a></p>' : ''));
         }
         if (request.method !== 'GET') throw new HttpError(405, 'Method not allowed.');
@@ -331,7 +340,7 @@ async function run({ port = 4517, host = '127.0.0.1', demo = false, token = rand
 
       if (url.pathname === '/api/events') {
         if (device) remote.gate('GET events');
-        response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive', 'x-accel-buffering': 'no' });
+        response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', 'x-frame-options': 'DENY', connection: 'keep-alive', 'x-accel-buffering': 'no' });
         response.write('retry: 1500\n\ndata: ' + JSON.stringify({ type: 'hello', version: VERSION }) + '\n\n');
         streams.add(response);
         if (device) { deviceStreams.add(response); remote.attachStream(response, device.id, streams); }

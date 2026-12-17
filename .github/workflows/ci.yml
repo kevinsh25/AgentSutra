@@ -61,7 +61,7 @@ jobs:
           node agentsutra.mjs export examples/demo.json codex | python3 -c 'import tomllib,sys; assert sorted(tomllib.loads(sys.stdin.read())["mcp_servers"]) == ["digest", "text"]'
   browser:
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
         with:
@@ -76,6 +76,11 @@ jobs:
           "$RUNNER_TEMP/schema/bin/pip" install jsonschema==4.25.1
       - run: '"$RUNNER_TEMP/schema/bin/python" .github/check-schema.py'
       - run: node .github/check-studio.mjs
+      - name: Browser tests of the app (a missing browser fails here)
+        env:
+          AGENTSUTRA_REQUIRE_BROWSER: '1'
+          AGENTSUTRA_TEST_CHROME: /usr/bin/google-chrome
+        run: node --test test/preview.test.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: studio-preview

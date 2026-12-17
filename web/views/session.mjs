@@ -7,6 +7,7 @@ import { ActionsStrip } from '/views/actions.mjs';
 import { CommandsButton, CommandsPanel } from '/views/commands.mjs';
 import { FilesButton, FilesPanel } from '/views/files.mjs';
 import { TerminalButton, TerminalPanel } from '/views/terminal.mjs';
+import { PreviewButton, PreviewPanel, usePreviewTarget } from '/views/preview.mjs';
 import { CandidateActions, CheckChip, CheckOutput, ParentLine, PickButton } from '/views/candidate.mjs';
 import { setupUnsettled } from '/views/setup.mjs';
 import { IssueChip } from '/views/draft.mjs';
@@ -79,6 +80,8 @@ export function SessionView({ id }) {
   const [commands, setCommands] = useState(false);
   const [files, setFiles] = useState(false);
   const [terminal, setTerminal] = useState(false);
+  const [preview, setPreview] = useState(false);
+  const previewTarget = usePreviewTarget(session);
   const project = useStore(state => state.projects.find(entry => entry.id === session?.projectId));
   const draft = useForkDraft(session, items);   // a fork's message waits in the box until the person sends something
   const [changes, setChanges] = useState(() => localStorage.getItem('sutra.changes') !== '0');
@@ -110,6 +113,7 @@ export function SessionView({ id }) {
           <${CandidateActions} session=${session} />
           <${Button} size="sm" icon="diff" kind=${changes ? 'active' : 'default'} onClick=${() => setChanges(!changes)} aria-pressed=${changes}>Changes<//>
           <${FilesButton} open=${files} onClick=${() => setFiles(!files)} />
+          ${previewTarget && html`<${PreviewButton} open=${preview} onClick=${() => setPreview(!preview)} />`}
           <${TerminalButton} open=${terminal} onClick=${() => setTerminal(!terminal)} />
           <${CommandsButton} open=${commands} onClick=${() => setCommands(!commands)} />
           <${SessionMenu} session=${session} />
@@ -131,6 +135,7 @@ export function SessionView({ id }) {
       <${ActionsStrip} session=${session} />
       <${Transcript} items=${items} session=${session} />
       ${files && html`<${FilesPanel} session=${session} onClose=${() => setFiles(false)} onShowDiff=${path => { setChanges(true); showDiff(path); }} />`}
+      ${preview && previewTarget && html`<${PreviewPanel} session=${session} target=${previewTarget} onClose=${() => setPreview(false)} />`}
       ${terminal && html`<${TerminalPanel} session=${session} onClose=${() => setTerminal(false)} />`}
       ${commands && html`<${CommandsPanel} session=${session} onClose=${() => setCommands(false)} />`}
       <div class="composer-dock">
