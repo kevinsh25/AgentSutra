@@ -390,7 +390,7 @@ test('after Stop the page is told when a program that detached itself still hold
   await k.run(session.id, 'dev');
   await k.printed(session.id, 'dev', /detached \d+/);
   const pid = Number(/detached (\d+)/.exec(await k.output(session.id, 'dev'))[1]);
-  t.after(() => { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } });
+  cleanup(t, () => { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } });   // before the folders go
   const port = (await k.state(session.id, 'dev')).port;
   await poll(() => listening(port), 'the detached server');
   const reply = await k.stop(session.id, 'dev');
@@ -496,7 +496,7 @@ test('ports handed to running actions are different, even when the system offers
   for (const dir of dirs) writeFileSync(join(dir, 'prog.mjs'), 'setInterval(() => {}, 1000);\n');
   const sessions = dirs.map((cwd, index) => ({ gone: false, meta: { id: 's_ports' + index, projectId: k.project.id, cwd } }));
   const one = await actions.start(sessions[0], 'dev'), two = await actions.start(sessions[1], 'dev');
-  t.after(() => actions.stopAll());
+  cleanup(t, () => actions.stopAll());   // before the folders go
   assert.equal(one.action.port, 41234);
   assert.notEqual(two.action.port, 41234, 'a port that is in use by a running action is not handed out again');
   assert.equal(two.action.port, 41999);

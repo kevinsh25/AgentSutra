@@ -169,7 +169,7 @@ test('Git runs only for folders the app recorded, and a folder recorded without 
   const project = { path: repo };
   await gitOps.adoptProject(project);
   assert.equal(project.git, true);
-  assert.equal(project.repo.top, realpathSync(repo));
+  assert.equal(project.repo.top, realpathSync.native(repo));
   assert.equal((await gitOps.repoInfo(join(repo))).git, true);
   // A link inside the folder that leads elsewhere leads to a folder with no record.
   if (process.platform !== 'win32') {
@@ -187,7 +187,7 @@ test('Git runs only for folders the app recorded, and a folder recorded without 
   // A saved record is used as it is, without looking again.
   const saved = { path: plain, git: true, repo: project.repo };
   await gitOps.adoptProject(saved);
-  assert.equal((await gitOps.repoInfo(plain)).root, realpathSync(repo));
+  assert.equal((await gitOps.repoInfo(plain)).root, realpathSync.native(repo));
   await gitOps.adoptProject({ path: plain, git: false });
 });
 
@@ -217,7 +217,7 @@ test('a worktree is recorded only when its .git points one level under the proje
   const head = git(repo, 'rev-parse', 'HEAD');
   const tree = join(tempDir(t, 'sutra-wt-'), 'w');
   await gitOps.addWorktree(repo, tree, 'sutra/w', head);
-  assert.equal(gitOps.adoptWorktree({ path: tree, repo }).top, realpathSync(tree));
+  assert.equal(gitOps.adoptWorktree({ path: tree, repo }).top, realpathSync.native(tree));
   const good = readFileSync(join(tree, '.git'), 'utf8');
   const cases = [
     ['a folder of its own', () => mkdirSync(join(tree, '.git'))],
@@ -254,14 +254,16 @@ test('sessions saved before the app recorded repositories get a record at start,
   writeFileSync(statePath, JSON.stringify(state));
   for (const meta of [good, bad]) gitOps.forgetFolder(meta.worktree.path);
   gitOps.forgetFolder(repo);
+  // Git marks a worktree's .git file hidden on Windows, and a hidden file cannot be opened for writing: it is removed and made again.
+  rmSync(join(bad.worktree.path, '.git'), { force: true });
   writeFileSync(join(bad.worktree.path, '.git'), 'gitdir: ./elsewhere\n');
   const { startServer } = await import('../core/server.mjs');
   const app = await startServer({ port: 0, home: kit.home, demo: true });
   t.after(() => app.close());
   await gitOps.gitReady();
-  assert.equal(app.store.state.projects[0].repo.top, realpathSync(repo), 'the record was added and saved');
+  assert.equal(app.store.state.projects[0].repo.top, realpathSync.native(repo), 'the record was added and saved');
   app.store.flush();
-  assert.equal(JSON.parse(readFileSync(statePath, 'utf8')).projects[0].repo.top, realpathSync(repo));
+  assert.equal(JSON.parse(readFileSync(statePath, 'utf8')).projects[0].repo.top, realpathSync.native(repo));
   assert.equal((await app.hub.diff(good.id)).git, true);
   const broken = await app.hub.diff(bad.id);
   assert.equal(broken.git, false);

@@ -437,7 +437,7 @@ export function createCheckpoints({ store, get, leaving, publishing, upsert, tou
   async function apply(cwd, tree) {
     const deadline = Date.now() + cap.restoreMs;
     const g = runner(cwd, deadline);
-    const root = realpathSync(cwd);
+    const root = realpathSync.native(cwd);
     if (await namedHooks(g)) throw new HttpError(409, 'This repository\'s Git config names hooks (hook.<name>.command), which could run a program, so nothing was restored.');
     const listed = await g(['ls-tree', '--full-tree', '-r', '-z', '-l', tree], { binary: true });
     const current = await g(['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { binary: true });

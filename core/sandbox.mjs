@@ -44,7 +44,7 @@ export function engineProgram(config, env = process.env) {
   return which(env.AGENTSUTRA_DOCKER || config.engine, env);
 }
 
-const real = path => { try { return realpathSync(path); } catch { return null; } };
+const real = path => { try { return realpathSync.native(path); } catch { return null; } };   // native: Windows spells a folder one way (not RUNNER~1), so two spellings cannot slip past a containment check
 const inside = (parent, child) => { const rel = relative(parent, child); return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel)); };
 const kind = path => { try { const stat = lstatSync(path); return stat.isDirectory() ? 'dir' : stat.isFile() ? 'file' : 'other'; } catch { return null; } };
 // The engines read `--mount` as one line of comma-separated `key=value` fields, CSV style: a comma starts a new field, a

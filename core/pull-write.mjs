@@ -17,6 +17,7 @@ const MAX_TITLE = 256, MAX_BODY = 60000, MAX_SUBJECTS = 50;
 const METHODS = { merge: '--merge', squash: '--squash', rebase: '--rebase' };
 const TRUSTED = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 const FOLLOW_LIMIT = 30000;
+const STOP_WAIT_MS = 4000;
 export const FOLLOW_MIN_MS = 60000, DEFAULT_ROUNDS = 3, MAX_ROUNDS = 10;
 // What an unattended push may carry. Anything under these names runs code with the repository's secrets or on a developer's machine.
 const PUSH_BYTES = 5 * 1024 * 1024, PUSH_SCAN_BYTES = 50 * 1024 * 1024, PUSH_FILES = 200, PUSH_SECONDS = 120, PUSH_TRIES = 3, CHECK_NAME = 100;
@@ -71,6 +72,7 @@ const whyFailed = (result, what) => {
 };
 
 export function createPullWrite({ store, get, leaving, touch, note, pull, publish, send, followMs = FOLLOW_MIN_MS }) {
+  let stopped = false;   // set when the app is closing: no round starts another step
   // The session's own published branch on a GitHub remote, or a refusal that says why not.
   async function target(session) {
     const { meta } = session, published = meta.published, tree = meta.worktree;
@@ -262,14 +264,18 @@ export function createPullWrite({ store, get, leaving, touch, note, pull, publis
     session.publishing = true;   // the agent cannot be messaged while Git works
     try {
       const here = (await git(tree.path, ['rev-parse', '--abbrev-ref', 'HEAD'])).stdout.trim();
+      if (stopped) return;
       if (here !== branch) return refuse('the worktree is on ' + (here || 'no branch') + ', not on ' + branch + '.');
       const status = await git(tree.path, ['status', '--porcelain', '--untracked-files=all', '--ignore-submodules=all']);
+      if (stopped) return;
       if (status.code !== 0) return refuse('the worktree could not be read.');
       if (status.stdout.split('\n').some(Boolean)) return final('Follow-up did not push the branch: the agent left changes that are not committed. They are waiting for you to review and publish them with Publish branch.');
       const reason = await inspect(tree, published.head || '');
+      if (stopped) return;
       if (reason) return refuse(reason);
       let env;
       try { env = await pushEnv(tree.path); } catch (error) { return refuse(error.message.replace(/^This/, 'this').replace(/\.$/, '') + '.'); }
+      if (stopped) return;
       const result = await git(tree.path, ['push', '--no-follow-tags', '--recurse-submodules=no', '--', remote, 'refs/heads/' + branch + ':refs/heads/' + branch],
         { timeout: PUSH_SECONDS * 1000, group: true, network: true, env });
       if (result.code !== 0) {
@@ -289,7 +295,7 @@ export function createPullWrite({ store, get, leaving, touch, note, pull, publis
     if (!f?.on || !idle(session)) return;
     if (session.meta.mode === 'full' && !f.fullAccessOk) return stopWith(session, id, 'the permission mode is now Full access, which you did not confirm for follow-up.');
     const read = await pull(id);
-    if (!read.available) return;
+    if (stopped || !read.available) return;
     const p = read.pull;
     if (p.state !== 'open') return;
     f = session.meta.followUp;
@@ -326,18 +332,25 @@ export function createPullWrite({ store, get, leaving, touch, note, pull, publis
   }
 
   let timer = null;
-  const running = new Set();
+  const running = new Map();   // session -> the round that is running for it
   function start(sessions) {
     if (timer) return;
-    timer = setInterval(async () => {
+    stopped = false;
+    timer = setInterval(() => {
       for (const session of sessions()) {
+        if (stopped) return;
         if (!session.meta.followUp?.on || running.has(session)) continue;
-        running.add(session);
-        try { await follow(session); } catch { /* the next round tries again */ } finally { running.delete(session); }
+        const round = follow(session).catch(() => { /* the next round tries again */ }).finally(() => running.delete(session));
+        running.set(session, round);
       }
     }, Math.max(followMs, 1)).unref();
   }
-  const stop = () => { clearInterval(timer); timer = null; };
+  // Settles when the rounds that were running have stopped. A round checks `stopped` before each step, so what is left to wait for is
+  // the one Git or gh program that is running: until it ends, Windows will not let the session's folder be removed.
+  function stop() {
+    clearInterval(timer); timer = null; stopped = true;
+    return Promise.race([Promise.allSettled([...running.values()]), new Promise(done => setTimeout(done, STOP_WAIT_MS).unref())]);
+  }
 
   return { pullDraft: draft, pullCreate: create, pullMerge: merge, followSet: setFollow, followStart: start, followStop: stop };
 }

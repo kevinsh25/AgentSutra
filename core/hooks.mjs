@@ -21,6 +21,8 @@ export const BODY_LIMIT = 256 * 1024;
 export const ACCEPTED_PER_MINUTE = 30;   // per automation
 export const FAILED_PER_MINUTE = 60;     // everyone together
 export const READ_MS = 10000;            // the whole body must arrive within this time
+export const LINGER_MS = 1000;           // after a refusal, how long the connection stays open to let the sender read the answer
+export const LINGER_BYTES = 256 * 1024;  // and how much of the unwanted body is thrown away in that time before the socket is left unread
 export const TIMESTAMP_WINDOW = 5 * 60;  // seconds either way
 export const REMEMBERED = 300;           // delivery ids and signature pairs kept per automation
 const MINUTE = 60000;
@@ -60,12 +62,21 @@ export function createHooks({ scheduler, root, clock = Date.now, readMs = READ_M
   };
   // Answers and stops reading: the rest of a body that is not wanted is never taken in, and the connection is closed once the answer is out.
   const refuse = (request, response, status, body) => {
-    request.pause();
-    reply(response, status, body, true);
     const socket = request.socket;
-    // Closing a socket that still has unread data resets it, and the sender may then never see the answer: so the answer gets a moment to arrive.
-    setTimeout(() => socket.destroy(), 1000).unref();
-    response.once('finish', () => setTimeout(() => socket.destroy(), 300).unref());
+    request.pause();
+    // Node closes the socket by itself as soon as an answer with "Connection: close" is out. Closing a socket that still holds unread data
+    // sends a reset, and on macOS and BSD a reset throws away what the sender has not read yet, so the sender never sees the answer.
+    // So this socket is only half-closed at that point (a FIN). What still arrives is thrown away, never kept, up to LINGER_BYTES, then
+    // the socket is not read at all, so the sender's own buffers fill and it has to wait. After LINGER_MS the socket is destroyed.
+    let discarded = 0;
+    const onData = chunk => { discarded += chunk.length; if (discarded > LINGER_BYTES) socket.pause(); };
+    socket.destroySoon = () => { if (!socket.destroyed) socket.end(); };
+    socket.on('data', onData);
+    socket.once('close', () => socket.off('data', onData));
+    setTimeout(() => socket.destroy(), LINGER_MS).unref();
+    reply(response, status, body, true);
+    // The parser has its own reader on the socket: let the unwanted body run through it (nothing is collected) so the socket keeps draining.
+    response.once('finish', () => request.resume());
   };
   const tooBig = () => new HttpError(413, 'The body is larger than ' + BODY_LIMIT / 1024 + ' KB.');
 

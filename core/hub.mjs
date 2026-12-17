@@ -284,6 +284,7 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     };
   }
 
+  let shutDown = false;   // the app is closing: an agent that finishes starting now is ended at once
   async function runTurn(session, text, userItemId, files = [], itemId = userItemId) {
     session.busy = true;
     session.stopping = false;
@@ -296,18 +297,28 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
       if (session.meta.check) { checks.forget(session); touch(session, { check: undefined }); }   // its result was for the files as they were
       if (!isDirectory(session.meta.cwd)) throw new Error('The working folder ' + session.meta.cwd + ' no longer exists.');
       if (!session.driver) {
-        const driver = await providers.open(session.meta.provider, context(session));
+        session.opening = providers.open(session.meta.provider, context(session));   // shutdown waits for it, so that no agent is left starting
+        let driver;
+        try { driver = await session.opening; } finally { session.opening = null; }
         // The session may have been deleted while the agent was starting. Nothing else would ever stop it.
         if (session.removing || session.gone) { try { await driver.close(); } catch { /* already gone */ } leaving(session); }
-        session.driver = driver;
+        if (shutDown) { try { await driver.close(); } catch { /* already gone */ } session.stopping = true; }   // the app is closing: nothing is sent to it
+        else session.driver = driver;
       }
-      // Right before the agent is handed the message: the files as they are now. It never fails or holds up the turn for long.
-      const marks = await checkpoints.before(session, itemId);
-      if (marks && itemId) upsert(session, { id: itemId, ...marks });
-      const lead = checkpoints.takeNote(session, text);   // after a restore, the first message says so
-      carry = fork.prepareCarry(session, text);   // after a fork or a change of agent, the earlier conversation, quoted; used up only once the agent has taken the message
-      await session.driver.send([lead, carry?.text, text].filter(Boolean).join('\n\n'), files);
-      if (!session.stopping) carry?.commit(itemId);
+      // Stop can arrive while the agent is still starting, when there is no driver to interrupt yet. The turn then ends before the message is sent.
+      if (!session.stopping) {
+        // Right before the agent is handed the message: the files as they are now. It never fails or holds up the turn for long.
+        session.starting = checkpoints.before(session, itemId);   // shutdown waits for it: it is Git running in the session's folder
+        let marks;
+        try { marks = await session.starting; } finally { session.starting = null; }
+        if (marks && itemId) upsert(session, { id: itemId, ...marks });
+        const lead = checkpoints.takeNote(session, text);   // after a restore, the first message says so
+        if (!session.stopping) {
+          carry = fork.prepareCarry(session, text);   // after a fork or a change of agent, the earlier conversation, quoted; used up only once the agent has taken the message
+          await session.driver.send([lead, carry?.text, text].filter(Boolean).join('\n\n'), files);
+          if (!session.stopping) carry?.commit(itemId);
+        }
+      }
     } catch (error) {
       if (!session.stopping) failed = error;
     }
@@ -1016,17 +1027,18 @@ export function createHub({ store, providers, commandLimitMs, followMs, checkpoi
     setupAction, stopSetup, setupOutput: id => { const session = get(id); return { setup: session.meta.setup || null, output: plain(setups.output(session)) }; },
     // Settles once every agent has gone.
     shutdown() {
+      shutDown = true;
       const closing = [];
-      review.followStop();
+      closing.push(review.followStop());   // a follow-up round that is running ends its program before the folders can go
       closing.push(sandbox.stopAll());
       for (const session of sessions.values()) {
         session.stopping = true;
         if (session.busy) { session.meta.status = 'idle'; store.saveMeta(session.meta); }
         flush(session);
-        closing.push(closeDriver(session), checks.stop(session), commands.stop(session), terminals.stopSession(session.meta.id), leaveSetup(session), actions.stopSession(session));
+        closing.push(Promise.resolve(session.starting).catch(() => {}), Promise.resolve(session.opening).catch(() => {}), closeDriver(session), checks.stop(session), commands.stop(session), terminals.stopSession(session.meta.id), leaveSetup(session), actions.stopSession(session));
       }
       store.flush();
-      return Promise.all(closing);
+      return Promise.all(closing).finally(() => { shutDown = false; });   // reset: a test shuts the hub down and uses it again
     }
   };
 }

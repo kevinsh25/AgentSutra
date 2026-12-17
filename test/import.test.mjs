@@ -553,9 +553,12 @@ const nested = depth => { let value = 'bottom'; for (let i = 0; i < depth; i++) 
 test('tool input nested 3000 levels is cut at import, counted in the note, and the session can still be exported', async t => {
   const { homes, repo, project, doImport, call, raw } = await setup(t);
   const base = { cwd: repo, sessionId: CLAUDE_ID };
+  // The deep part is written as text: JSON.stringify recurses, and on Windows (a smaller stack) it fails at this depth before the app is involved.
+  const text = JSON.stringify({ ...base, type: 'assistant', message: { id: 'a', role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: 'Custom', input: { deep: '@@deep@@', fine: 'x' } }] } })
+    .replace('"@@deep@@"', () => '{"n":'.repeat(3000) + '"bottom"' + '}'.repeat(3000));
   claudeFile(homes, repo, CLAUDE_ID, [
     { ...base, type: 'user', message: { role: 'user', content: 'deep' } },
-    { ...base, type: 'assistant', message: { id: 'a', role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: 'Custom', input: { deep: nested(3000), fine: 'x' } }] } }
+    text
   ]);
   const { session } = await doImport({ agent: 'claude', id: CLAUDE_ID, projectId: project.id });
   const view = await call('GET', 'sessions/' + session.id);
