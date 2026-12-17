@@ -58,6 +58,7 @@ AgentSutra becomes an app for running coding agents, not only a manager for thei
 - **Fork from here** under your messages that have a checkpoint: a new session in a new worktree with the checkpoint's files, the earlier turns as read-only history, and your message in the message box ([guide](docs/sessions.md)).
 - **Continue with…** swaps the agent and model of a resting session, keeping its worktree, branch and transcript. The next message carries the earlier conversation as a capped, quoted block with saved keys removed. Cost is kept per agent, also on the Usage page. Refused for comparison candidates and team sessions.
 - Opt-in Web Push notifications for paired devices ([guide](docs/remote.md)). The app sends an empty, signed push when a session needs you (at most 30 an hour per device) and when a turn ends in a session you started yourself (at most 10 an hour). Only the addresses of known push services are accepted. Not tried against real push services or a real phone.
+- A Preview panel for a session's running action server ([guide](docs/preview.md)), and Markdown files rendered in Files with a switch to the source.
 
 ### Changed
 
@@ -83,6 +84,8 @@ AgentSutra becomes an app for running coding agents, not only a manager for thei
 - In *Plan only* mode the built-in agent can no longer save memory notes.
 - Twelve compiler warnings in the macOS catalogue app. Eight about concurrency remain and need a Mac to fix safely.
 - The diff of new files no longer follows links. A new file that is a link is shown as the link's text, as Git shows it, instead of the contents of the file it points to, and a new file with more than one name is not shown. This applies to the Changes panel, a paired device's view, hand-off patches and exports.
+- An action's **Open** link pointed at `http://127.0.0.1:<port>`, a host that also holds the app's launch cookie, so a server an agent wrote could receive it. Servers are now shown and linked under `preview.localhost`, where no cookie of the app exists. Links to this computer in Markdown, conversation text and Files are rewritten to that name or shown as text. A run now answers under the one loopback name it prints; other loopback names are redirected or refused.
+- The Markdown renderer no longer overflows or freezes on deeply nested or very long input, and falls back to the text on failure. Every answer now refuses framing. The desktop app grants permissions only to its own page in the main frame.
 - The session menu is reachable with the Changes panel open and on narrow screens.
 - What an agent says after it was closed no longer reaches the session or its cost.
 

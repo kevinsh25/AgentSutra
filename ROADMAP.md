@@ -58,7 +58,7 @@ Some differences are deliberate. AgentSutra has no telemetry, no account, no rel
 
 While those were being built we looked again, this time also at Paradev (formerly Superset), Sculptor, Opcode, Happy, Omnara, CCManager, Nimbalyst (formerly Crystal), Zed's agent panel and the hosted agents (Codex, Claude Code on the web, Cursor, Copilot, Jules, Devin). Most of this comes from their READMEs; Conductor's site and the Codex app documentation could not be reached, and the hosted agents are described from search results or memory. This is what would still be missing, in the order we think people would miss it.
 
-1. **A live preview of the worktree's app.** Each workspace gets its own dev-server port, the running app shows in a pane, and you can click an element to send it to the agent. Vibe Kanban, Paradev, Orca and Paseo have this. A preview pane is not a general browser, so the "no built-in browser" line below needs another look.
+1. **A live preview of the worktree's app.** The Preview panel is built. Clicking an element to send it to the agent is not: it would need a proxy on the app's own origin, which the cookie rules forbid.
 2. **The rest of the Git lifecycle.** Done, except stacked pull requests: updating a session's branch from its base (a merge, not a rebase), handing conflicts to the agent, drafted commit and pull request text, and reverting a merge.
 3. **Notifications on the phone.** Built as opt-in Web Push with no content in the push. Not yet tried against real push services or a real phone.
 4. **A terminal mode for any command-line agent.** Running an agent's own terminal interface in the app, for agents that speak no structured protocol (Cursor Agent, Copilot CLI, Amp, Droid, Kiro, Pi).
