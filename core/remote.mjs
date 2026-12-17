@@ -3,6 +3,7 @@ import { appendFileSync, existsSync, readFileSync, statSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createPush, pushEndpoint } from './push.mjs';
 import { HttpError, newId, record, writeAtomic } from './util.mjs';
 
 // Reaching AgentSutra from a phone or tablet.
@@ -52,7 +53,12 @@ export const DEVICE_ROUTES = {
   'POST sessions/:id/messages': true,
   'POST sessions/:id/interrupt': true,
   'POST sessions/:id/permissions/:id': true,   // "always" from a device is answered as a plain "allow": see deviceDecision
-  'GET sessions/:id/attachments/:id': true     // pictures and files already shown in a conversation the device can read
+  'GET sessions/:id/attachments/:id': true,    // pictures and files already shown in a conversation the device can read
+  // A device manages only its own notification subscription (core/routes/remote.mjs): the device is the one the cookie names, never one from the request.
+  'GET push': true,
+  'POST push': body => Object.keys(body).length === 0,   // makes the notification key if there is none, and returns its public half
+  'PUT push': body => Object.keys(body).every(key => key === 'endpoint'),   // the route itself refuses a missing or wrong address
+  'DELETE push': true
 };
 
 // "Always allow" can change an agent's permission mode or save rules into the project, and those
@@ -174,11 +180,32 @@ export function createRemote({ root, publicHost, tlsCert, tlsKey, recheckMs = 50
   } catch { /* none yet, or unreadable: nobody is paired */ }
   const byHash = () => new Map(devices.map(device => [device.hash, device]));
   const persist = () => writeAtomic(devicesPath, JSON.stringify({ version: 1, devices }, null, 2), 0o600);
-  const visible = d => ({ id: d.id, name: d.name, createdAt: d.createdAt, lastSeen: d.lastSeen, lastAddr: d.lastAddr, expiresAt: d.expiresAt });
+  const visible = d => ({ id: d.id, name: d.name, createdAt: d.createdAt, lastSeen: d.lastSeen, lastAddr: d.lastAddr, expiresAt: d.expiresAt, notifications: !!d.push && !d.push.broken && valid(d), notificationsBroken: !!d.push?.broken && valid(d) });
 
   // A device is valid until it has gone unused for DEVICE_DAYS. A clock moved far into the past
   // would otherwise stretch that, so an expiry further away than the lifetime is refused too.
   const valid = (device, now = Date.now()) => now < device.expiresAt && device.expiresAt - now <= LIFETIME + 86400000;
+
+  // ---- notifications (core/push.mjs): the subscription's address is kept with the device and is never shown ----
+  function setPush(id, endpoint, keyId = '') {
+    const device = devices.find(d => d.id === id);
+    if (!device) return false;
+    if (endpoint) device.push = { endpoint, keyId, since: Date.now() }; else delete device.push;
+    persist();
+    log(endpoint ? 'push-on' : 'push-off', { name: device.name, id });
+    return true;
+  }
+  // A push service answered 401 or 403: it does not accept our key for this subscription. It is kept, marked, so the page can say so.
+  function markBroken(id) {
+    const device = devices.find(d => d.id === id);
+    if (!device?.push || device.push.broken) return;
+    device.push.broken = true;
+    persist();
+    log('push-broken', { name: device.name, id });
+  }
+  // Only devices that are still signed in are sent to: a phone nobody uses any more must not stay a target until it next shows its cookie.
+  const push = createPush({ root, targets: () => devices.filter(d => d.push && !d.push.broken && valid(d)), markBroken,
+    drop: (id, why) => { if (setPush(id, '')) log(why, { id }); }, log });
 
   // ---- the log the Devices page shows --------------------------------------
   function log(event, fields = {}) {
@@ -323,6 +350,13 @@ export function createRemote({ root, publicHost, tlsCert, tlsKey, recheckMs = 50
   let timer = null;
   const dropStream = (response, entry) => { watching.delete(response); entry.streams.delete(response); try { response.end(); response.destroy(); } catch { /* already closed */ } };
   function recheck() {
+    // A device that expired is removed here, with its subscription address, not only when it next presents its cookie.
+    const expired = devices.filter(d => !valid(d));
+    if (expired.length) {
+      devices = devices.filter(d => valid(d));
+      persist();
+      for (const d of expired) log('expired', { name: d.name, id: d.id });
+    }
     for (const [response, entry] of watching) {
       const device = devices.find(d => d.id === entry.id);
       if (!device || !valid(device)) dropStream(response, entry);
@@ -399,7 +433,7 @@ export function createRemote({ root, publicHost, tlsCert, tlsKey, recheckMs = 50
   return {
     tls, publicHost, certificate,
     listening(actualPort, actualTunnelPort = 0) { port = actualPort; tunnelPort = actualTunnelPort; timer ??= setInterval(recheck, recheckMs).unref(); },
-    preflight, authenticate, createCode, claim, revoke, revokeAll, readLog,
+    push, setPush, pushEndpoint, preflight, authenticate, createCode, claim, revoke, revokeAll, readLog,
     list: () => devices.map(visible),
     publicAsset: path => path === '/manifest.webmanifest' || path === '/icon.svg' || path.startsWith('/icons/'),
     // The owner's cookie is Secure when the connection is HTTPS. On plain loopback it is not, because
@@ -429,6 +463,6 @@ export function createRemote({ root, publicHost, tlsCert, tlsKey, recheckMs = 50
         remote: { enabled: true, device: device.name } };
     },
     sessionForDevice, replyForDevice,
-    close() { clearInterval(timer); endStreams(); }
+    close() { clearInterval(timer); push.close(); endStreams(); }
   };
 }
