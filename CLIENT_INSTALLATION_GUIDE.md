@@ -106,6 +106,29 @@ node agentsutra.mjs export examples/demo.json vscode
 
 Use the command palette to open your user MCP configuration or use a trusted workspace's `.vscode/mcp.json`. Merge the entries under `servers`. Review trust prompts and start the servers using **MCP: List Servers**. Keep machine-specific paths out of shared workspace settings. [VS Code MCP documentation](https://code.visualstudio.com/docs/agent-customization/mcp-servers)
 
+#### Check discovery and calls in a clean editor
+
+From a full checkout, review [the two local demo servers](examples/demo-server.mjs) first. They need no API credentials. For the automated check, pass the **desktop executable** for VS Code 1.151.1, adjusting the path for your installation. On Linux with a display, run
+
+```sh
+node --version
+node agentsutra.mjs check examples/demo.json
+node agentsutra.mjs probe examples/demo.json
+node test/check-vscode.mjs /usr/share/code/code
+```
+
+On a headless Linux machine with Xvfb, prefix the last command with `xvfb-run -a`. The test creates a temporary workspace, writes only the demo export into its `.vscode/mcp.json`, and starts a separate editor profile with installed extensions disabled. Workspace trust is disabled for this disposable test instance. The [test extension](test/vscode-smoke/index.cjs) asks the editor to start those servers, waits for its tool list, then calls each tool through `vscode.lm.invokeTool`. It sends no chat prompt. The launcher removes the workspace and profile on exit. No edits to your normal settings are needed.
+
+Verified on Debian 13 x64 with Node 22.24.0 and VS Code 1.151.1 under Xvfb. The isolated cloud runner used a disposable editor wrapper with GPU acceleration and the Chromium sandbox disabled. The editor logged a catalogue policy warning, but both local servers started. The redacted results were
+
+| Stage | Actual result |
+| --- | --- |
+| CLI discovery | Two servers ready, no tools called |
+| VS Code discovery | Two tools from text and one from digest |
+| VS Code calls on “Red green blue” | `word_count` returned `3`, `uppercase` returned `RED GREEN BLUE`, and `sha256` matched the local Node digest |
+
+For a manual check, open an empty folder in a separate VS Code profile, put the demo export in a new `.vscode/mcp.json`, then use **MCP: List Servers**. Review the commands and start the two servers. Record discovery independently of any tool result. If chat is available, ask it to use `word_count` on “Red green blue” and inspect the tool call for `3`. Stop both servers, close the folder and remove the temporary folder and profile. If your editor policy blocks MCP, report that separately. A passing CLI probe alone cannot verify editor access.
+
 ## Optional Go and SwiftUI components
 
 From the complete source checkout on macOS 14.5 or newer with Go and Xcode installed, build and start the services.
