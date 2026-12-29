@@ -13,6 +13,7 @@ import { NewSession } from '/views/new.mjs';
 import { SearchBox, useSearchKeys } from '/views/search.mjs';
 import { SessionView } from '/views/session.mjs';
 import { SettingsView } from '/views/settings.mjs';
+import { TeamView } from '/views/team.mjs';
 
 function SessionLink({ session, active, providers }) {
   const provider = providers.find(entry => entry.id === session.provider);
@@ -29,7 +30,7 @@ function Sidebar({ route }) {
   const sessions = useStore(s => s.sessions);
   const providers = useStore(s => s.providers);
   const [showArchived, setShowArchived] = useState(false);
-  const searching = useStore(s => !!(s.searchQuery || '').trim());
+  const searching = useStore(s => !!(s.searchQuery || '').trim() || !!s.searchOpen);   // the palette's list replaces the session list while it is open
   const [, tick] = useState(0);
   useEffect(() => { const timer = setInterval(() => tick(n => n + 1), 60000); return () => clearInterval(timer); }, []);
 
@@ -57,7 +58,7 @@ function Sidebar({ route }) {
   return html`<nav class="sidebar" aria-label="Sessions">
     <a class="brand" href="#/new"><img src="/icon.svg" width="24" height="24" alt="" /><span>AgentSutra</span></a>
     ${!device && html`<a class="btn btn-primary new-btn" href="#/new"><${Icon} name="plus" /> New session</a>`}
-    ${!device && html`<${SearchBox} />`}
+    <${SearchBox} />
     <div class=${'nav-scroll' + (searching ? ' hidden' : '')}>
       ${waiting > 0 && html`<div class="nav-alert"><${Icon} name="shield" size=${14} /> ${waiting} ${waiting === 1 ? 'session needs' : 'sessions need'} your approval</div>`}
       ${groups.map(({ project, rows }) => html`<section key=${project.id}>
@@ -66,9 +67,9 @@ function Sidebar({ route }) {
         ${rows.map(row => row.session
           ? html`<${SessionLink} key=${row.session.id} session=${row.session} active=${route.view === 's' && route.id === row.session.id} providers=${providers} />`
           : html`<div class="nav-group" key=${row.group}>
-              <a class=${'nav-session group-head' + (route.view === 'g' && route.id === row.group ? ' active' : '')} href=${'#/g/' + row.group}>
-                <${Icon} name="columns" size=${14} /><span class="nav-title">${row.members[0].title}</span><span class="nav-time">${row.members.length} agents</span></a>
-              ${row.members.map(member => html`<${SessionLink} key=${member.id} session=${{ ...member, title: providers.find(p => p.id === member.provider)?.label || member.provider }}
+              <a class=${'nav-session group-head' + (route.view === (row.group.startsWith('t_') ? 't' : 'g') && route.id === row.group ? ' active' : '')} href=${(row.group.startsWith('t_') ? '#/t/' : '#/g/') + row.group}>
+                <${Icon} name=${row.group.startsWith('t_') ? 'branch' : 'columns'} size=${14} /><span class="nav-title">${row.members[0].title}</span><span class="nav-time">${row.group.startsWith('t_') ? 'team of ' + row.members.length : row.members.length + ' agents'}</span></a>
+              ${row.members.map(member => html`<${SessionLink} key=${member.id} session=${{ ...member, title: member.teamRole === 'worker' ? member.title : (member.teamRole === 'lead' ? 'Lead · ' : '') + (providers.find(p => p.id === member.provider)?.label || member.provider) }}
                 active=${route.view === 's' && route.id === member.id} providers=${providers} />`)}
             </div>`)}
       </section>`)}
@@ -109,7 +110,7 @@ function App() {
   if (!ready) return html`<div class="boot">Starting AgentSutra…</div>`;
   // A paired device opens on the approvals and sees only sessions; the server refuses everything else anyway.
   const phone = device && !['s', 'g', 'home'].includes(route.view);
-  const view = device && (phone || route.view === 'home') ? html`<${PhoneHome} />` : { new: html`<${NewSession} />`, s: html`<${SessionView} key=${route.id} id=${route.id} />`, g: html`<${CompareView} key=${route.id} id=${route.id} />`,
+  const view = device && (phone || route.view === 'home') ? html`<${PhoneHome} />` : { new: html`<${NewSession} />`, s: html`<${SessionView} key=${route.id} id=${route.id} />`, g: html`<${CompareView} key=${route.id} id=${route.id} />`, t: html`<${TeamView} key=${route.id} id=${route.id} />`,
     home: html`<${DashboardView} />`, models: html`<${ModelsView} />`,
     mcp: html`<${McpView} />`, agents: html`<${AgentsView} />`, automations: html`<${AutomationsView} />`, settings: html`<${SettingsView} />` }[route.view] || html`<${NewSession} />`;
   return html`<div class=${'shell' + (menu ? ' menu-open' : '')}>

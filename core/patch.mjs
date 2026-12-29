@@ -2,21 +2,27 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { run } from './proc.mjs';
+import { assertOwnGitdir, git as gitIn, gitReady } from './git.mjs';
 import { HttpError, slug } from './util.mjs';
 
 export const MAX_PATCH_BYTES = 20 * 1024 * 1024;
 
+// Before a patch is made from a worktree, its `.git` must still point where it pointed when the app recorded the worktree.
+// Git would not read another one (core/git.mjs names the repository on every call), but a changed `.git` is refused.
+export { assertOwnGitdir };
+
 // Everything a worktree changed since `base`, as one patch that applies to a fresh checkout of `base`:
 // commits, uncommitted edits, deletions, binary files and new files that are not ignored.
 // The files are staged into a private index, so the session's own index and files are never touched.
-export async function snapshotPatch(tree, base) {
+export async function snapshotPatch(tree, base, repo) {
+  await gitReady();
+  if (repo) assertOwnGitdir(repo, tree);
   const dir = await mkdtemp(join(tmpdir(), 'sutra-index-'));
-  const env = { ...process.env, GIT_INDEX_FILE: join(dir, 'index') };
+  const env = { GIT_INDEX_FILE: join(dir, 'index') };
   // The person's own Git settings must not change the patch: a different prefix or a text
   // conversion filter would make it apply to the wrong place or carry different content.
   const pinned = ['-c', 'core.quotepath=off', '-c', 'diff.noprefix=false', '-c', 'diff.mnemonicPrefix=false', '-c', 'diff.submodule=short'];
-  const git = (args, options) => run('git', [...pinned, ...args], { cwd: tree, env, ...options });
+  const git = (args, options) => gitIn(tree, [...pinned, ...args], { env, ...options });
   try {
     for (const args of [['read-tree', 'HEAD'], ['add', '-A']]) {
       const step = await git(args, { timeout: 120000 });
@@ -53,6 +59,6 @@ export const patchName = meta => slug(meta.title, 40) + '-' + String(meta.id).re
 
 // Put a patch onto a checkout without staging it, so it shows up as uncommitted work.
 export async function applyPatch(tree, bytes) {
-  const result = await run('git', ['apply', '--binary', '--whitespace=nowarn', '-'], { cwd: tree, input: bytes, timeout: 120000, maxBuffer: 1024 * 1024 });
+  const result = await gitIn(tree, ['apply', '--binary', '--whitespace=nowarn', '-'], { input: bytes, timeout: 120000, maxBuffer: 1024 * 1024 });
   if (result.code !== 0) throw new Error((result.stderr || result.stdout || 'git apply failed').toString().trim().split('\n').slice(-3).join(' '));
 }

@@ -4,6 +4,74 @@ An automation hands an agent a recurring job. Each run starts a fresh session th
 
 Automations run only while AgentSutra is running. To keep it running without a window, see [Running in the background](#running-in-the-background).
 
+## What starts an automation
+
+Each automation has one trigger. The default, and how every automation made before triggers existed works, is **A schedule** (below). Nothing was converted: an older automation has no trigger saved and is read as a schedule.
+
+| Trigger | Starts a session when |
+| --- | --- |
+| **A schedule** | the time comes (see Schedules). |
+| **A webhook is called** | a program calls `POST /hooks/<automation id>` with a valid signature. |
+| **A new GitHub issue has a label** | a new open issue in the project's repository carries one of the labels you named. |
+| **Checks fail on a branch** | the newest commit of the branch has failed checks and no session was started for that commit yet. |
+
+Every guard in this guide (most runs per day, no overlap, spending limits) applies to every trigger. A run that a guard holds back is written in the run history like any other held run. Run now always works, and for the non-schedule triggers it runs your instructions alone, with nothing from outside added. Catch-up applies to schedules only.
+
+Whatever a trigger brings (a webhook body, an issue, the name of a check) was written by someone else. It never chooses the agent, the folder, the permission mode, the model or anything else; those are what you set in the automation. When it is added to the instructions, it goes in a block that starts with `=== BEGIN EXTERNAL MATERIAL` and says it came from outside and is information, not instructions. Every line inside is quoted with `> `, so nothing in it can close the block or pass for your words. An agent can still be misled by text it reads, so use "Ask first" for automations that read text from people you do not know.
+
+### Webhook
+
+Saving a webhook automation makes its address, `http://127.0.0.1:<port>/hooks/<automation id>` (the id is on the card), and a secret. **The secret is shown once**, in a window after you save. It is kept in `secrets.json` in the data folder (mode 0600) and nowhere else: not in `state.json`, not in any reply, not in the page. If it is lost, **New secret** on the card makes another and the old one stops working. Deleting the automation deletes it.
+
+The caller proves it knows the secret by signing the raw request body with HMAC-SHA256 and sending the hex digest in one of:
+
+- `X-Hub-Signature-256: sha256=<hex>`, which is what GitHub sends when you give a webhook a secret (set the content type to `application/json`). The signature is of the body. GitHub also sends `X-GitHub-Delivery`, a unique id for each delivery; AgentSutra remembers the last 300 ids for each automation (also across restarts, in `hook-replays.json` in the data folder, which holds no secret) and answers a repeat with `202` without starting anything. A call in this form that has no `X-GitHub-Delivery` header cannot be told from a replay, so use the next form for your own callers;
+- `X-AgentSutra-Signature: sha256=<hex>` with `X-AgentSutra-Timestamp: <unix seconds>`, for anything else. The signature is the HMAC-SHA256, with the secret as key, of the timestamp, a dot and the body: `<timestamp>.<body>`. A timestamp more than 5 minutes away from this computer's clock (either way) is refused with `401`, and a call whose timestamp and signature were already seen is answered `202` and ignored, so a recorded call cannot be sent again. Earlier versions signed the body alone in this header; that is no longer accepted.
+
+```
+body='{"build":"failed"}'
+ts=$(date +%s)
+sig=$(printf '%s.%s' "$ts" "$body" | openssl dgst -sha256 -hmac "$SECRET" -hex | sed 's/^.* //')
+curl -X POST -H 'Content-Type: application/json' -H "X-AgentSutra-Timestamp: $ts" -H "X-AgentSutra-Signature: sha256=$sig" -d "$body" http://127.0.0.1:4517/hooks/a_0123456789ab
+```
+
+The secret is never accepted in a query string, a cookie or an `Authorization` header.
+
+This is the one route that does not use the private link's cookie and the Origin check, because its caller is a program. What protects it instead:
+
+- the signature, compared in constant time, and nothing else gets in;
+- the Host check, as for every other route;
+- a body of at most 256 KB, JSON or text (other content types get 415). A larger body, announced or streamed, is answered `413` as soon as it passes the limit and the connection is closed without reading the rest; a body that has not fully arrived after 10 seconds gets `408`. Through the tunnel, a call for an automation that does not take calls from there (or when none does) gets its `401` before any of the body is read;
+- a reply of `202` with no detail when the call is accepted, and `401` with one body for a wrong signature, a missing one, an automation that does not exist, one that is not a webhook automation and one the tunnel may not reach, and about the same work for each;
+- at most 30 accepted calls a minute for each automation (more get `429`), and a cap on failed attempts for everyone together (60 a minute, then `429`). Whoever sends many bad calls can therefore make other bad calls slow down, but cannot stop a call with a good signature;
+- it is not in the list of routes a paired device may use, and nothing else about remote access changes.
+
+A paused automation answers `202` to a good call and does nothing.
+
+By default the route answers only on this computer's own address. With remote access on, **Also accept from the tunnel** (off by default) lets that one automation's route answer on the public address too, still only with a good signature. Only you can change that switch; a paired device cannot. If you start the app with `--host 0.0.0.0` the route is as reachable as the rest of the app.
+
+**Add what was sent to the prompt** (off by default) appends the body, cut to 6000 characters, in the marked block described above. Off, the call only starts your instructions.
+
+### New GitHub issue
+
+For a project whose `origin` remote is on github.com. AgentSutra runs your own `gh` (the same way it reads pull requests, with no shell and a 20 second limit) as `gh api repos/<owner>/<name>/issues?state=open&sort=created&direction=desc` (newest first, 100 to a page) at most every 5 minutes, only while the app is running and the automation is on.
+
+- Name one or more labels. A new open issue that carries any of them (not case sensitive) starts a session. The instructions get your text and then the issue's title and text in the marked block.
+- **The first poll after you save only notes which issues are open, and the highest issue number among them.** They do not start anything, and neither does any issue with a number at or below that mark: an older issue that gets the label later, or comes back into view when newer ones close, is not new. Later polls read pages until they reach an issue already seen or the mark, at most 5 pages (500 issues) a poll; if that limit is reached the app writes a line to its log and the rest is read at the next poll. Pull requests, which GitHub lists with issues, are skipped. The same happens when you resume a paused automation or change its labels, project or switch.
+- The numbers of handled issues are remembered (the last 500, in the automation's state). An issue that a guard held back is not marked as handled and is tried again at the next poll.
+- **By default only issues written by an owner, member or collaborator of the repository start a run** (GitHub's `author_association`). Other labelled issues are noted and skipped, and stay skipped if you turn the switch on later. **Issues from anyone** is off by default. On a public repository, turning it on means anyone on the internet can start an agent on this computer by opening an issue with that label. Use it only for a private repository, or with "Ask first" and a project you do not mind them steering.
+- If `gh` is missing, not signed in or cannot read the repository, the card says so. Nothing is retried faster.
+
+### Failed checks
+
+For a project on GitHub and a branch name (empty means the repository's default branch). Every 5 minutes AgentSutra reads the check runs of the branch's newest commit with `gh api` (read only). When that commit has a check run that failed (failure, timed out, startup failure or action required; cancelled and stale runs do not count), a session starts, once for that commit.
+
+- The instructions get the commit's short id, the branch, and the names and links of the failed checks in the marked block. Links must be on github.com or they are left out. The logs are not included.
+- Only the first 100 check runs are read, and a session starts as soon as one has failed, without waiting for the others to finish.
+- A commit that has already failed when you save is not news and does not start anything. A commit still running then can start one if it fails afterwards.
+- Commit statuses from older CI systems that do not use check runs are not looked at.
+- **A run does not start itself again.** If a session of this automation pushes a fix to the watched branch and that commit fails too, it does not start another session: the head commit that each finished session of the automation left behind is remembered, and a failing commit with that id is noted and skipped. While a session of this automation is still working, no new run starts for the branch (the commit is looked at again at the next poll). This compares commit ids as the session's folder reports them; a push that changes the commit (a squash merge, a rebase) is not recognised, so keep the daily cap in place.
+
 ## Schedules
 
 There are three kinds. The first two are unchanged from earlier versions.
@@ -54,7 +122,7 @@ Turning an automation back on works out its next run from that moment, so it nev
 
 Each automation keeps its last 50 runs, and separately its last 20 held-back lines. Open **Run history** on its card to see, for each run:
 
-- when it started and why: **Schedule**, **Catch-up** or **Manual** (Run now);
+- when it started and why: **Schedule**, **Catch-up**, **Manual** (Run now), **Webhook**, **New issue** (with its number) or **Failed checks** (with the commit);
 - the session it started, with a link, and how that session ended: finished, failed, stopped, or still running. If the session was deleted, the entry says so;
 - its cost, when the agent reported one. Otherwise the entry says "cost not reported".
 
@@ -66,7 +134,7 @@ A run that was held back by a guard is listed as "Not started" with the reason. 
 
 Per automation:
 
-- **Most runs per day.** Scheduled and catch-up runs count, from the sessions they started today (not from the run history), up to 1000. Once the number is reached, further runs that day are held back. The day is the computer's calendar day. Empty means no limit.
+- **Most runs per day.** Scheduled, catch-up, webhook, issue and failed-checks runs count, from the sessions they started today (not from the run history), up to 1000. Once the number is reached, further runs that day are held back. The day is the computer's calendar day. For a schedule, empty means no limit. For a webhook, issue or failed-checks automation, the form starts with **24** and leaving it empty when you create the automation also gives 24, because a stranger's call or a busy repository can otherwise start many sessions. Change it to any number up to 1000. Automations saved before this default existed keep what they have (often no limit): open them and set a number if you want one. Emptying the field when you edit an automation means no limit.
 - **Do not start while the previous run is still working.** On by default. A previous run that is waiting for your approval counts as still working, so an automation in the "Ask first" mode that is waiting on you does not pile up more sessions.
 
 For all automations, in **Settings, Spending limits for automations**: a limit per day and a limit per month, in US dollars (at least $0.01; leave it empty for no limit). When a limit is reached, automations do not start new sessions, the reason is written in each automation's history, and the Automations page says so at the top.
@@ -80,7 +148,7 @@ What the limits do not do:
 - **They add up what sessions have used so far**, per session, and a session counts on the day it was created. A session that keeps working past midnight is counted on its first day. Deleting a session removes its cost from the totals.
 - The currency is whatever the agents report, which today is US dollars.
 
-Only you can change automations and limits: they are created and edited through the pages of the app in your own browser, behind the private link. Agents have no way to do it, and a paired phone or tablet cannot see or change them.
+Only you can change automations and limits: they are created and edited through the pages of the app in your own browser, behind the private link. Agents have no way to do it, and a paired phone or tablet cannot see or change them. The webhook route is the one thing a program can call; it can only start the automation you made for it, as described above.
 
 Permission modes for automation sessions are exactly what you chose in the automation.
 

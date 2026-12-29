@@ -1,4 +1,4 @@
-import { forClaude } from '../mcp.mjs';
+import { forClaude, serverEnv } from '../mcp.mjs';
 import { agentEnv, spawnJsonLines } from '../proc.mjs';
 import { clip, newId, shortPath } from '../util.mjs';
 import { redact } from '../secrets.mjs';
@@ -62,7 +62,7 @@ export function openClaude(ctx, definition) {
     if (ctx.session.providerSessionId) args.push('--resume', ctx.session.providerSessionId);
     if (ctx.mcpServers.size) args.push('--mcp-config', JSON.stringify(forClaude(ctx.mcpServers)));
     proc = spawnJsonLines(definition.command, args, {
-      cwd, env: launch ? launch.env : agentEnv(), keyPipe: launch?.keyPipe, onMessage: receive,
+      cwd, env: launch ? launch.env : agentEnv(serverEnv(ctx.mcpServers)), keyPipe: launch?.keyPipe, onMessage: receive,
       onClose({ code, error, stderr }) {
         proc = null;
         const pending = turn;
@@ -156,17 +156,36 @@ export function openClaude(ctx, definition) {
       costUsd: turnCost(message.total_cost_usd)
     });
     const pending = turn;
-    turn = null;
     if (!pending) return;
     if (message.is_error && message.subtype !== 'error_during_execution') {
+      turn = null;
       pending.reject(new Error(redact(typeof message.result === 'string' && message.result ? message.result : 'Claude Code reported ' + (message.subtype || 'an error') + '.', secret)));
-    } else pending.resolve();
+      return;
+    }
+    // One message is written per turn and a turn ends at its result, and only at a result. (A message is never written while
+    // a turn runs: "Stop and send" ends the turn first. See `steerOf` in core/providers/index.mjs.)
+    turn = null;
+    pending.resolve();
   }
   // Claude Code reports a running total for the whole conversation, and a resumed
   // conversation carries its earlier total with it, so keep only the difference.
-  let costSoFar = ctx.session.providerSessionId ? ctx.session.usage?.costUsd || 0 : 0;
+  // An imported conversation brings the total it had before it was imported (its baseline). The baseline counts only for the
+  // conversation it was recorded for: while this session's provider session id is the imported one (a history-only import has
+  // none: the route stores the baseline only for a resumable import), and not when it is larger than the first total the agent reports (the number comes from a file).
+  const baselineNow = () => {
+    const imported = ctx.session.imported;
+    const usd = imported?.costSessionId && imported.costSessionId === ctx.session.providerSessionId ? imported.costUsd : 0;
+    return typeof usd === 'number' && Number.isFinite(usd) && usd > 0 ? usd : 0;
+  };
+  let applied = ctx.session.providerSessionId ? baselineNow() : 0;
+  let costSoFar = ctx.session.providerSessionId ? (ctx.session.usage?.costUsd || 0) + applied : 0;
+  let firstTotal = true;
   function turnCost(total) {
-    if (typeof total !== 'number') return 0;
+    if (typeof total !== 'number' || !Number.isFinite(total) || total < 0) return 0;
+    if (firstTotal) {
+      firstTotal = false;
+      if (applied && (applied > total || baselineNow() !== applied)) costSoFar -= applied;
+    }
     const delta = total >= costSoFar ? total - costSoFar : total;   // a lower total means the count started again
     costSoFar = total;
     return delta;

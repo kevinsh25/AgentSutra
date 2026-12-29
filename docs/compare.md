@@ -2,6 +2,8 @@
 
 When several agents work on one task, the app can run the same check on each result, let you mark the one you prefer, hand a candidate to another agent, and export a candidate as a patch file with a short review brief. These came from [Studio](studio.md) and now work on the sessions in the app. Hand-offs and patches need the session to run in its own worktree, and so does the automatic check, so start a comparison or turn **Worktree** on.
 
+A new worktree has nothing installed. If the check needs packages or a build, give the project a [setup command](setup.md), which runs in each new worktree before the agent starts. To run the check, or a linter or a dev server, by hand with one click in any session, give the project [actions](actions.md).
+
 ## Set a check
 
 A check is one program with fixed arguments that runs in a session's folder. It is the same for every candidate in the project, so the results can be compared.
@@ -12,7 +14,7 @@ A check is one program with fixed arguments that runs in a session's folder. It 
 
 The program is started directly, not through a shell. Quotes, `&&`, pipes and variables in the argument lines mean nothing special; each line is passed as one argument. On Windows a `.cmd` or `.bat` program has to be started through `cmd`, which reads some characters specially even inside quotes. A check that would pass such a program an argument containing `" % ! ^ & | <` or `>` is not started, and its output says why. Use the program's `.exe`, or `node` with the full path of its script.
 
-**A check runs a program on your computer under your user, with no sandbox.** It runs inside the candidate's folder, so it also runs whatever that candidate wrote, for example the test files an agent edited. Set a check only for a program you trust, and think about that before running `npm test` on code you have not read. Only you can set or change the check, through the app. An agent cannot.
+**A check runs a program on your computer under your user, with no sandbox unless the project has one turned on ([sandbox](sandbox.md)).** It runs inside the candidate's folder, so it also runs whatever that candidate wrote, for example the test files an agent edited. Set a check only for a program you trust, and think about that before running `npm test` on code you have not read. Only you can set or change the check, through the app. An agent cannot.
 
 **Running it automatically is your choice, and it is off by default.** With it on, the app runs code an agent has just written as soon as the turn ends, without asking, whatever permission mode the session is in. In a mode where the agent must ask before running commands, that is a way around the question. Leave it off and start the check yourself unless you are content with that.
 
@@ -54,7 +56,7 @@ The digest is of exactly the bytes **Download patch** returns at that moment. If
 
 - A pick applies nothing.
 - A digest proves that the bytes a reviewer received are the bytes you described. It does not prove the patch is safe or correct. Read a patch before you apply it.
-- A check is a program you chose, run with your permissions, with no sandbox and no network restrictions.
+- A check is a program you chose, run with your permissions. Unless the project has a [sandbox](sandbox.md) turned on, it runs with no sandbox and no network restrictions.
 - A hand-off does not copy the conversation, and it does not change or merge the original session.
 - Nothing here sends anything anywhere. The patch and the brief stay on your computer until you share them yourself.
 
@@ -64,7 +66,7 @@ All of these use the same private link and cookie as the rest of the app. Reques
 
 | Request | What it does |
 | --- | --- |
-| `PATCH /api/projects/:id` with `{ "check": { "command", "args", "auto", "timeoutSeconds" } }` or `{ "check": null }` | Sets or removes the project's check. |
+| `PATCH /api/projects/:id` with `{ "check": { "command", "args", "auto", "timeoutSeconds" } }` or `{ "check": null }` | Sets or removes the project's check. The same request takes `setup` ([setup commands](setup.md)) and `actions` ([actions](actions.md)). |
 | `POST /api/sessions/:id/check` | Starts the check. |
 | `DELETE /api/sessions/:id/check` | Stops it. |
 | `GET /api/sessions/:id/check` | Returns `{ check, output }`. |

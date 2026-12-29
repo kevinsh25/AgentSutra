@@ -41,17 +41,17 @@ export function anthropicAvailable(settings) {
 // everything. Other hosts get no refusal fallback, and a model that is not a
 // Claude model also gets none of the Claude-only fields, which strict
 // compatible services reject.
-export function requestFor({ name, root, system, tools, messages }) {
+export function requestFor({ name, root, system, tools, messages, light = false }) {
   const claude = root === FIRST_PARTY || name.startsWith('claude-');
   const headers = {};
   const body = {
-    model: name, max_tokens: 64000, stream: true,
+    model: name, max_tokens: light ? 2000 : 64000, stream: true,
     ...(claude ? { cache_control: { type: 'ephemeral' } } : {}),
     system: [{ type: 'text', text: system }],
     ...(tools.length ? { tools: tools.map(tool => ({ name: tool.name, description: tool.description, input_schema: tool.schema, ...(claude ? { eager_input_streaming: true } : {}) })) } : {}),
     messages
   };
-  if (claude && ADAPTIVE.test(name)) {
+  if (claude && ADAPTIVE.test(name) && !light) {
     body.thinking = { type: 'adaptive', display: 'summarized' };
     body.output_config = { effort: 'high' };
   }
@@ -64,7 +64,7 @@ export function requestFor({ name, root, system, tools, messages }) {
 
 // Claude through the Messages API, streamed. The assistant message is rebuilt
 // block by block and returned unchanged so thinking blocks replay correctly.
-export function anthropicBackend({ model, baseUrl, keyVar, getKey, auth, headers: extra = {} }) {
+export function anthropicBackend({ model, baseUrl, keyVar, getKey, auth, headers: extra = {}, light = false }) {
   const name = model || DEFAULT_MODEL;
   const root = rootOf(baseUrl);
   return {
@@ -81,9 +81,9 @@ export function anthropicBackend({ model, baseUrl, keyVar, getKey, auth, headers
         ? message.content.filter(block => block.type === 'tool_use').map(block => block.id) : [];
     },
 
-    async turn({ system, tools, messages, onText, onThinking, onToolStart, signal }) {
+    async turn({ system, tools, messages, onText, onThinking, onToolStart, onUsage, signal }) {
       const sent = await credentials({ keyVar, getKey, auth, ambient: root === FIRST_PARTY });
-      const { body, headers: more } = requestFor({ name, root, system, tools, messages });
+      const { body, headers: more } = requestFor({ name, root, system, tools, messages, light });
       const headers = { ...extra, 'anthropic-version': API_VERSION, ...sent, ...more };
       const secrets = Object.values(sent).map(value => value.replace(/^Bearer /, ''));
       const response = await postStream(root + '/v1/messages', { headers, body, signal, scrub: text => redact(text, ...secrets) });
@@ -98,6 +98,7 @@ export function anthropicBackend({ model, baseUrl, keyVar, getKey, auth, headers
           case 'message_start': {
             const u = event.message?.usage || {};
             usage.inputTokens = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
+            onUsage?.(usage);
             servedBy = event.message?.model || servedBy;
             break;
           }
@@ -120,7 +121,7 @@ export function anthropicBackend({ model, baseUrl, keyVar, getKey, auth, headers
           }
           case 'message_delta':
             stop = event.delta?.stop_reason ?? stop;
-            if (event.usage?.output_tokens != null) usage.outputTokens = event.usage.output_tokens;
+            if (event.usage?.output_tokens != null) { usage.outputTokens = event.usage.output_tokens; onUsage?.(usage); }
             break;
           case 'error':
             throw new Error('The model API reported an error: ' + redact(event.error?.message || 'unknown', ...secrets));

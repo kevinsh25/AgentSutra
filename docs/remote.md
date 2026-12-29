@@ -72,8 +72,34 @@ The server decides this by route, and any route not on the list is refused. A ne
 | see pictures and files attached in a conversation | attach files, search, export, comment on a diff, publish a branch or read pull request status |
 | | change settings, model connections or keys, MCP servers, automations or project checks |
 | | pair, list or remove devices |
+| turn its own notifications on or off | turn another device's notifications on or off |
 
 A device is told less about the computer. For each agent it gets the name, kind, models and whether it is available, never the command, its arguments or where the program is. The name of a custom agent is the name you gave it, or the program's file name if you gave none. For each project it gets the name, never the folder or the check command. For each session it gets the branch of its worktree, not the worktree's full path or the project's folder. It gets no home or data folder, no settings and no automations. The event stream follows the same rules, and an event of a kind not on its list is not sent to devices at all. Transcripts and diffs are shown as they are, so file paths that appear in an agent's work, including the session's working folder, are visible to a device. The page hides the controls a device cannot use. That is a convenience, and the server is the control. A device also never accepts the launch token: the only way in from a device is a pairing code.
+
+## Notifications while the page is closed
+
+A paired device hears nothing while its page is closed, unless it turned on notifications. They are off by default, per device, and the computer's own browser keeps its existing notifications. Nothing is ever sent to a push service unless a device subscribed.
+
+To turn them on, open the paired page on the phone and use Notifications, Turn on notifications. The browser asks for permission, makes a subscription with its own push service (Google, Mozilla, Apple or Microsoft, depending on the browser) and the page gives AgentSutra the address of that subscription. It is stored with that device in `devices.json`. It is never shown, not even on the Devices page, which only says which devices have notifications on and has a Turn off notifications button for each. A device can turn its own off from its page. Removing a device, or turning notifications off, deletes the address.
+
+What is sent, and what is not:
+
+- When a session needs a person (an approval, a question or a plan is waiting, setup did not finish, a team worker needs one) or a turn ends, AgentSutra sends each subscribed device a push **with no content at all**: an empty request, signed with a VAPID key, with a time to live, an urgency and a topic so that a burst of pushes collapses into one. No session name, project, folder or text leaves the computer. A turn end is pushed only for a session you started yourself: a team's worker or a session an automation started speaks up only when it needs you.
+- What the push service does learn: that something happened and when; this computer's IP address; that the sender is AgentSutra (the signed token names the project's web address); and, because every device of yours uses the same key, that those devices on the same service belong to one sender. It does not learn what happened.
+- The service worker (`web/sw.js`) shows the fixed line "A session needs you" and opens the paired page when it is tapped. It shows a notification for every push, because Safari ends the subscription of a site whose pushes show nothing. When a page of the app is open and in front, the notification is silent and replaces the previous one.
+- The signing key pair is made the first time a device actually turns notifications on (opening the page makes nothing) and is kept in `push-vapid.json` in the data folder, readable only by you. Only the public half is given to the browser. The private half is not in `state.json`, in exports or in logs. Each subscription is stored with a short id of the key it was made under. If the key file is lost, a new key is made at the next turn-on and subscriptions made under the old one are dropped, so those devices must turn notifications on again. If the file exists but cannot be read, AgentSutra does not replace it: nothing is sent, Settings, Devices says so, and fixing or removing the file is up to you.
+- If a push service answers 401 or 403 (it does not accept this device's subscription), the device is marked and both the Devices page and the phone's page say "Turn notifications on again" instead of "On".
+- Only devices that are still signed in are sent to. A device that expired is removed, with its address, within a few seconds, not only when it next shows its cookie.
+
+The address comes from the device, so it is not trusted. AgentSutra accepts only `https` addresses on `fcm.googleapis.com`, `updates.push.services.mozilla.com`, `*.push.apple.com` and `*.notify.windows.com`, with no credentials and no port, and refuses everything else when it is submitted and again before each push. It never follows a redirect, gives up on a slow service after five seconds, and sends one device at most 30 pushes an hour that say a session needs you and, separately, at most 10 an hour for a turn that ended, so frequent turn ends cannot use up the budget for approvals. Past a cap, pushes are skipped and the Devices page's activity list says so. A push service that answers 404 or 410 has dropped the subscription, and AgentSutra deletes it. A device can manage only its own subscription (`GET`, `POST`, `PUT` and `DELETE` on `push`, the only routes added to the device list); only the computer can turn off another device's.
+
+Notes by browser:
+
+- **iPhone and iPad:** Safari delivers web push only to a page that was added to the Home Screen (Share, Add to Home Screen) and opened from there. Notifications cannot be turned on from an ordinary Safari tab, and the page says so.
+- **Android (Chrome, Firefox) and desktop browsers:** work from a normal tab. Private windows do not support push in Chrome.
+- The page must be served over HTTPS, as it already must be for pairing.
+
+This has not been tried against a real push service or a real phone. See below.
 
 ## Remove a device
 
@@ -104,5 +130,7 @@ Does not protect:
 - A real phone. The page was checked in desktop Chromium at 390 pixels with touch emulation, not in iOS Safari or Android Chrome, and not installed as a home-screen app. The manifest and icons are served to unpaired visitors so installation can work, but installing was not tried.
 - `--tls-cert` with a certificate from a public authority or `mkcert`, and with `--host 0.0.0.0` on a real network. The tests use a throwaway certificate and loopback and are skipped when `openssl` is not available.
 - Safari's handling of the `Secure` cookie on a loopback `http` address: the administrator cookie is deliberately not `Secure` there.
+- Web Push against a real push service (Google, Mozilla, Apple or Microsoft), and on a real phone, including the Home Screen requirement on iOS. Tests use a local stand-in service that accepts one extra address only when `NODE_ENV` is `test`. The paired page was driven in Chromium over HTTPS as far as it goes: the notifications control appears, the browser's permission is requested and the service worker registers; creating the subscription itself failed there because the test browser has no push service, so the whole path from subscription to a notification on screen is untested. The accepted list of push service names and the wording of the VAPID token (`sub` names the project's web address) follow the published specifications and were not checked against the services.
+- Some Chrome builds may use push hosts outside the accepted list. Turning notifications on then fails with the message the page shows ("…could not be reached" or "not the address of a push service this app can send to"), and nothing is stored. Tell us the host if that happens.
 - Several devices answering the same approval at once beyond what the existing "already answered" check does.
 - No QR code. A correct one needs an encoder module that is not written yet; typing eight characters was judged better than a poorly tested one.

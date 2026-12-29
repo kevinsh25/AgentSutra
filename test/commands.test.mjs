@@ -31,7 +31,7 @@ if (mode === 'secret') console.log('the token is sk-test-secret-12345 and nothin
 if (mode === 'split') { process.stdout.write('key sk-test-sec'); await until(file); process.stdout.write('ret-12345 end\\n'); }
 if (mode === 'ansi') process.stdout.write('\\x1b[31mred\\x1b[0m \\x1b]0;title\\x07<img src=x onerror=alert(1)>\\x07\\x00 bell\\n50%\\r100%\\nnext\\x1b[2K line\\n');
 if (mode === 'esc') { process.stdout.write('key sk-test-sec\\x1b['); await until(file); process.stdout.write('mret-12345 end\\n'); }
-if (mode === 'forms') for (const k of [process.env.SAVED_KEY, process.env.TEST_KEY]) console.log([k, JSON.stringify(k), encodeURIComponent(k), 'q=' + encodeURIComponent(k)].join(' | '));
+if (mode === 'forms') for (const k of JSON.parse((await import('node:fs')).readFileSync('keys.json', 'utf8'))) console.log([k, JSON.stringify(k), encodeURIComponent(k), 'q=' + encodeURIComponent(k)].join(' | '));
 if (mode === 'kill') process.kill(process.pid, 'SIGKILL');
 if (mode === 'big') { process.stdout.write('x'.repeat(100000)); console.log('\\nEND'); }
 if (mode === 'cwd') console.log('cwd=' + process.cwd() + ' NO_COLOR=' + process.env.NO_COLOR + ' TERM=' + process.env.TERM);
@@ -246,6 +246,8 @@ test('keys are hidden in their JSON-escaped and URL-encoded forms, and a key fro
   process.env.SAVED_KEY = KEY2; process.env.COMMANDS_TEST_KEYVAR = KEY3; process.env.TEST_KEY = KEY3;
   t.after(() => { delete process.env.SAVED_KEY; delete process.env.COMMANDS_TEST_KEYVAR; delete process.env.TEST_KEY; });
   const session = await fresh();
+  // The program is not given these variables (see cleanEnv), so it reads the keys from a file and prints them in their forms.
+  writeFileSync(join(session.cwd, 'keys.json'), JSON.stringify([KEY2, KEY3]));
   await run(session, NODE + ' cmd.mjs forms');
   const { output } = (await finished(session)).history[0];
   assert.equal(output.split('\n').filter(Boolean).length, 2);

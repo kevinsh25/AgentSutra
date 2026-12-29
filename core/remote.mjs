@@ -3,6 +3,7 @@ import { appendFileSync, existsSync, readFileSync, statSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createPush, pushEndpoint } from './push.mjs';
 import { HttpError, newId, record, writeAtomic } from './util.mjs';
 
 // Reaching AgentSutra from a phone or tablet.
@@ -52,7 +53,12 @@ export const DEVICE_ROUTES = {
   'POST sessions/:id/messages': true,
   'POST sessions/:id/interrupt': true,
   'POST sessions/:id/permissions/:id': true,   // "always" from a device is answered as a plain "allow": see deviceDecision
-  'GET sessions/:id/attachments/:id': true     // pictures and files already shown in a conversation the device can read
+  'GET sessions/:id/attachments/:id': true,    // pictures and files already shown in a conversation the device can read
+  // A device manages only its own notification subscription (core/routes/remote.mjs): the device is the one the cookie names, never one from the request.
+  'GET push': true,
+  'POST push': body => Object.keys(body).length === 0,   // makes the notification key if there is none, and returns its public half
+  'PUT push': body => Object.keys(body).every(key => key === 'endpoint'),   // the route itself refuses a missing or wrong address
+  'DELETE push': true
 };
 
 // "Always allow" can change an agent's permission mode or save rules into the project, and those
@@ -66,7 +72,25 @@ const agentForDevice = p => ({ id: p.id, label: p.custom && p.command && String(
 const projectForDevice = p => ({ id: p.id, name: p.name, git: p.git });
 // A session names its folders. A device keeps the working folder, which every transcript and diff shows anyway,
 // and loses the project's own folder and the data folder that a worktree's full path would give away.
-const sessionForDevice = s => !s?.worktree ? s : { ...s, worktree: { ...s.worktree, repo: undefined, path: undefined } };
+// A setup result keeps the program that ran, and a project's actions keep their ports: a device is told how setup ended, not what
+// was run, and does not see actions at all (it cannot run them either).
+const sessionForDevice = s => {
+  if (!s) return s;
+  const { actions, ...rest } = s;
+  const shown = rest.setup ? { ...rest, setup: { ...rest.setup, command: undefined, args: undefined } } : rest;
+  return !shown.worktree ? shown : { ...shown, worktree: { ...shown.worktree, repo: undefined, path: undefined } };
+};
+// A reply to a device, whichever route made it: whatever is, or holds, a session's meta goes through sessionForDevice. It is decided by
+// the shape (an object with an id and a projectId), not by the route, so a new route or a session without a worktree cannot leak
+// what a worktree-only check would have missed. Lists, and the wrappers { session } and { sessions }, are followed.
+export function replyForDevice(reply) {
+  if (Array.isArray(reply)) return reply.map(replyForDevice);
+  if (!record(reply)) return reply;
+  if (typeof reply.id === 'string' && typeof reply.projectId === 'string') return sessionForDevice(reply);
+  const out = { ...reply };
+  for (const key of ['session', 'sessions']) if (key in out) out[key] = replyForDevice(out[key]);
+  return out;
+}
 // Events a device stream may carry. Anything not listed is dropped, so a new kind of event is closed to devices too.
 const DEVICE_EVENTS = {
   hello: e => e, session: e => ({ ...e, session: sessionForDevice(e.session) }), 'session.deleted': e => e, item: e => e, delta: e => e, turn: e => e, state: e => e,
@@ -156,11 +180,32 @@ export function createRemote({ root, publicHost, tlsCert, tlsKey, recheckMs = 50
   } catch { /* none yet, or unreadable: nobody is paired */ }
   const byHash = () => new Map(devices.map(device => [device.hash, device]));
   const persist = () => writeAtomic(devicesPath, JSON.stringify({ version: 1, devices }, null, 2), 0o600);
-  const visible = d => ({ id: d.id, name: d.name, createdAt: d.createdAt, lastSeen: d.lastSeen, lastAddr: d.lastAddr, expiresAt: d.expiresAt });
+  const visible = d => ({ id: d.id, name: d.name, createdAt: d.createdAt, lastSeen: d.lastSeen, lastAddr: d.lastAddr, expiresAt: d.expiresAt, notifications: !!d.push && !d.push.broken && valid(d), notificationsBroken: !!d.push?.broken && valid(d) });
 
   // A device is valid until it has gone unused for DEVICE_DAYS. A clock moved far into the past
   // would otherwise stretch that, so an expiry further away than the lifetime is refused too.
   const valid = (device, now = Date.now()) => now < device.expiresAt && device.expiresAt - now <= LIFETIME + 86400000;
+
+  // ---- notifications (core/push.mjs): the subscription's address is kept with the device and is never shown ----
+  function setPush(id, endpoint, keyId = '') {
+    const device = devices.find(d => d.id === id);
+    if (!device) return false;
+    if (endpoint) device.push = { endpoint, keyId, since: Date.now() }; else delete device.push;
+    persist();
+    log(endpoint ? 'push-on' : 'push-off', { name: device.name, id });
+    return true;
+  }
+  // A push service answered 401 or 403: it does not accept our key for this subscription. It is kept, marked, so the page can say so.
+  function markBroken(id) {
+    const device = devices.find(d => d.id === id);
+    if (!device?.push || device.push.broken) return;
+    device.push.broken = true;
+    persist();
+    log('push-broken', { name: device.name, id });
+  }
+  // Only devices that are still signed in are sent to: a phone nobody uses any more must not stay a target until it next shows its cookie.
+  const push = createPush({ root, targets: () => devices.filter(d => d.push && !d.push.broken && valid(d)), markBroken,
+    drop: (id, why) => { if (setPush(id, '')) log(why, { id }); }, log });
 
   // ---- the log the Devices page shows --------------------------------------
   function log(event, fields = {}) {
@@ -305,6 +350,13 @@ export function createRemote({ root, publicHost, tlsCert, tlsKey, recheckMs = 50
   let timer = null;
   const dropStream = (response, entry) => { watching.delete(response); entry.streams.delete(response); try { response.end(); response.destroy(); } catch { /* already closed */ } };
   function recheck() {
+    // A device that expired is removed here, with its subscription address, not only when it next presents its cookie.
+    const expired = devices.filter(d => !valid(d));
+    if (expired.length) {
+      devices = devices.filter(d => valid(d));
+      persist();
+      for (const d of expired) log('expired', { name: d.name, id: d.id });
+    }
     for (const [response, entry] of watching) {
       const device = devices.find(d => d.id === entry.id);
       if (!device || !valid(device)) dropStream(response, entry);
@@ -338,7 +390,7 @@ export function createRemote({ root, publicHost, tlsCert, tlsKey, recheckMs = 50
   });
   const jsonReply = (response, status, body, extra = {}) => {
     const text = JSON.stringify(body);
-    response.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', 'content-length': Buffer.byteLength(text), ...extra });
+    response.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-frame-options': 'DENY', 'content-length': Buffer.byteLength(text), ...extra });
     response.end(text);
   };
 
@@ -381,7 +433,7 @@ export function createRemote({ root, publicHost, tlsCert, tlsKey, recheckMs = 50
   return {
     tls, publicHost, certificate,
     listening(actualPort, actualTunnelPort = 0) { port = actualPort; tunnelPort = actualTunnelPort; timer ??= setInterval(recheck, recheckMs).unref(); },
-    preflight, authenticate, createCode, claim, revoke, revokeAll, readLog,
+    push, setPush, pushEndpoint, preflight, authenticate, createCode, claim, revoke, revokeAll, readLog,
     list: () => devices.map(visible),
     publicAsset: path => path === '/manifest.webmanifest' || path === '/icon.svg' || path.startsWith('/icons/'),
     // The owner's cookie is Secure when the connection is HTTPS. On plain loopback it is not, because
@@ -405,11 +457,12 @@ export function createRemote({ root, publicHost, tlsCert, tlsKey, recheckMs = 50
     // What a device is told about the computer: no folders, no connection or agent settings.
     decorate(state, device) {
       if (!device) return { ...state, remote: { enabled: true, device: null } };
+      const sandboxed = new Set(state.projects.filter(project => project.sandbox).map(project => project.id));   // a session may say that it is sandboxed, nothing about how
       return { ...state, home: '', dataDir: '', automations: [], settings: { theme: state.settings.theme },
-        providers: state.providers.map(agentForDevice), projects: state.projects.map(projectForDevice), sessions: state.sessions.map(sessionForDevice),
+        providers: state.providers.map(agentForDevice), projects: state.projects.map(projectForDevice), sessions: state.sessions.map(session => sandboxed.has(session.projectId) ? { ...sessionForDevice(session), sandboxed: true } : sessionForDevice(session)),
         remote: { enabled: true, device: device.name } };
     },
-    sessionForDevice,
-    close() { clearInterval(timer); endStreams(); }
+    sessionForDevice, replyForDevice,
+    close() { clearInterval(timer); push.close(); endStreams(); }
   };
 }

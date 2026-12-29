@@ -24,7 +24,7 @@ function Entry({ entry, clock }) {
   return html`<li class="cmd-entry">
     <div class="cmd-head"><code class="cmd-line mono">${entry.line}</code>
       <span class=${'chip ' + (KIND[entry.status] || '')}>${entry.status === 'running' && html`<span class="spinner" />`}${status}</span>
-      <span class="muted small">${seconds(Math.max(0, end - entry.startedAt))}</span>${entry.note && html`<span class="muted small">${entry.note}</span>`}</div>
+      <span class="muted small">${seconds(Math.max(0, end - entry.startedAt))}</span>${entry.image && html`<span class="muted small">ran in ${entry.image}</span>`}${entry.note && html`<span class="muted small">${entry.note}</span>`}</div>
     ${entry.output ? html`<pre class="cmd-out mono" tabindex="0" aria-label=${'Output of ' + entry.line}>${entry.output}</pre>`
       : entry.status !== 'running' && html`<p class="muted small cmd-none">No output.</p>`}
     ${entry.cut && html`<p class="muted small cmd-none">Only the end of the output is kept.</p>`}
@@ -38,6 +38,7 @@ export function CommandsButton({ open, onClick }) {
 
 export function CommandsPanel({ session, onClose }) {
   const device = useStore(s => s.remote?.device);
+  const boxed = useStore(s => s.projects.find(project => project.id === session.projectId)?.sandbox);
   const live = useStore(s => s.commands[session.id]);
   const [data, setData] = useState({ running: null, history: [], recall: [] });
   const [text, setText] = useState('');
@@ -105,7 +106,7 @@ export function CommandsPanel({ session, onClose }) {
   const entries = running ? [...data.history.filter(entry => entry.id !== running.id), running] : data.history;
   return html`<section class="cmd-panel" aria-label="Commands">
     <header class="cmd-bar"><h2>Commands</h2>
-      <span class="muted small cmd-help">Runs in ${session.worktree ? 'this session\'s worktree' : 'the project folder'} through your own shell, as you, with no sandbox. Not interactive: input is closed and there is no terminal, so a program that asks a question will fail or exit.</span>
+      <span class="muted small cmd-help">Runs in ${session.worktree ? 'this session\'s worktree' : 'the project folder'} ${boxed ? 'in a container made from ' + boxed.image + ' (' + (boxed.network === 'on' ? 'network on' : 'no network') + '). The terminal is not sandboxed' : 'through your own shell, as you, with no sandbox'}. Not interactive: input is closed and there is no terminal, so a program that asks a question will fail or exit.</span>
       <span class="spacer" /><button class="icon-btn" onClick=${close} aria-label="Close the commands panel"><${Icon} name="x" size=${15} /></button></header>
     <div class="cmd-log" ref=${log} role="log" aria-live="off" tabindex="0" aria-label="Command history"
       onScroll=${() => { const box = log.current; stick.current = box.scrollHeight - box.scrollTop - box.clientHeight < 40; }}>

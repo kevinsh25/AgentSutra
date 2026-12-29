@@ -5,7 +5,18 @@ import { nextRuns, parseSchedule } from '../scheduler.mjs';
 import { startOfDay, startOfMonth, totalSince, usageSummary } from '../usage.mjs';
 import { HttpError, now } from '../util.mjs';
 
-export async function automationRoutes({ method, parts, url, body, store, hub }) {
+export async function automationRoutes({ method, parts, url, body, store, hub, scheduler }) {
+  // A webhook automation's secret is in the reply that made it, once, and nowhere else.
+  const withSecret = (automation, status = 200) => {
+    const webhookSecret = scheduler.takeSecret(automation.id);
+    return { status, body: webhookSecret ? { ...automation, webhookSecret } : automation };
+  };
+  if (method === 'POST' && parts.length === 1 && parts[0] === 'automations') return withSecret(scheduler.create(body), 201);
+  if (method === 'PATCH' && parts.length === 2 && parts[0] === 'automations') return withSecret(scheduler.update(parts[1], body));
+  if (method === 'POST' && parts.length === 3 && parts[0] === 'automations' && parts[2] === 'secret') {
+    scheduler.rotateSecret(parts[1]);
+    return withSecret(scheduler.update(parts[1], {}));
+  }
   if (method === 'GET' && parts.length === 1 && parts[0] === 'usage') {
     const asked = Number(url.searchParams.get('days') ?? 30);
     if (!Number.isInteger(asked) || asked < 1 || asked > 366) throw new HttpError(400, 'Ask for between 1 and 366 days.');

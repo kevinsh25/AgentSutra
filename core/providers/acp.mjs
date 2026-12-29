@@ -11,6 +11,12 @@ const MODE_HINTS = {
   plan: /plan|read.?only|architect/i, full: /yolo|bypass|full.?auto|auto.?approve|danger/i
 };
 
+// How long an agent gets to answer session/cancel before its process is ended. The environment variable is for tests.
+export function cancelGrace(definition) {
+  const wanted = Number(definition?.cancelGraceMs ?? process.env.AGENTSUTRA_CANCEL_GRACE_MS);
+  return Number.isFinite(wanted) && wanted >= 20 ? Math.min(wanted, 60000) : 5000;
+}
+
 // A client for the Agent Client Protocol: JSON-RPC over stdio, one long-lived
 // process per session. Any agent that speaks ACP works without its own driver.
 export function openAcp(ctx, definition) {
@@ -136,6 +142,8 @@ export function openAcp(ctx, definition) {
       if (method === 'fs/write_text_file') {
         const target = resolve(params.path);
         if (!isAbsolute(params.path) || !inside(target)) return fail(id, -32602, 'Writes are limited to the session folder.');
+        // Git's own folder is not written through the app: a setting there could make the app's Git run a program.
+        if (real(target).split(/[\\/]/).some(part => part.toLowerCase() === '.git')) return fail(id, -32602, 'Writes inside a .git folder or to a .git file are not allowed.');
         mkdirSync(dirname(target), { recursive: true });
         writeFileSync(target, params.content ?? '');
         return reply(id, null);
@@ -246,8 +254,11 @@ export function openAcp(ctx, definition) {
     interrupt() {
       if (!sessionId) return proc?.stop();
       notify('session/cancel', { sessionId });
+      // Only the prompt that was waiting when the cancel went out is given the grace period. A later prompt (the message of
+      // "Stop and send", or one sent right after Stop) is a new turn that must not be ended by this timer.
       const active = proc;
-      setTimeout(() => { if (proc === active && [...waiting.values()].some(w => w.method === 'session/prompt')) proc.stop(); }, 5000).unref?.();
+      const cancelled = [...waiting.entries()].filter(([, pending]) => pending.method === 'session/prompt').map(([id]) => id);
+      setTimeout(() => { if (proc === active && cancelled.some(id => waiting.has(id))) proc.stop(); }, cancelGrace(definition)).unref?.();
     },
     setMode(mode) { if (sessionId) applyMode(mode); },
     setModel(model) { if (sessionId && model) applyModel(model); },

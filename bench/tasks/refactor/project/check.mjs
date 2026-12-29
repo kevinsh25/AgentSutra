@@ -7,7 +7,7 @@ const problems = [];
 const env = { ...process.env };
 delete env.NODE_TEST_CONTEXT;   // so a test run started from inside another test run behaves normally
 
-const tests = spawnSync(process.execPath, ['--test'], { encoding: 'utf8', env });
+const tests = spawnSync(process.execPath, ['--test', '--test-reporter=tap'], { encoding: 'utf8', env });
 process.stdout.write(tests.stdout || '');
 process.stderr.write(tests.stderr || '');
 if (tests.status !== 0) problems.push('node --test did not pass.');

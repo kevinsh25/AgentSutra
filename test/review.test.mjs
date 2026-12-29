@@ -8,6 +8,7 @@ import { createServer as createTcpServer } from 'node:net';
 import { createServer, request as httpRequest } from 'node:http';
 import { join } from 'node:path';
 import { describeRemote, githubLink, hideCredentials, plain, pullRequestUrl, stripCredentials, validBranch } from '../core/forge.mjs';
+import { adoptProject, adoptWorktree } from '../core/git.mjs';
 import { createPublish } from '../core/publish.mjs';
 import { normalizePull } from '../core/pull.mjs';
 import { cleanup, git, idle, startApp, tempDir, tempRepo, waiting } from './helpers.mjs';
@@ -878,6 +879,8 @@ test('when the push runs out of time, the helpers Git started are ended too', as
   git(repo, 'worktree', 'add', '-q', '-b', 'sutra/hang', tree);
   git(repo, 'remote', 'add', 'origin', 'http://127.0.0.1:' + port + '/x.git');
   writeFileSync(join(tree, 'a.txt'), 'alpha\n');
+  await adoptProject({ path: repo });   // as the hub does: Git runs only for folders it has recorded
+  adoptWorktree({ path: tree, repo });
   const session = { meta: { id: 's_hang', title: 'Hang', worktree: { path: tree, branch: 'sutra/hang', base: git(repo, 'rev-parse', 'HEAD'), baseBranch: 'main' } }, busy: false };
   const { publish } = createPublish({ get: () => session, leaving() {}, checks: { running: () => false }, touch() {}, note() {}, diff: async () => ({ files: [] }), pushSeconds: 1 });
   await assert.rejects(publish('s_hang', {}), error => error.status === 409 && /did not finish within 1 seconds, so the push was stopped/.test(error.message));
@@ -888,17 +891,22 @@ test('when the push runs out of time, the helpers Git started are ended too', as
 });
 
 test('while a branch is being published nothing else may change the session', async t => {
-  const { call, work, session, base, project, bare, until, app } = await setup(t);
+  const { call, work, session, base, project, bare, repo, until, app } = await setup(t);
+  // The push is held by the ssh program the person configured, which waits for a file. A pre-push hook is set too, and must not run.
   const hooks = tempDir(t, 'sutra-hooks-');
-  const started = join(hooks, 'started'), go = join(hooks, 'go');
-  writeFileSync(join(hooks, 'pre-push'), `#!/usr/bin/env node
-const fs = require('fs');
+  const started = join(hooks, 'started'), go = join(hooks, 'go'), hookRan = join(hooks, 'hook-ran');
+  writeFileSync(join(hooks, 'ssh.cjs'), `const fs = require('fs'), { spawnSync } = require('child_process');
 fs.writeFileSync(${JSON.stringify(started)}, 'x');
 const end = Date.now() + 30000;
 while (!fs.existsSync(${JSON.stringify(go)}) && Date.now() < end) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+const wanted = /^git-(receive|upload)-pack/.exec(process.argv.at(-1));
+process.exit(wanted ? spawnSync('git', [wanted[1] + '-pack', ${JSON.stringify(bare)}], { stdio: 'inherit' }).status ?? 255 : 255);
 `);
+  writeFileSync(join(hooks, 'pre-push'), '#!/bin/sh\necho x > ' + JSON.stringify(hookRan.replace(/\\/g, '/')) + '\n');
   chmodSync(join(hooks, 'pre-push'), 0o755);
-  git(session.cwd, 'config', 'core.hooksPath', hooks);
+  git(repo, 'config', 'core.hooksPath', hooks);
+  git(repo, 'config', 'core.sshCommand', '"' + process.execPath.replace(/\\/g, '/') + '" "' + join(hooks, 'ssh.cjs').replace(/\\/g, '/') + '"');
+  git(repo, 'remote', 'set-url', 'origin', 'ssh://git@git.example.com/acme/widget.git');
   await call('PATCH', 'projects/' + project.id, { check: { command: process.execPath, args: ['-e', '0'], auto: false, timeoutSeconds: 60 } });
   work('a.txt', 'alpha\n');
   const publishing = call('POST', base + '/publish', {});
@@ -922,6 +930,7 @@ while (!fs.existsSync(${JSON.stringify(go)}) && Date.now() < end) Atomics.wait(n
   const result = await publishing;
   assert.equal(result.published.branch, session.worktree.branch);
   assert.deepEqual(refs(bare), ['refs/heads/' + session.worktree.branch]);
+  assert.equal(existsSync(hookRan), false, 'the app\'s own push runs no hook');
   await call('POST', base + '/messages', { text: 'hello again' });   // the lock is released
   await until(session.id, view => idle(view) && view.items.some(item => item.type === 'user'));
 });

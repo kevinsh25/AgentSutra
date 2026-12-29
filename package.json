@@ -1,13 +1,16 @@
 {
   "name": "agentsutra",
   "version": "2.0.0-alpha.1",
-  "private": true,
   "description": "Run your coding agents side by side: one local app for Claude Code, Codex, Gemini CLI and any ACP agent, with worktrees, diffs, approvals and shared MCP servers.",
   "license": "MIT",
+  "keywords": ["coding-agents", "claude-code", "codex", "gemini-cli", "acp", "mcp", "git-worktree", "local-first", "cli"],
+  "homepage": "https://github.com/kevinsh25/AgentSutra#readme",
+  "bugs": { "url": "https://github.com/kevinsh25/AgentSutra/issues" },
   "repository": { "type": "git", "url": "git+https://github.com/kevinsh25/AgentSutra.git" },
   "bin": { "agentsutra": "agentsutra.mjs" },
-  "files": ["agentsutra.mjs", "cli", "core", "web", "examples", "LICENSE", "THIRD_PARTY_NOTICES.md"],
+  "files": ["agentsutra.mjs", "cli", "core", "web", "studio", "examples", "LICENSE", "THIRD_PARTY_NOTICES.md"],
   "engines": { "node": ">=22" },
+  "publishConfig": { "access": "public", "provenance": true },
   "scripts": {
     "start": "node agentsutra.mjs ui",
     "demo": "node agentsutra.mjs ui --demo",

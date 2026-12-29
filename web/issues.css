@@ -1,0 +1,14 @@
+/* "From an issue" in the new-session view, and the trigger fields of the automation form. Colours come from the tokens in styles.css. */
+.issue-picker { margin: 8px 0 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
+.issue-picker > summary { cursor: pointer; padding: 8px 12px; font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 6px; width: fit-content; }
+.issue-picker[open] > summary { color: var(--text, inherit); }
+.issue-body { padding: 4px 12px 12px; display: grid; gap: 8px; }
+.issue-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; max-height: 280px; overflow: auto; }
+.issue-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; width: 100%; text-align: left; padding: 6px 8px; border: 0; border-radius: 6px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.issue-row:hover, .issue-row:focus-visible { background: var(--hover, rgba(127, 127, 127, .12)); }
+.issue-ref { color: var(--muted); font-size: 12px; }
+.issue-title { min-width: 0; overflow-wrap: anywhere; flex: 1 1 16em; }
+.issue-meta { flex-basis: 100%; }
+.trigger-help { max-width: 70ch; }
+.hook-secret { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
+.hook-secret code { overflow-wrap: anywhere; user-select: all; }

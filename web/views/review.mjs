@@ -1,6 +1,8 @@
 import { html, useEffect, useRef, useState } from '/vendor/preact-htm.mjs';
 import { api, attempt, toast, useStore } from '/store.mjs';
 import { Button, Icon, Modal } from '/ui.mjs';
+import { DraftButton } from '/views/draft.mjs';
+import { CreatePullForm, FollowUp, MergeDialog } from '/views/pull-actions.mjs';
 
 // The review loop in the changes panel: comments on diff lines, publishing the branch, and the pull request's status.
 if (typeof document !== 'undefined' && !document.querySelector('link[href="/review.css"]')) document.head.append(Object.assign(document.createElement('link'), { rel: 'stylesheet', href: '/review.css' }));
@@ -130,7 +132,8 @@ function PublishDialog({ session, onClose }) {
           ${plan?.files && html`<${FileList} plan=${plan} />`}
           ${plan?.remotes.length > 1 && html`<div class="field"><span>Remote</span><label class="select"><${Icon} name="branch" size=${14} /><select value=${remote} onChange=${event => setRemote(event.target.value)} aria-label="Remote">
             ${plan.remotes.map(entry => html`<option value=${entry.name}>${entry.name}</option>`)}</select></label></div>`}
-          <label>Commit message<input class="input" value=${message} onInput=${event => setMessage(event.target.value)} placeholder=${'Default: ' + session.title} maxlength="2000" /></label>`}
+          <${DraftButton} session=${session} kind="commit" disabled=${!plan} touched=${!!message.trim()} onDraft=${result => setMessage((result.title + (result.body ? '\n\n' + result.body : '')).slice(0, 2000))} />
+          <label>Commit message<textarea class="input" rows="3" value=${message} onInput=${event => setMessage(event.target.value)} placeholder=${'Default: ' + session.title} maxlength="2000"></textarea></label>`}
       </div>
       <footer>${done ? html`<${Button} kind="primary" onClick=${onClose}>Close<//>`
         : html`<${Button} onClick=${onClose}>Cancel<//><${Button} type="submit" kind="primary" icon="send" busy=${busy} disabled=${!plan || !chosen}>Publish branch<//>`}</footer>
@@ -170,7 +173,7 @@ function FeedbackDialog({ session, text, onClose }) {
     <footer><${Button} onClick=${onClose}>Cancel<//>
       <${Button} kind="primary" icon="send" busy=${busy} onClick=${async () => {
         setBusy(true);
-        const ok = await attempt(() => api('POST', 'sessions/' + session.id + '/messages', { text }), 'Sent to the agent.');
+        const ok = await attempt(() => api('POST', 'sessions/' + session.id + '/messages', { text, origin: 'review' }), 'Sent to the agent.');
         setBusy(false);
         if (ok) onClose();
       }}>Send to the agent<//></footer>
@@ -180,20 +183,23 @@ function FeedbackDialog({ session, text, onClose }) {
 function PullPanel({ session }) {
   const [state, setState] = useState(null);
   const [dialog, setDialog] = useState(false);
+  const [merging, setMerging] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [queued, setQueued] = useState('');
   const [busy, setBusy] = useState(false);
   const published = session.published;
   const load = () => {
     setBusy(true);
     return api('GET', 'sessions/' + session.id + '/pull').then(setState, problem => setState({ available: false, message: problem.message })).then(() => setBusy(false));
   };
-  useEffect(() => { setState(null); load(); }, [session.id, published?.head]);
+  useEffect(() => { setState(null); setQueued(''); setCreating(false); load(); }, [session.id, published?.head]);
   const pull = state?.available ? state.pull : null;
   const link = pull && githubHref(pull.url);
   return html`<section class="pr" aria-label="Pull request">
     <header><h3>Pull request</h3>
       <button type="button" class="icon-btn" onClick=${load} title="Refresh the pull request" aria-label="Refresh the pull request" disabled=${busy}><${Icon} name="refresh" size=${14} /></button></header>
     ${!state ? html`<p class="muted small">Looking for the pull request…</p>`
-      : !pull ? html`<p class="small">${state.message}</p>`
+      : !pull ? html`<p class="small">${state.message}</p>${state.reason === 'no-pull-request' && html`<${CreatePullForm} session=${session} onDone=${load} />`}`
       : html`
         <p class="pr-title"><span class="chip">${pull.state}${pull.isDraft ? ', draft' : ''}</span>
           ${link ? html`<a href=${link} target="_blank" rel="noopener noreferrer">#${pull.number}</a>` : html`<span>#${pull.number}</span>`} <span>${pull.title}</span></p>
@@ -208,6 +214,13 @@ function PullPanel({ session }) {
         ${(pull.reviews.length + pull.comments.length + pull.inline.length) > 0 && html`<p class="small muted">${pull.reviews.length + pull.comments.length + pull.inline.length} review comments and conversation comments. They are written by other people; read them on GitHub.</p>`}
         <div class="row wrap"><${Button} size="sm" icon="send" disabled=${!pull.feedback} onClick=${() => setDialog(true)}
           title=${pull.feedback ? '' : 'No check failed and nobody has commented.'}>Send failing checks and review comments to the agent<//></div>
+        ${pull.state === 'open' && !pull.isDraft && pull.headSha && html`<div class="row wrap"><${Button} size="sm" onClick=${() => setMerging(true)}>Merge pull request…<//></div>`}
+        ${queued && pull.state === 'open' && html`<div class="notice notice-warn" role="status"><${Icon} name="alert" size=${15} /><span>${queued}</span></div>`}
+        ${pull.state === 'merged' && html`<p class="small"><strong>This pull request is merged.</strong> The worktree was kept.</p>`}
+        ${pull.state !== 'open' && (creating ? html`<${CreatePullForm} session=${session} onDone=${() => { setCreating(false); load(); }} />`
+          : html`<div class="row wrap"><${Button} size="sm" onClick=${() => setCreating(true)}>Create a new pull request…<//></div>`)}
+        <${FollowUp} session=${session} pull=${pull} />
+        ${merging && html`<${MergeDialog} session=${session} pull=${pull} onClose=${() => setMerging(false)} onDone=${(result, notMerged) => { if (notMerged) setQueued(result.message); else setMerging(false); load(); }} />`}
         ${dialog && pull.feedback && html`<${FeedbackDialog} session=${session} text=${pull.feedback} onClose=${() => setDialog(false)} />`}`}
   </section>`;
 }

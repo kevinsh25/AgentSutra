@@ -27,9 +27,10 @@ for (const format of formats) {
       format.reply('THE SUMMARY: they asked two things, the files are untouched.'),   // the summary request
       format.reply('Third answer', { input: 400 })
     ]);
-    const { begin, say, home } = await sutraApp(t, format.config(api.url), { contextWindow: 4096 });
+    const { begin, say, home, until } = await sutraApp(t, format.config(api.url), { contextWindow: 4096 });
     const first = pad('First question', 2000), second = pad('Second question', 300);
     const session = await begin(first);
+    await until(session.id, view => view.session.status === 'idle');   // the first turn is over before the second message, however long a checkpoint takes
     await say(session, second);
     let view = await say(session, 'Third question');
     assert.equal(api.chats().length, 4);

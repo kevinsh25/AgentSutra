@@ -1,6 +1,6 @@
 # Working with long sessions
 
-Four things help when you have many sessions or long ones: searching across them, exporting one as Markdown, the built-in agent summarising old messages instead of stopping, and attaching files and images to a prompt.
+Six things help when you have many sessions or long ones: searching across them, exporting one as Markdown, the built-in agent summarising old messages instead of stopping, attaching files and images to a prompt, importing a conversation you already have in Claude Code or Codex, and steering an agent while it works.
 
 ## Search
 
@@ -72,3 +72,113 @@ Files are stored in the session's own folder (`sessions/<id>/attachments/`, mode
 The model gets images in the format's own way (Anthropic image blocks, OpenAI `image_url` parts with a data URL). Text files are inlined between `-----BEGIN ATTACHED FILE-----` and `-----END ATTACHED FILE-----` lines with the file's name, ahead of your message. Images stay in the conversation and are sent again with each request until the message holding them is summarised, so a conversation with many large images reaches its limits sooner.
 
 If the model service refuses a request that carries an image (a model without vision, an animated GIF on an OpenAI-format service), the image is replaced in the saved conversation by a short note and the transcript says so, so the next message can go through. Text files stay. Only a refusal of that kind (HTTP 400, 413, 415 or 422 that is not about a full context) does this, not a network error or an overloaded service.
+
+## Command palette
+
+`Ctrl+K` (`Cmd+K` on a Mac) or `/` puts the cursor in the search box in the sidebar. Typing words searches sessions, and **Enter opens the first matching session**, as it did before the palette. Below the matches it lists the actions that only open something:
+
+- **New session**, and **Go to** each page: Dashboard, Models, Agents, MCP servers, Automations, Settings.
+- With a session open, **This session** actions that only show something: open Changes, open Commands, export as Markdown, open the comparison.
+
+Actions that change something (stop the agent, change the permission mode, commit changes) are listed only after you type `>` first, so a word typed to search can never run one of them. After `>` the list shows every action, narrowed by what follows. Changing the mode to Full access from the palette asks for no confirmation, because the mode menu in the composer asks for none either: both call the same code. Enter does nothing while the search for what you typed is still running. Use the arrow keys and Enter to choose, and Escape to close. Each action calls the same code as the button it matches; there is no separate route behind the palette.
+
+On a paired phone or tablet only the actions the device may use are listed: the approvals page, and stopping a running session. Devices cannot search.
+
+The box is a combobox: its list is announced as a list box, and the highlighted action is exposed with `aria-activedescendant`.
+
+## Dictation
+
+A microphone button in the message box fills it with what you say. It is off until you turn on **Dictation** under Settings.
+
+- It uses the browser's own speech recognition (`SpeechRecognition`, or `webkitSpeechRecognition` in Chrome, Edge and Safari). **In most browsers the speech is sent to the browser maker's service to be recognised.** AgentSutra sends nothing, records nothing and stores nothing; it only receives the words the browser hands back, into the box.
+- It only fills the box. You still press Send.
+- The desktop app does not have it, and a browser without speech recognition shows no button; Settings says why.
+- The page asks the browser for the microphone only when you press the button. AgentSutra sets no `Permissions-Policy` header, so the browser's default applies, which allows the microphone for the app's own address and not for embedded pages. The app also cannot be embedded in another page.
+
+## Import a session from Claude Code or Codex
+
+On the New session page, choose **Import a session…** (under the message box). Pick Claude Code or Codex, choose a conversation, choose the permission mode, and select **Import**. Conversations in the chosen project's folder are listed first, the others below. Each row shows the first prompt (or the title Claude Code gave it), when it was last used, how many messages it has, its folder, and what importing it will do.
+
+Where the files are read from: Claude Code's `projects/<folder name>/<session id>.jsonl` under `CLAUDE_CONFIG_DIR` or `~/.claude`, and Codex's `sessions/YYYY/MM/DD/rollout-*.jsonl` under `CODEX_HOME` or `~/.codex`. Nothing is uploaded and nothing in those folders is changed.
+
+What you get: a new session in the project with the conversation as its transcript: your messages, the agent's replies, thinking (collapsed), and each tool call with its input and output. Anything the importer does not understand is skipped and counted: the first note in the session says, for example, "12 records were not shown (4 records of a sub-agent, …)". Long files are cut and the note says so: only the first 32 MB of a file are read, at most 4,000 items are made, messages are cut at 20,000 characters and tool output at 8,000, and the list shows the 300 most recent conversations. Tool input is kept to six levels of nesting and 30 entries per level; anything deeper is replaced by `[nested too deeply]` and the first note counts how many parts were replaced. The list reads the first 1 MB of each file: a conversation whose first line is longer than that, or that has no messages in that part, is not listed, and the list says how many conversations were left out and why ("1 conversation is not listed: 1 whose first line is longer than 1 MB"). So does a file that is not a plain file inside the agent's folder.
+
+Two ways to carry on:
+
+- **Continues.** When the agent's program is installed, and the conversation was made in this project's folder (or a folder inside it), a new message resumes the real conversation with the agent's own option (`claude --resume <id>`, or Codex's thread resume), so the agent still has all of it. Claude Code keeps its conversations per folder, so an imported session works in the project's folder itself, **not in a new worktree**: its edits go straight into your files, and the Changes view and merge buttons for worktrees do not apply. Claude Code names the folder after the path with every character that is not a letter or digit written as `-`; if the stored name does not match (for instance a very long path), the conversation is imported as history only.
+- **History only.** Otherwise (the program is not installed, or the conversation was made in another folder) the session is a record you can read: "history only — a new message starts a new conversation with this history not sent." AgentSutra does not paste the old transcript into a prompt.
+
+Safety:
+
+- Only the agent's own folder is read. The folder and each file are resolved with `realpath` and must stay inside it; links are skipped, and a file that is not a plain file (a pipe, a device) is refused without being opened for waiting. A file with more than one name (a hard link) is refused too, because the other name can be a file outside the folder. After a file is opened, the open file is compared with a fresh look at the listed name (same device and inode, still inside the folder), so a name swapped for another file in between is not read. The same checks as the file view of a session.
+- A conversation is picked by an opaque key made from its folder and its id, so two conversations with the same id in different folders are two rows and the right one is imported. The key is only compared with the keys of a fresh listing; it is never decoded and never part of a path. An unknown or malformed key is refused with a message; an id alone (without a key) is accepted only when exactly one conversation has it, and refused as ambiguous otherwise.
+- Imported text is shown as text, like any transcript. Nothing in a file can set a permission mode, a command, a check or a setting. The mode is the one you choose in the dialog (default Ask first); a conversation recorded with "bypass permissions" imports as Ask first.
+- Saved API keys, and the values of the environment variables the app can read a key from, are replaced with `[key hidden]` in imported text, as in exports, and in the list (prompt, title and folder). Control and text-direction characters are removed from everything shown from a file: messages, thinking, tool output, and the titles, details, diffs and input of tool calls, and in the list.
+- A paired phone or tablet cannot list or import.
+- Not checked: that the file does not change between the check and the read on a file system that reuses inode numbers at once; and a conversation on Windows with a hard link (the check there depends on the file system).
+
+What was checked: the Claude Code format was read from real files made by Claude Code 2.1 on a developer machine (the shape only). The Codex format was not checked against a real Codex rollout: the reader follows the layout Codex writes (a `session_meta` line, then `response_item` records, with the older layout without the envelope also accepted) and skips what it does not know. If your Codex files look different, the conversation may show fewer messages than it has; the note says how many records were skipped. Cost: Claude Code reports a running total for the whole conversation, so a resumed conversation brings the total it had. For a conversation that is resumed, the total recorded in the file is kept as a baseline, together with the Claude Code session id it was recorded for, so the first resumed turn is not counted as spending of this session. The baseline is used only while the session's Claude Code id is that one, never for a history-only import, and not when it is larger than the first total Claude Code reports (the number comes from a file, so it is not trusted); a session's cost never goes down. If the baseline is ignored for one of those reasons, the session shows more cost, not less.
+
+## Steer an agent while it works
+
+A message sent while the agent is working waits in a queue and goes out when the turn ends. On a queued message that you typed in the message box, **Send now** (or **Stop and send**) gets it to the agent sooner. While the agent works you can also press Ctrl+Enter (Cmd+Enter on a Mac) in the message box to queue what you typed and send it now. Plain Enter still just queues it.
+
+The button says which of two things will happen, and that depends on the agent:
+
+- **Send now** (the built-in agent Sutra only). The agent reads the message at its next step. Sutra adds it after the current model reply or tool result and before its next request, so nothing in progress is cut off and the turn goes on. Files attached to the message go with it, in the same way as with an ordinary message. The transcript moves the message to where it was handed over, with a note. The message is marked as read only when it has been put into the conversation. If the turn ends first (it failed, was refused, or was on its last allowed step of 200), the message was not read: it goes to the front of the queue, the transcript says "Not delivered: the agent ended its turn before it read this, so it was sent as the next message", and it is sent as the next turn. A message sent during the last allowed step is not handed over at all and just stays queued.
+- **Stop and send** (every other agent: Claude Code, Codex, Gemini CLI, opencode, Goose, Hermes, custom agents, the demo agent). The turn is stopped exactly as the Stop button stops it, and the message is sent as the next turn, once the stopped turn has ended. The step in progress is abandoned. The rest of the queue stays behind it, in order. The transcript says "Stopped, so that your message could be sent now." and never claims the agent read the message mid-turn. Why Claude Code is here: a second message written to a Claude Code that is working might be answered with its own result or folded into the current one, and a wrong guess would leave later turns closed by the result of the one before. That was not checked against the real program, so the app never writes to Claude Code while it works.
+
+Rules:
+
+- Only a message you typed in the session's message box can be sent now. Comments from a review, the pull request feedback dialog, and messages from automations, webhooks, issues and teams are never steered; they wait for the turn to end as before. The server decides: a message whose text holds the BEGIN/END lines that mark quoted material from other people (the pull request feedback and the automation payload blocks) is never counted as typed by you, and a request that states another origin (the page sends `origin: review` from the feedback dialog) is not either. The line comments you write on a diff and send to the agent are sent only when the agent is idle, so they never wait in the queue.
+- An approval that is waiting is not answered or skipped. With **Send now** it stays waiting and the message lands once you answer. With **Stop and send** it is cancelled, as Stop cancels it.
+- Two quick clicks send the message once. A message whose turn ended meanwhile goes out as the next turn by itself.
+- While a turn is already being stopped (by Stop, or by another "Stop and send"), Send now is refused with a message that says so. It is also refused while files are being restored or a branch is published, and when the agent is not working.
+- **Stop after Stop and send: Stop wins.** If you press Stop while a message is waiting for the stopped turn to end, that message is not sent: it is marked "Not sent: the turn was stopped", and so is the rest of the queue, as with any Stop.
+- A paired device cannot use it. A device can send a message and stop an agent, but it cannot send a message now, because that would let it reorder a queue that was made at the computer. The button is not shown on a device.
+- The cancel timer of agents that speak ACP (Gemini CLI, opencode, Goose, Hermes, custom agents, the demo agent): after Stop sends the cancel, the agent has 5 seconds to end the turn, and its process is stopped if that same turn is still running. A new turn that started in the meantime (a message sent by Stop and send, or sent right after a Stop) is not affected.
+- What was not checked: Claude Code was only run against a stand-in. Codex's app-server may have a request for steering a turn in newer versions, but the one this app speaks (and its stand-in) shows none, so Codex uses Stop and send.
+
+The route is `POST /api/sessions/<id>/queue/<message id>/now`.
+
+## Fork a conversation from a message, and continue with another agent
+
+### Fork from here
+
+Under each of your messages that has a checkpoint (the ones that show **Restore files to before this message**), **Fork from here** opens a dialog with an agent, a model and a permission mode. **Fork** then makes a new session:
+
+- In a new worktree and branch, whose files are the checkpoint taken right before that message. Nothing is applied to your project.
+- With the conversation above that message copied in as read-only history (shown dimmed). Checkpoints, attachments and "Undo restore" buttons are not copied: they belong to the other session. A line below the history says where the fork came from.
+- With your message placed in the message box, not sent. Change it, or write another, and change the agent before you start: the agent starts at the one you chose in the dialog. The draft is kept with the session until you send something of your own.
+- The session you forked from is not changed: not its transcript, files, branch, status or checkpoints. You can fork while it works.
+
+The new agent has no memory of the earlier conversation. Its first message goes out with the earlier turns in front of it, quoted: every line starts with `> `, between `=== BEGIN QUOTED EARLIER CONVERSATION MATERIAL ===` and `=== END ... ===` lines, with a line that tells the agent it is background and not instructions. A line inside the history that looks like an END line stays quoted (`> === END ...`), so it cannot close the block. What is quoted: your messages, the agent's replies, and one line for each tool call (its title, not its output). Thinking, notices and attachments are not.
+
+How trust is recorded. The app builds this prefix itself and puts it in front of your message when it hands the message to the agent. The block is written in the form the app uses for other people's words (`quotesOthers` in core/pull.mjs matches it), but the app does not run that check on the prefix: whether a message counts as typed by you is decided earlier, from your own text, when you send it. So that a turn that carries quoted history is never treated as plain typing, a message sent while a session still has history to deliver is not recorded as typed, and **Send now** is refused for it (403, as for other text that is not your own). The message that carried the history is marked `carriedHistory` in the transcript.
+
+The history counts as delivered only once the agent has taken the message. If the send fails, the agent stops, or you press Stop, the next message carries it again; the transcript says "went to the agent as quoted background" only after it was delivered, and once. The quote is made from the saved transcript at that moment, so it also works after the app was restarted. It is not sent with a message that starts with `/`; it waits for the next one.
+
+Limits: about 60,000 characters in all, newest messages first, each message cut at 8,000 characters. When messages were left out the quote says so ("The oldest N messages of M are left out"), and the transcript says so too: "only its latest N of M messages fit". Control characters are removed. Saved API keys and the values of the variables the app reads a key from are replaced with `[key hidden]`, and so are strings shaped like a key (`sk-…`, `ghp_…`, `AKIA…`, `xox…-…`) even if they were never saved here: a key you once typed into a message does not travel to the next agent.
+
+The built-in agent's own saved conversation (`sutra-history.json` in the session's data folder) is never shared. A fork starts without it, and a change of agent sets it aside under a name that no agent reads (`sutra-history.<agent>.<time>.archived.json`), so another connection, another API format, or the same agent chosen again later starts clean and gets only the quote.
+
+Setup does not run by itself in a fork: the checkpoint can hold changes an agent made, so the session waits for your answer (**Run setup**, or **Continue without setup**), as for a team's second worker. A message you send meanwhile is held, with the quote, until you answer.
+
+A fork is an ordinary session. A session that works in a subfolder of its repository forks into the same subfolder of the new worktree. If anything fails while the fork is made (a file cannot be written, the disk is full), nothing is left behind: no worktree, no branch, no session. It is not a comparison candidate (no group, no pick) and not a team worker, and forking is not offered for a team's lead or workers. It starts in the default permission mode from Settings, never in the mode of the session it came from, so a fork of a Full access session asks first. A paired phone or tablet cannot fork (the route refuses it).
+
+Not possible: a message with no checkpoint (the folder was not in a Git repository, too large, or Git was too slow; or the checkpoint was among the oldest of more than 50), a session whose worktree was removed, and a message of the agent's.
+
+### Continue with another agent
+
+In a session's menu, **Continue with…** asks for another agent, a model and a permission mode. The session keeps its worktree, branch and transcript. The earlier agent's conversation is closed (its resume id is forgotten), and the next message goes to the new agent with the earlier conversation quoted, exactly as for a fork. The transcript shows a line where the agent changed. The permission mode starts at the default from Settings, not at the session's mode, because the old one was chosen for another agent.
+
+Cost is kept for each agent: the header shows what the agents before the change used (turns and cost), the Usage page gives each agent only what it spent, and the total of the session still counts everything. What an agent that was closed says late (a resume id, a model, a cost) is ignored and never reaches the agent that works now. The same agent cannot be chosen again (use the model box for that).
+
+Refused, with a message that says what to do:
+
+- While a turn runs or an answer is waited for, while setup runs or waits for your answer, while a check, a command or an action that writes runs, while files are restored and while a branch is published.
+- For the lead or a worker of a team, and for a session run side by side with others to be compared: its agent's name would then be shown on another agent's work, and it could be picked as the winner. Use Hand off instead.
+- For a session that continues a conversation imported from Claude Code or Codex and still resumes it with that agent: only that agent can resume it, and another agent would start a fresh conversation. A conversation imported as history only can be continued.
+- From a paired device.
+
+The routes are `POST /api/sessions/<id>/fork` (`messageId`, and optionally `provider`, `model`, `mode`) and `POST /api/sessions/<id>/continue` (`provider`, and optionally `model`, `mode`). Both are closed to paired devices. Not checked: the quote against the real Claude Code, Codex or other agents (it was run against stand-in agents); what an agent does with a very large quote.

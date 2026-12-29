@@ -13,6 +13,7 @@ files:
   - main.mjs
   - login-path.mjs
   - updates.mjs
+  - installer.mjs
   - preload.cjs
   - assets/**
   - package.json
@@ -39,13 +40,18 @@ mac:
     - { target: dmg, arch: [x64, arm64] }
     - { target: zip, arch: [x64, arm64] }
   # Signing and notarisation are driven by the environment (see docs/desktop.md). With no
-  # certificate (CSC_LINK) and no Apple credentials the build is unsigned, as before.
+  # certificate (CSC_LINK) and no Apple credentials the build is unsigned, as before. The hardened
+  # runtime is what notarisation requires; build/entitlements.mac.plist lists what it still lets
+  # Electron do and says why. The same file is used for the helper programs inside the app.
   hardenedRuntime: true
   gatekeeperAssess: false
   entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.plist
   notarize: true
 win:
+  # Signed when WIN_CSC_LINK (a .pfx, base64 or a path) and WIN_CSC_KEY_PASSWORD are in the environment,
+  # unsigned otherwise. Nothing here names the publisher: the app's own update check compares the
+  # installer's signer with the signer of the program that is running, so any certificate works.
   icon: build/icon.ico
   target:
     - { target: nsis, arch: [x64] }

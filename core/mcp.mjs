@@ -60,7 +60,17 @@ export async function probeAll(path, only) {
 
 // Every agent starts the same launcher, so secrets stay in the environment and
 // never enter a client's settings or command line.
-const launch = server => ({ command: process.execPath, args: [entry, 'run', server.path, server.name] });
+// A server the app makes itself (the team tools, core/team.mjs) names its own command and carries `env`: values
+// that must reach it without appearing on any command line. See serverEnv.
+const launch = server => server.launch || { command: process.execPath, args: [entry, 'run', server.path, server.name] };
+
+// The values the app's own servers need, for the agent's environment: Claude Code passes its environment on to
+// the MCP servers it starts (checked with Claude Code 2.1.348), and Codex forwards the names listed in env_vars.
+export function serverEnv(servers) {
+  const env = {};
+  for (const server of servers?.values?.() || []) Object.assign(env, server.env);
+  return env;
+}
 
 // In the desktop app process.execPath is the Electron binary, so the launcher
 // must be told to run as plain Node. Agents do not all pass their own
@@ -83,7 +93,9 @@ export function forCodex(servers) {
     const key = 'mcp_servers.' + server.name;
     flags.push('-c', key + '.command=' + JSON.stringify(command), '-c', key + '.args=' + JSON.stringify(args));
     // env_vars only forwards what Codex itself has, which no longer includes this flag, so set the value.
-    if (server.envVars.length) flags.push('-c', key + '.env_vars=' + JSON.stringify(server.envVars));
+    const names = [...server.envVars, ...Object.keys(server.env || {})];
+    if (names.length) flags.push('-c', key + '.env_vars=' + JSON.stringify(names));
+    if (server.timeoutSec) flags.push('-c', key + '.tool_timeout_sec=' + server.timeoutSec);
     if (inElectron()) flags.push('-c', key + '.env={' + RUN_AS_NODE + '="1"}');
   }
   return flags;
@@ -95,6 +107,7 @@ export function forAcp(servers) {
     ...launch(server),
     env: [
       ...server.envVars.filter(name => process.env[name]).map(name => ({ name, value: process.env[name] })),
+      ...Object.entries(server.env || {}).map(([name, value]) => ({ name, value })),
       ...(inElectron() ? [{ name: RUN_AS_NODE, value: '1' }] : [])
     ]
   }));

@@ -31,3 +31,6 @@ mcp_orchestrator_ui/.build/
 # Desktop app
 desktop/node_modules/
 desktop/dist/
+
+# Output of packaging/update.mjs
+packaging/dist/

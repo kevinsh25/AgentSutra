@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 import { extraHeaders, originOf, placeholdersOf, resolveKey } from '../models.mjs';
+import { serverEnv } from '../mcp.mjs';
 import { agentEnv, isCmdShim } from '../proc.mjs';
 import { createSecrets, redact } from '../secrets.mjs';
 import { which } from '../util.mjs';
@@ -70,7 +71,7 @@ const COMMON_SCRUB = [/^OTEL_/];
 const loopback = host => /^(localhost|.+\.localhost|127(\.\d{1,3}){3}|\[?::1\]?)$/i.test(host);
 
 // Windows variable names are not case sensitive: compare them upper-cased there. `platform` and `base` are for tests.
-export function childEnv(tool, ctx, set, { platform = process.platform, host = '', base = agentEnv() } = {}) {
+export function childEnv(tool, ctx, set, { platform = process.platform, host = '', base = agentEnv(serverEnv(ctx.mcpServers)) } = {}) {
   const norm = platform === 'win32' ? name => name.toUpperCase() : name => name;
   const env = { ...base };
   // The variable one connection names for its key must not reach a session on another.

@@ -4,7 +4,7 @@ The **Commands** panel in a session runs a command line you type in that session
 
 ## What it is, and what it is not
 
-It is not a terminal. A real terminal needs a pseudo-terminal, which Node cannot open without a native module, and AgentSutra has no dependencies. So each command runs on its own:
+It is not a terminal. For a real one, with a program such as `vim` or `less`, use the **Terminal** panel (see [Files and terminal](terminal.md)). The Commands panel runs each command on its own, with no pseudo-terminal, because Node cannot open one without a native module and AgentSutra has no dependencies:
 
 - **Input is closed.** There is no keyboard input while a command runs. A program that asks a question, such as a password prompt or `git commit` with no message, fails or exits.
 - **There is no TTY.** Programs that need one (`vim`, `less`, `top`, a REPL) do not work. Colours are turned off: the app sets `NO_COLOR=1` and `TERM=dumb`, and any escape sequences a program prints anyway are removed.
@@ -18,7 +18,7 @@ It is not a terminal. A real terminal needs a pseudo-terminal, which Node cannot
 - Shell syntax works: `&&`, pipes, redirects, variables. That is the difference from a project check or setup command, which are one program with fixed arguments and no shell. Here you typed the line yourself, in the app, so it is yours.
 - It gets the environment the app was started with, the same as a check and as agents do, minus `NODE_OPTIONS` and the `CLAUDECODE` variables that would confuse a nested agent, plus `NO_COLOR=1` and `TERM=dumb`. The app stores its saved API keys in a separate file and does not put them in this environment.
 
-**A command runs as you, on your computer, with no sandbox.** It can read and change anything you can. When it runs in a worktree it can also run files an agent wrote there, such as an install script, so read them first if you do not know what is in them.
+**A command runs as you, on your computer, with no sandbox unless the project has one turned on ([sandbox](sandbox.md)).** It can read and change anything you can. When it runs in a worktree it can also run files an agent wrote there, such as an install script, so read them first if you do not know what is in them.
 
 Only you can start a command, by typing it into the panel. An agent cannot run one, and nothing an agent or model wrote can fill the box or run it: not a transcript, a diff, a comment, a pull request, a search result or an attachment. The box is filled only by what you type or paste, and by the up and down arrow keys, which recall lines you ran earlier **in this run of the app**. That limit is deliberate: the history file lives in the session's data folder, which an agent with a shell can write to, so lines read from it are shown but are never offered for recall and never run. After the app restarts, the earlier commands are still listed in the panel, but the arrow keys do not bring them back. Everything shown from the file has control characters, text-direction marks and zero-width characters removed. A command line that contains a line break, a control character or such an invisible character is refused. Paired remote devices have no Commands panel, and the app refuses their requests for it.
 

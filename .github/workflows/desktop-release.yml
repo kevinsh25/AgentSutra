@@ -1,0 +1,185 @@
+name: AgentSutra desktop release
+# Started by hand with a version. Builds the desktop app for macOS, Windows and Linux, writes SHA256SUMS and
+# attaches everything to a DRAFT GitHub release. Nothing is published: you read the draft and press Publish.
+# Signing and notarising use the secrets listed in docs/desktop.md. By default (require_signed) the macOS and Windows
+# jobs fail when their certificate secret is missing, so a draft is never built unsigned or half signed by mistake.
+# With require_signed off, missing secrets give unsigned files and the app only tells people that an update exists
+# (it installs updates only from signed builds).
+# The build step below repeats the one in desktop.yml on purpose, so that file stays as it is.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to release, for example 2.0.0 or 2.0.0-beta.1. Must equal the version in package.json and desktop/package.json.
+        required: true
+        type: string
+      require_signed:
+        description: Fail the macOS and Windows builds when their signing certificate secret is missing. Turn off only to build unsigned files on purpose.
+        required: false
+        default: true
+        type: boolean
+permissions:
+  contents: read
+concurrency:
+  group: desktop-release
+  cancel-in-progress: false
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check the version and the branch
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          REF: ${{ github.ref }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ "$REF" != "refs/heads/main" ]; then echo "::error::Release from main. Start this workflow from the main branch."; exit 1; fi
+          for file in package.json desktop/package.json; do
+            found=$(node -p "require('./$file').version")
+            if [ "$found" != "$INPUT_VERSION" ]; then echo "::error::The version input ($INPUT_VERSION) is not the version in $file ($found). Change one so they match."; exit 1; fi
+          done
+          if ! grep -q "VERSION = '$INPUT_VERSION'" core/util.mjs; then echo "::error::VERSION in core/util.mjs is not $INPUT_VERSION."; exit 1; fi
+          if gh release view "v$INPUT_VERSION" >/dev/null 2>&1; then echo "::error::A release for v$INPUT_VERSION exists already. Delete it or raise the version."; exit 1; fi
+  build:
+    needs: check
+    strategy:
+      fail-fast: true
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - name: Require the signing certificate
+        if: inputs.require_signed && runner.os != 'Linux'
+        shell: bash
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" = "macOS" ] && [ -z "$CSC_LINK" ]; then
+            echo "::error::The secret CSC_LINK (the macOS Developer ID certificate) is not set, so the macOS build would be unsigned. Add it, or start this workflow again with require_signed turned off to build unsigned files on purpose."; exit 1
+          fi
+          if [ "$RUNNER_OS" = "Windows" ] && [ -z "$WIN_CSC_LINK" ]; then
+            echo "::error::The secret WIN_CSC_LINK (the Windows code-signing certificate) is not set, so the Windows build would be unsigned. Add it, or start this workflow again with require_signed turned off to build unsigned files on purpose."; exit 1
+          fi
+      - run: npm ci
+      - name: Smoke test the app
+        if: runner.os == 'Linux'
+        env:
+          SMOKE_NO_SANDBOX: '1'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb
+          npm install --global playwright@1.63.0
+          xvfb-run -a npm run smoke
+      - name: Build the installers
+        id: build
+        shell: bash
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+        run: |
+          # The secrets exist only in this step. Keep the ones for this system, and only when set: an empty
+          # value must not reach electron-builder, and a Mac certificate must not be offered to the Windows build.
+          apple="APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID"
+          case "$RUNNER_OS" in
+            macOS) keep="CSC_LINK CSC_KEY_PASSWORD $apple"; cert="$CSC_LINK" ;;
+            Windows) keep="WIN_CSC_LINK WIN_CSC_KEY_PASSWORD"; cert="$WIN_CSC_LINK" ;;
+            *) keep=""; cert="" ;;
+          esac
+          for name in CSC_LINK CSC_KEY_PASSWORD WIN_CSC_LINK WIN_CSC_KEY_PASSWORD $apple; do
+            case " $keep " in *" $name "*) [ -n "${!name}" ] || unset "$name" ;; *) unset "$name" ;; esac
+          done
+          # Notarising needs all three Apple values and a certificate; with fewer, sign only or not at all.
+          if [ -z "$cert" ] || [ -z "${APPLE_ID:-}" ] || [ -z "${APPLE_APP_SPECIFIC_PASSWORD:-}" ] || [ -z "${APPLE_TEAM_ID:-}" ]; then unset $apple; fi
+          # Without a certificate, certificate discovery stays off so the build is unsigned as before.
+          [ -n "$cert" ] || export CSC_IDENTITY_AUTO_DISCOVERY=false
+          if [ -n "$cert" ]; then echo "signed=true" >> "$GITHUB_OUTPUT"; else echo "signed=false" >> "$GITHUB_OUTPUT"; fi
+          npm run dist
+      - name: Verify the macOS signature
+        if: runner.os == 'macOS' && steps.build.outputs.signed == 'true'
+        run: |
+          set -euo pipefail
+          for app in dist/mac*/AgentSutra.app; do
+            codesign --verify --deep --strict --verbose=2 "$app"
+            codesign -dv --verbose=2 "$app" 2>&1 | grep -E '^(Authority|TeamIdentifier)='
+          done
+      - name: Verify the Windows signature
+        if: runner.os == 'Windows' && steps.build.outputs.signed == 'true'
+        shell: pwsh
+        run: |
+          foreach ($file in Get-ChildItem dist -Filter *.exe) {
+            $s = Get-AuthenticodeSignature -LiteralPath $file.FullName
+            "$($file.Name): $($s.Status) $($s.SignerCertificate.Subject)"
+            if ($s.Status -ne 'Valid') { throw "$($file.Name) is not validly signed" }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agentsutra-desktop-${{ runner.os }}
+          if-no-files-found: error
+          path: |
+            desktop/dist/*.dmg
+            desktop/dist/*.zip
+            desktop/dist/*.exe
+            desktop/dist/*.AppImage
+            desktop/dist/*.deb
+  draft:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write   # to create the draft release; nothing else uses it
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+          pattern: agentsutra-desktop-*
+          merge-multiple: true
+      - name: Write SHA256SUMS and create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          cd files
+          ls -l
+          # The updater looks for these names: AgentSutra-<version>-mac-<arch>.zip and AgentSutra-<version>-win-x64.exe.
+          for name in "AgentSutra-$VERSION-mac-x64.zip" "AgentSutra-$VERSION-mac-arm64.zip" "AgentSutra-$VERSION-win-x64.exe"; do
+            [ -f "$name" ] || { echo "::error::The build did not produce $name."; exit 1; }
+          done
+          sha256sum -- * > ../SHA256SUMS
+          mv ../SHA256SUMS SHA256SUMS
+          cat SHA256SUMS
+          flags=""
+          case "$VERSION" in *-*) flags="--prerelease" ;; esac
+          notes="../releases/v$VERSION.md"
+          if [ -f "$notes" ]; then notes_flag="--notes-file $notes"; else notes_flag="--generate-notes"; fi
+          # shellcheck disable=SC2086
+          gh release create "v$VERSION" --draft --target "$GITHUB_SHA" --title "AgentSutra $VERSION" $flags $notes_flag ./*

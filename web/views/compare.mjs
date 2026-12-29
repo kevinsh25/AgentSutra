@@ -1,5 +1,5 @@
 import { html, useEffect, useState } from '/vendor/preact-htm.mjs';
-import { api, attempt, useStore } from '/store.mjs';
+import { api, attempt, go, useStore } from '/store.mjs';
 import { Composer, Transcript } from '/transcript.mjs';
 import { Button, Empty, Icon, ProviderMark, StatusDot, tokens } from '/ui.mjs';
 import { CandidateActions, CheckChip, CheckOutput, ParentLine, PickButton } from '/views/candidate.mjs';
@@ -46,6 +46,11 @@ function Column({ session }) {
 }
 
 export function CompareView({ id }) {
+  // A team's group is not a comparison: it has its own page (a paired device has no team page, so it goes home).
+  const device = useStore(s => s.remote?.device);
+  const team = id.startsWith('t_');
+  useEffect(() => { if (team) go(device ? 'home' : 't/' + id); }, [team, id]);
+  if (team) return null;
   const sessions = useStore(s => s.sessions).filter(session => session.groupId === id).sort((a, b) => a.createdAt - b.createdAt);
   if (!sessions.length) return html`<main class="page"><${Empty} icon="columns" title="Nothing to compare">These sessions were deleted. <a href="#/new">Start a new run</a>.<//></main>`;
   const open = sessions.filter(session => !session.closed);

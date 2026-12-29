@@ -10,7 +10,7 @@ export async function mockApi(t, script = [], options = {}) {
   const server = createServer((request, response) => {
     let raw = '';
     request.on('data', chunk => { raw += chunk; });
-    request.on('end', () => {
+    request.on('end', async () => {
       const entry = { method: request.method, path: request.url, headers: request.headers, body: raw ? JSON.parse(raw) : null };
       requests.push(entry);
       if (request.method === 'GET') {
@@ -25,6 +25,8 @@ export async function mockApi(t, script = [], options = {}) {
         response.writeHead(step.status, { 'content-type': 'application/json' });
         return response.end(JSON.stringify({ error: { message: typeof step.message === 'function' ? step.message(entry) : step.message || 'failed' } }));
       }
+      // A step may hold its reply until the test lets it go: a model that is slow to answer.
+      if (step.hold) await step.hold;
       response.writeHead(200, { 'content-type': 'text/event-stream' });
       // A Messages API stream names each event, as the real service does; Claude Code's client needs that.
       for (const event of step.events) response.write((event?.type ? 'event: ' + event.type + '\n' : '') + 'data: ' + (typeof event === 'string' ? event : JSON.stringify(event)) + '\n\n');

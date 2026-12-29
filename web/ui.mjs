@@ -36,6 +36,7 @@ const ICONS = {
   list: 'M8 7h12M8 12h12M8 17h12M4 7h.01M4 12h.01M4 17h.01',
   archive: 'M4 5h16v4H4zM6 9v10h12V9M10 13h4',
   paperclip: 'M20 11.5l-8 8a5 5 0 01-7-7l8.5-8.5a3.5 3.5 0 015 5L10 17.5a2 2 0 01-3-3l7.5-7.5',
+  mic: 'M12 3a3 3 0 00-3 3v6a3 3 0 006 0V6a3 3 0 00-3-3zM6 11a6 6 0 0012 0M12 17v4M9 21h6',
   download: 'M12 4v11M7 11l5 5 5-5M5 20h14'
 };
 export function Icon({ name, size = 16, class: cls = '' }) {

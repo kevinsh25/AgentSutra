@@ -49,3 +49,8 @@ table.diff tr.cmt-row td { white-space: normal; padding: 0; background: var(--pa
 .pub-list li { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .pub-path { overflow-wrap: anywhere; min-width: 0; }
 .pub-list .chip { flex: none; }
+
+.pr-form, .pr-follow { display: grid; gap: 8px; }
+.pr-form label, .pr-follow label { display: grid; gap: 4px; font-size: 13px; }
+.pr-form label.check, .pr-follow label.check { display: flex; gap: 8px; align-items: center; }
+.pr-follow { border-top: 1px solid var(--line); padding-top: 8px; }

@@ -1,0 +1,27 @@
+/* Team runs: the setup in the new-session view and the team board. Colours come from the tokens in styles.css. */
+.mode-switch { display: inline-flex; gap: 2px; padding: 2px; margin-bottom: 18px; border: 1px solid var(--line); border-radius: 8px; background: var(--raised); }
+.mode-switch button { border: 0; background: none; color: var(--muted); font: inherit; font-size: 13px; padding: 5px 12px; border-radius: 6px; cursor: pointer; display: inline-flex; gap: 6px; align-items: center; }
+.mode-switch button[aria-pressed="true"] { background: var(--panel); color: var(--text); box-shadow: var(--shadow); }
+.team-limits { flex-wrap: wrap; }
+.team-number { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+.team-number input { width: 64px; }
+.team-setup .composer { margin-top: 18px; }
+.chip-info { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 35%, transparent); background: var(--accent-soft); }
+.team-inner { max-width: 1100px; margin: 0 auto; }
+.team-actions { display: flex; align-items: center; gap: 10px; flex: none; }
+.team-lead { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 12px 14px; margin: 0 0 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
+.team-goal { flex-basis: 100%; font-size: 13px; }
+.team-goal summary { cursor: pointer; color: var(--muted); }
+.team-goal p { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 6px; max-height: 240px; overflow: auto; }
+.team-board { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; margin: 12px 0; }
+.team-card { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); min-width: 0; }
+.team-card.state-needs_person { border-color: color-mix(in srgb, var(--warn) 50%, transparent); }
+.team-card.state-failed { border-color: color-mix(in srgb, var(--bad) 40%, transparent); }
+.team-card > header { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.team-card-title { overflow-wrap: anywhere; }
+.team-card-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 13px; }
+.team-agent { display: inline-flex; align-items: center; gap: 6px; }
+.team-after, .team-pending { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; color: var(--muted); }
+.team-pending { color: var(--warn); }
+.team-note { overflow-wrap: anywhere; }
+.team-card > footer { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: auto; }

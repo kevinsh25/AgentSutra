@@ -1,4 +1,4 @@
-import { forCodex } from '../mcp.mjs';
+import { forCodex, serverEnv } from '../mcp.mjs';
 import { agentEnv, spawnJsonLines } from '../proc.mjs';
 import { redact } from '../secrets.mjs';
 import { VERSION, clip, newId, relativeIn, shortPath } from '../util.mjs';
@@ -70,7 +70,7 @@ export function openCodexAppServer(ctx, definition) {
     secret = launch?.secret || '';
     const args = [...(definition.args || []), 'app-server', ...(launch?.args || []), ...forCodex(ctx.mcpServers)];
     proc = spawnJsonLines(definition.command, args, {
-      cwd, env: launch ? launch.env : agentEnv(), onMessage: receive,
+      cwd, env: launch ? launch.env : agentEnv(serverEnv(ctx.mcpServers)), onMessage: receive,
       onClose({ code, error, stderr }) {
         proc = null; ready = null; threadId = null;
         const detail = stderr.split('\n').filter(line => line.trim()).slice(-3).join(' ');
