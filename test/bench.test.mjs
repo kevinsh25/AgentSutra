@@ -41,6 +41,7 @@ for (const task of tasks) {
     git(dir, 'commit', '-qm', 'fixture');
 
     const before = runCheck(task, dir);
+    if (task.check.args.includes('--test')) assert.match(before.stdout, /^not ok /m, 'benchmark reports need TAP on every Node version');
     assert.notEqual(before.status, 0, 'the check must fail before any change:\n' + before.stdout + before.stderr);
 
     const patch = readFileSync(task.solution);

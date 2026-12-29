@@ -703,3 +703,28 @@ test('checks trigger: the daily cap applies by default', async t => {
   const r = await pollRig(t, { kind: 'github-checks', branch: 'main' });
   assert.equal(r.automation.maxPerDay, 24);
 });
+
+test('closing waits for a webhook accepted while its session is still being created', async t => {
+  const r = await webhookRig(t);
+  const { hub } = r.app;
+  const create = hub.createSessions;
+  const gate = Promise.withResolvers();
+  const finished = Promise.withResolvers();
+  let starts = 0;
+  hub.createSessions = async options => {
+    starts++;
+    await gate.promise;
+    try { return await create(options); }
+    finally { finished.resolve(); }
+  };
+  assert.equal((await r.signed()).status, 202);
+  assert.equal(starts, 1);
+  const closing = r.app.close();
+  const early = await Promise.race([closing.then(() => true), sleep(80).then(() => false)]);
+  gate.resolve();
+  await Promise.all([closing, finished.promise]);
+  await r.app.scheduler.receive(r.made.id, 'late');
+  assert.equal(early, false, 'the app released its data folder before session creation finished');
+  assert.equal(starts, 1, 'no further launches while stopped');
+  assert.equal(hub.sessions()[0].status, 'idle');
+});

@@ -404,14 +404,14 @@ async function run({ port = 4517, host = '127.0.0.1', demo = false, token = rand
         teams.close();
         removeInstance(store.root, token);
         remote?.close();
-        scheduler.stop();
-        const agentsGone = hub.shutdown();
+        const drained = scheduler.stop();
         store.flush();
         for (const stream of streams) stream.end();
         server.closeAllConnections?.();
         tunnel?.closeAllConnections?.();
         await Promise.all([new Promise(done => server.close(done)), tunnel && new Promise(done => tunnel.close(done))]);
-        await agentsGone;
+        await drained;
+        await hub.shutdown();
         store.flush();
       } finally { lock.release(); }   // last, so a new start cannot overlap with our final writes
     }

@@ -3,7 +3,7 @@
   "title": "Fix a failing test caused by an off-by-one bug",
   "kind": "bug fix",
   "prompt": "The tests in this project are not passing. Run them with `node --test`, find the cause in the source and fix it. Do not change the tests.",
-  "check": { "command": "node", "args": ["--test"] },
+  "check": { "command": "node", "args": ["--test", "--test-reporter=tap"] },
   "acceptance": [
     "`node --test` exits with code 0.",
     "The files under test/ are not changed.",

@@ -86,6 +86,14 @@ export function createScheduler({ store, hub, clock = now }) {
   const secrets = store.root ? createSecrets(store.root) : null;
   const revealed = new Map();   // a new webhook secret, held until it has been shown once
   const polling = new Set();
+  // A webhook is acknowledged before createSessions finishes. Stop accepting launches
+  // immediately on close, then drain any accepted work before the hub shuts down.
+  const pending = new Set();
+  let stopped = false;
+  function track(promise) {
+    pending.add(promise);
+    return promise.finally(() => pending.delete(promise));
+  }
   const list = () => store.state.automations;
   const find = id => {
     const automation = list().find(entry => entry.id === id);
@@ -171,7 +179,10 @@ export function createScheduler({ store, hub, clock = now }) {
 
   // `why` is 'schedule', 'catch-up', 'manual', 'webhook', 'issue' or 'checks'. Only runs a person did not ask for are held back by the guards.
   // Resolves to 'held', 'started' or 'failed'. `extra` can carry a prompt (the person's, with a marked block of outside text) and a short label.
-  async function launch(automation, why, extra = {}) {
+  function launch(automation, why, extra) {
+    return stopped ? Promise.resolve('held') : track(startSession(automation, why, extra));
+  }
+  async function startSession(automation, why, extra = {}) {
     const t = clock();
     if (kindOf(automation) === 'schedule') automation.nextRunAt = nextRun(automation.schedule, t);
     const held = why === 'manual' ? null : guard(automation, t);
@@ -230,6 +241,7 @@ export function createScheduler({ store, hub, clock = now }) {
   }
 
   function tick() {
+    if (stopped) return Promise.resolve([]);
     const t = clock();
     const due = list().filter(automation => automation.enabled && kindOf(automation) === 'schedule' && automation.nextRunAt && automation.nextRunAt <= t);
     let skipped = false;
@@ -242,7 +254,7 @@ export function createScheduler({ store, hub, clock = now }) {
     });
     if (skipped) changed();
     const polls = list().filter(automation => automation.enabled && kindOf(automation).startsWith('github-') && !polling.has(automation.id)
-      && !(automation.triggerState?.lastPollAt > t - POLL_MS)).map(poll);
+      && !(automation.triggerState?.lastPollAt > t - POLL_MS)).map(automation => track(poll(automation)));
     return Promise.all([...runs, ...polls]);
   }
 
@@ -253,7 +265,7 @@ export function createScheduler({ store, hub, clock = now }) {
     polling.add(automation.id);
     const state = automation.triggerState = { ...automation.triggerState, lastPollAt: clock() };
     const trigger = triggerOf(automation);
-    const alive = () => list().includes(automation) && automation.triggerState === state;   // removed, or its settings changed, while gh was working
+    const alive = () => !stopped && list().includes(automation) && automation.triggerState === state;   // removed, or its settings changed, while gh was working
     try {
       const project = store.state.projects.find(entry => entry.id === automation.projectId);
       if (!project) { state.error = 'The project was removed from AgentSutra.'; return; }
@@ -381,6 +393,7 @@ export function createScheduler({ store, hub, clock = now }) {
     takeSecret(id) { const secret = revealed.get(id); revealed.delete(id); return secret; },
     tick,
     start() {
+      stopped = false;
       // A run that was due while the app was closed is skipped, unless the automation asks to catch up once.
       const t = clock();
       const missed = list().filter(automation => {
@@ -399,6 +412,11 @@ export function createScheduler({ store, hub, clock = now }) {
       timer.unref();
       return Promise.all(missed.map(automation => fire(automation, 'catch-up')));   // the server does not wait for these
     },
-    stop() { clearInterval(timer); unsubscribe?.(); }
+    stop() {
+      stopped = true;
+      clearInterval(timer);
+      unsubscribe?.();
+      return Promise.allSettled([...pending]);
+    }
   };
 }
