@@ -75,7 +75,7 @@ export function tempRepo(t) {
 }
 
 // Start the app on a free port with its own data folder, and return a small API client.
-export async function startApp(t, options = {}, callHeaders = {}) {
+export async function startApp(t, options = {}) {
   const home = tempDir(t, 'sutra-home-');
   const app = await startServer({ port: 0, home, demo: true, ...options });
   cleanup(t, () => app.close());
@@ -86,7 +86,9 @@ export async function startApp(t, options = {}, callHeaders = {}) {
     body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body), redirect: 'manual'
   });
   const call = async (method, path, body) => {
-    const response = await raw(method, '/api/' + path, body, callHeaders);
+    // Synchronous Git operations between test calls can outlast the server's idle timeout.
+    // Avoid reusing a stale socket. Retrying a failed POST could repeat the operation.
+    const response = await raw(method, '/api/' + path, body, { connection: 'close' });
     const data = await response.json();
     if (!response.ok) throw Object.assign(new Error(method + ' ' + path + ' → ' + response.status + ' ' + JSON.stringify(data)), { status: response.status, data });
     return data;
