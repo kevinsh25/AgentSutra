@@ -1,0 +1,7 @@
+{
+  "name": "agentsutra-editor-check",
+  "publisher": "local-test",
+  "version": "0.0.1",
+  "engines": { "vscode": "^1.151.0" },
+  "main": "./index.cjs"
+}
