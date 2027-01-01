@@ -471,7 +471,8 @@ test('the team capability is removed from the transcript, the export, search and
   const { team, key, release } = await kit.begin([{ leak: true }]);
   const lead = team.leadId;
   await until(() => kit.app.hub.session(lead).items.some(item => item.type === 'tool' && item.status === 'ok'), 'the leaking tool call to finish');
-  assert.ok(kit.app.hub.session(lead).items.some(item => item.type === 'assistant' && item.text.includes('LEAKTEXT')));
+  // The tool result and the following text are separate messages on the ACP pipe.
+  await until(() => kit.app.hub.session(lead).items.some(item => item.type === 'assistant' && item.text.includes('LEAKTEXT')), 'the assistant text to arrive');
   release();
   await kit.until(lead, idle);   // the reply is written down when the turn ends
   kit.app.store.flush();
