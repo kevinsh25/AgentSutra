@@ -322,7 +322,8 @@ test('the Preview panel appears only while a server runs, frames it under the pr
   await sleep(300);
   assert.equal(await page.locator('#preview-button').count(), 0, 'no button for an action that is not a server');
   await until(async () => (await env.state('plain')).status !== 'running', 'the plain action ends', 8000);
-  await env.run('dev');
+  // The button can appear before the dev process has bound its port.
+  await waitServer(env);
   await page.waitForSelector('#preview-button');
   await page.click('#preview-button');
   await page.waitForSelector('iframe.preview-frame');

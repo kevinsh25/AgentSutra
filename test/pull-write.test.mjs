@@ -85,7 +85,9 @@ async function published(t, { mode = 'ask', ...options } = {}) {
   const bare = tempDir(t, 'sutra-remote-');
   git(bare, 'init', '-q', '--bare');
   git(repo, 'remote', 'add', 'origin', bare);
-  const kit = await startApp(t, options);
+  // A synchronous Git commit of hundreds of files can outlast the HTTP idle timeout.
+  // Keep the next poll from reusing a socket that expired while the event loop was blocked.
+  const kit = await startApp(t, options, { connection: 'close' });
   const project = await kit.call('POST', 'projects', { path: repo });
   const [session] = await kit.start(project.id, '', { mode, isolate: true });
   const route = sshStandIn(t, repo, bare);
