@@ -125,7 +125,8 @@ test('the body is limited to 256 KB, and a burst is stopped by the rate limit', 
   for (let i = 0; i < 70; i++) failures.push((await r.post('{}', { 'x-hub-signature-256': 'sha256=' + '0'.repeat(64) }, 'a_' + String(i).padStart(12, '0'))).status);
   assert.ok(failures.includes(429) && failures[0] === 401, 'unauthorised attempts end in 429');
   // The guards still apply to what was accepted: one run a day.
-  await until(async () => (await r.automation()).history.length > 0, 'the history');
+  // A history entry is recorded before the asynchronous session launch has completed.
+  await until(async () => (await r.automation()).history.some(entry => entry.sessionId), 'the accepted webhook session');
   assert.equal((await r.sessions()).length, 1);
   const hold = (await r.automation()).history.find(entry => entry.skipped);
   assert.equal(hold.skipped, 'daily-max');
